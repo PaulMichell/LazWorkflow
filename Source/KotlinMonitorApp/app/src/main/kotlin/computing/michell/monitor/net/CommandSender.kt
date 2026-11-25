@@ -210,7 +210,7 @@ class CommandSender(
       } catch (error: Exception) {
         last = error.javaClass.simpleName + ": " + (error.message ?: "")
         attempt += 1
-        http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
+        http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).retryOnConnectionFailure(true).build()
         if (!retryReset || attempt >= 2) {
           if (retryReset) {
             lock.withLock {

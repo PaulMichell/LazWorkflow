@@ -41,6 +41,13 @@ neither may be used with `--independent`, `--package-check` or `--gui`. Valgrind
 capped at 3600 seconds, and runs far slower than heaptrc. A valgrind build omits `-gl` and is then
 stripped of debug sections, because Valgrind 3.24 aborts in its DWARF reader on these binaries.
 
+## Remote monitor
+
+`LazAssistantMonitor` is the IDE host. `Source/KotlinMonitorApp` is the phone. The contract is
+`Documents/MonitorProtocolV4.md`. The listener is HTTPS on port 56122. Pair from Assistant, Remote Monitor: enable the
+listener, generate a ten-character code, and enter that code with the LAN address and port in the phone's Settings
+within two minutes. The phone pins the certificate. Catalogue 3 remains at the `monitor-catalogue3-final` tag.
+
 Known failures that predate the Claude connector work are printed by the runner as `KNOWN` and do not fail the suite.
 A `FAIL` line is a new regression. `AssistantSettingsTest` stops at the Codex check "missing saved executable recovered
 without changing connection identity", and also fails "a new profile does not inherit image output" once that first

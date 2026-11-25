@@ -1,7 +1,7 @@
 # Monitor protocol, version 4
 
 The wire contract between `LazAssistantMonitor` (the IDE host) and `KotlinMonitorApp` (the phone). It replaces
-catalogue 3. `Documents/MonitorProtocolV3.md` is superseded. The machine-readable examples are
+catalogue 3, which remains at the `monitor-catalogue3-final` tag. The machine-readable examples are
 `Tests/Fixtures/Monitor/v4/*.json`. `Tests/AssistantMonitorFixtureTest.lpr` checks that the host encoders produce
 them. The Kotlin `MonitorFixtureTest` in the `protocol` module checks that the phone accepts them and that its
 command encoder produces the request fixtures. Changing a field in a fixture must fail at least one of those tests.
