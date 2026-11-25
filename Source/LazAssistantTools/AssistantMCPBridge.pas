@@ -389,11 +389,13 @@ Begin
       If CallRunId = '' Then
         ErrorText := MCPRunCancelledText
       Else
-        FBroker.ApprovalCallId := CallId;
-        Try
-          Result := FBroker.Execute(CallRunId, Tool, Arguments, ResultText, ErrorText, Images);
-        Finally
-          FBroker.ApprovalCallId := '';
+        Begin
+          FBroker.ApprovalCallId := CallId;
+          Try
+            Result := FBroker.Execute(CallRunId, Tool, Arguments, ResultText, ErrorText, Images);
+          Finally
+            FBroker.ApprovalCallId := '';
+          End;
         End;
       Exit;
     End;

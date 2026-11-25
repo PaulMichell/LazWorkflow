@@ -15,7 +15,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson, jsonparser, base64, FPImage, FPReadPNG, ClaudeCaptureSupport, ClaudeCaptureProgram;
+  Interfaces, Classes, SysUtils, fpjson, jsonparser, base64, FPImage, FPReadPNG, ClaudeCaptureSupport, ClaudeCaptureProgram;
 
 Procedure Check(Const Name: String; OK: Boolean);
 Begin

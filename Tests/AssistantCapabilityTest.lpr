@@ -16,7 +16,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend, AssistantClaudeBackend,
+  Interfaces, SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend, AssistantClaudeBackend,
   AssistantCompatibleBackend;
 
 Var

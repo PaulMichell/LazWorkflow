@@ -617,7 +617,10 @@ Begin
     Cand := ExpandFileName(Root + Cand);
   If Not IsPathUnderRoot(Root, Cand) Then
     Begin
-      ErrorText := 'Path is outside the active project root: ' + Cand;
+      If FileIsSymlink(Cand) Or FileIsSymlink(IncludeTrailingPathDelimiter(Root) + Trim(RelativeOrAbsolute)) Then
+        ErrorText := 'Refusing a symbolic link that leaves the project.'
+      Else
+        ErrorText := 'Path is outside the active project root: ' + Cand;
       Exit;
     End;
   Resolved := Cand;
@@ -2009,7 +2012,7 @@ Begin
   { Markdown belongs in the Assistant viewer. Do not create or reuse a source tab. }
   If IsMarkdownPath(FullPath) Then
     Begin
-      Note := 'Markdown files are not opened in the source editor.';
+      Note := 'Markdown files are not opened in the source editor. Use open_markdown.';
       Exit;
     End;
   Ed := FindOpenEditor(FullPath);

@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation;
+  Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation;
 
 Var
   FailCount: Integer;

@@ -72,7 +72,7 @@ Begin
   Result.WriteNote := '';
   Result.ReadSource := '';
   Result.SaveTool := '';
-  Result.CommandMaxSeconds := 600;
+  Result.CommandMaxSeconds := 3600;
 End;
 
 { One list, built once. Native callers pass an explicit name list; order there is the list, not this sequence. }
@@ -476,7 +476,7 @@ Begin
           '"program":{"type":"string","description":"Program name on PATH, or a path. Example: instantfpc."},' +
           '"arguments":{"type":"array","items":{"type":"string"},"description":"Arguments passed directly, not through a shell."},' +
           '"working_directory":{"type":"string","description":"Optional. Defaults to the project directory and must stay inside it."},' +
-          '"timeout_seconds":{"type":"integer","description":"1 to 3600. Default 600."}},"required":["program"]}';
+          '"timeout_seconds":{"type":"integer","minimum":1,"maximum":{CommandMax},"description":"1 to {CommandMax}. Default 600."}},"required":["program"]}';
         Spec.Modes := [amBuild];
         Spec.Role := brCommand;
   AddBuiltTool(Spec);

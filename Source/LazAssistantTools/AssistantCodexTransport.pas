@@ -253,7 +253,7 @@ Begin
       End
             Else
               Begin
-                If Length(FBuffer) >= CodexMaxQueueBytes Then
+                If Length(FBuffer) >= CodexMaxFrameBytes Then
                   Begin
                     Fail('Oversized incoming Codex frame.');
                     Exit;

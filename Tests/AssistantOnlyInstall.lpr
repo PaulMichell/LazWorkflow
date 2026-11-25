@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson,
+  Interfaces, Classes, SysUtils, fpjson,
   AssistantConfig, AssistantConnections, StyledTextTypes, WorkflowEvents, WorkflowSettings;
 
 Var

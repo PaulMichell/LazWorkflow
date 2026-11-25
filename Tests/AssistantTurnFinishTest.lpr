@@ -8,7 +8,10 @@ Program AssistantTurnFinishTest;
 {$ENDIF}
 
 Uses
-  SysUtils, AssistantTurnFinish;
+  {$IFDEF UNIX}
+  cthreads,
+  {$ENDIF}
+  Interfaces, SysUtils, AssistantTurnFinish;
 
 Function OneTool(Const Name: String; Ok: Boolean; Const Detail: String): TAssistantSummaryTool;
 Begin

@@ -13,7 +13,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, FileUtil, LazFileUtils, AssistantConversation;
+  Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, AssistantConversation;
 
 Const
   ForcedParkId = '20200101T000000001';

@@ -101,7 +101,7 @@ Begin
   Check('line-feed snippet replaces the status', ReplaceInMarkdownFile('Documents/Plan.md',
     'Status: not started' + #10 + #10 + 'Leave this line alone.',
     'Status: in progress' + #10 + #10 + 'Leave this line alone.',
-    False, False, Resolved, Err, ReplaceCount) And (ReplaceCount = 1));
+    False, Resolved, Err, ReplaceCount) And (ReplaceCount = 1));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(Path);
@@ -130,12 +130,12 @@ Begin
   Path := IncludeTrailingPathDelimiter(Root) + 'Documents' + PathDelim + 'Rewrite.md';
   WriteRaw(Path, PlanBody(#13#10, 'not started'));
   Check('rewrite of a CRLF plan returns', WriteMarkdownFile('Documents/Rewrite.md', PlanBody(#10, 'in progress'),
-    False, Resolved, Err));
+    Resolved, Err));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(Path);
   Check('rewrite keeps CRLF', Raw = PlanBody(#13#10, 'in progress'));
-  Check('new plan uses LF', WriteMarkdownFile('Documents/New.md', PlanBody(#13#10, 'not started'), False, Resolved, Err));
+  Check('new plan uses LF', WriteMarkdownFile('Documents/New.md', PlanBody(#13#10, 'not started'), Resolved, Err));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(IncludeTrailingPathDelimiter(Root) + 'Documents' + PathDelim + 'New.md');
