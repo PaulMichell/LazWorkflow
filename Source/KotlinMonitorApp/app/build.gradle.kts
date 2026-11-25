@@ -38,6 +38,13 @@ android {
   }
 }
 
+tasks.withType<Test>().configureEach {
+  val host = project.findProperty("chaosHost")?.toString()
+  if (!host.isNullOrEmpty()) environment("CHAOS_HOST", host)
+  val seeds = project.findProperty("chaosSeeds")?.toString()
+  if (!seeds.isNullOrEmpty()) environment("CHAOS_SEEDS", seeds)
+}
+
 kotlin {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)

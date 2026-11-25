@@ -64,6 +64,7 @@ Type
 
 Procedure CopyMonitorTurn(Const Turn: TAssistantMonitorTurn; Snap: TMonitorSnapshot);
 Procedure StartMonitorSnapshot(Source: TMonitorSnapshotSource);
+Procedure RefreshMonitorSnapshot;
 Procedure StopMonitorSnapshot;
 Function MonitorSnapshotRunning: Boolean;
 { Caller must Release the result. Nil when nothing has been published. }
@@ -417,6 +418,12 @@ Begin
   SetAssistantMirrorWake(@Publisher.Wake);
   SetAssistantSessionListener(@Publisher.Hear);
   Publisher.Scheduler := TSnapshotScheduler.Create(False);
+End;
+
+Procedure RefreshMonitorSnapshot;
+Begin
+  If Assigned(Publisher) Then
+    Publisher.Build;
 End;
 
 Procedure StopMonitorSnapshot;

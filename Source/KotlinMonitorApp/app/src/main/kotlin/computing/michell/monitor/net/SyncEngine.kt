@@ -290,7 +290,8 @@ class SyncEngine(
     if (finishedLive != null) want(storedTurnJob(pulse, finishedLive, watchingLiveIndex))
     val missing = pulse.turnCount - stored - if (becomingStored) 1 else 0
     if (conversationId.isNotEmpty() && (epochChanged || missing > 0 || (etagDiffers || countDiffers) && !becomingStored)) {
-      val from = if (epochChanged) 0 else stored
+      // A stale body may not be at the tail. A restart can deliver a later page first.
+      val from = if (epochChanged || missing > 0 || etagDiffers) 0 else stored
       want(turnPageJob(pulse, from))
     }
     if (pulse.planPath.isNotEmpty() && planDiffers(pulse)) want(planJob(pulse))
@@ -486,7 +487,7 @@ class SyncEngine(
       id = parsed.id.ifEmpty { job.turnId },
       conversationId = job.conversationId,
       index = job.turnIndex,
-      etag = parsed.etag,
+      etag = if (parsed.items.any { it.body != null }) parsed.etag else existing?.etag.orEmpty(),
       prompt = parsed.prompt,
       mode = parsed.mode,
       createdAt = parsed.createdAt,
@@ -537,7 +538,13 @@ class SyncEngine(
     ensureConversation(conversationId, "", page.etag, page.from)
     page.turns.forEachIndexed { offset, parsed ->
       val existing = dao.turn(parsed.id)
-      if (existing != null && existing.etag.isNotEmpty() && existing.etag == parsed.etag) return@forEachIndexed
+      if (existing != null && existing.etag.isNotEmpty() && existing.etag == parsed.etag) {
+        if (!parsed.live && existing.outcome == LiveTurnOutcome) {
+          dao.updateTurn(existing.id, existing.index, existing.etag, existing.prompt, existing.mode, existing.createdAt,
+            "", existing.duration, existing.errorText, existing.clientCommandId)
+        }
+        return@forEachIndexed
+      }
       val index = page.from + offset
       dao.deleteItemsForTurn(parsed.id)
       saveTurn(TurnRow(

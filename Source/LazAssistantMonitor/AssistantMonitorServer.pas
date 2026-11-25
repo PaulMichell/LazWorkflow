@@ -22,6 +22,8 @@ Procedure StopMonitorHttps;
 Function MonitorHttpsRunning: Boolean;
 Function MonitorHttpsAddress: String;
 Function MonitorHttpsPort: Integer;
+Procedure SetMonitorServedPlan(Const Json: String);
+Function MonitorServedPlan: String;
 
 Implementation
 
@@ -29,7 +31,7 @@ Uses
   {$IFDEF UNIX}
   BaseUnix, cthreads,
   {$ENDIF}
-  Classes, fpjson, fphttpserver, Sockets, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
+  Classes, SyncObjs, fpjson, fphttpserver, Sockets, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
   AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages, AssistantMonitorCommands, AssistantMonitorPair,
   AssistantMonitorCodec,
   AssistantMonitorApproval;
@@ -53,6 +55,28 @@ Type
 
 Var
   Live: TMonitorHttps;
+  ServedPlanLock: TRTLCriticalSection;
+  ServedPlanJson: String;
+
+Procedure SetMonitorServedPlan(Const Json: String);
+Begin
+  EnterCriticalSection(ServedPlanLock);
+  Try
+    ServedPlanJson := Json;
+  Finally
+    LeaveCriticalSection(ServedPlanLock);
+  End;
+End;
+
+Function MonitorServedPlan: String;
+Begin
+  EnterCriticalSection(ServedPlanLock);
+  Try
+    Result := ServedPlanJson;
+  Finally
+    LeaveCriticalSection(ServedPlanLock);
+  End;
+End;
 
 Function MonitorHttpsRunning: Boolean;
 Begin
@@ -231,7 +255,7 @@ End;
 Procedure TMonitorHttps.HandleRequest(Sender: TObject; Var ARequest: TFPHTTPConnectionRequest;
   Var AResponse: TFPHTTPConnectionResponse);
 Var
-  Path, Method, PulseBody, ReadBody, ReadETag, ImageId, ImageMime, ImageError, CommandBody: String;
+  Path, Method, PulseBody, ReadBody, ReadETag, ImageId, ImageMime, ImageError, CommandBody, PlanBody: String;
   Hello: TJSONObject;
   ImageStream: TStream;
   Capabilities: TStringList;
@@ -335,6 +359,14 @@ Begin
       End;
       Exit;
     End;
+  PlanBody := MonitorServedPlan;
+  If (Method = 'GET') And (Path = '/v4/plan') And (PlanBody <> '') Then
+    Begin
+      AResponse.Code := 200;
+      AResponse.ContentType := 'application/json; charset=utf-8';
+      AResponse.Content := PlanBody;
+      Exit;
+    End;
   WriteError(AResponse, 404, 'not_found', 'That monitor path is not available.');
 End;
 
@@ -430,5 +462,13 @@ Begin
   End;
   WorkflowLogger.Info('AssistantMonitor', 'listen stop');
 End;
+
+Initialization
+
+  InitCriticalSection(ServedPlanLock);
+
+Finalization
+
+  DoneCriticalSection(ServedPlanLock);
 
 End.
