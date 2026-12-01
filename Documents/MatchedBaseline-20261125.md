@@ -69,7 +69,9 @@ The event log records numeric request usage and input byte measurements. Categor
 
 Codex app-server notifications carry the latest request counters in `last` and cumulative thread counters in `total`. Repeated notifications replace the previous snapshot. The context display uses the latest request footprint. A live reused-thread comparison still needs to confirm the counter boundaries for the benchmark.
 
-The matched live Grok baseline has yet to be captured. Use the signed-in IDE setup for this comparison.
+Item 1.2 is blocked on live evidence. The Build broker can compile the instrumented packages and run the standalone fixtures. Capturing the matched Grok baseline requires running the short and long scripts through a signed-in Lazarus session with those packages loaded. Confirm Codex counter boundaries by comparing `last` and `total` at two successive turn boundaries on one reused app-server thread. Record the trace IDs and counters before marking item 1.2 complete. Keep Grok request construction fixed until the baseline is recorded.
+
+The Win64 package build passed. The Codex client suite and the added Grok counter assertions passed. The standalone sampler suite exited with two image-fixture failures and the standalone usage suite exited with five account-usage failures. Those suite failures remain open for manual review.
 
 ## Unmatched native Codex check
 
