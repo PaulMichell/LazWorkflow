@@ -85,6 +85,7 @@ Type
     FSearchMode: String;
     FSearchCitations: Boolean;
     FHasReportedUsage: Boolean;
+    FAttemptUsage: TAssistantTurnUsage;
     FTurnTruncated: Boolean;
     FTurnToolRoundCap: Boolean;
     FTurnHadToolRound: Boolean;
@@ -161,6 +162,8 @@ Type
     Procedure DetachStreamCallbacks;
     { Call from the stream callback when IsFinished is True (main thread). }
     Procedure MarkStreamComplete;
+    Procedure NoteAttemptUsage(Const Usage: TAssistantTurnUsage);
+    Function TakeAttemptUsage: TAssistantTurnUsage;
     Procedure NoteReportedUsage(InputTokens, OutputTokens, ReasoningTokens: Integer; HasReasoning: Boolean);
     Function TakeReportedUsage(Out InputTokens, OutputTokens, ReasoningTokens: Integer;
       Out HasReasoning: Boolean): Boolean;
@@ -224,7 +227,7 @@ Var
 Implementation
 
 Uses
-  fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantActor,
+  Math, fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantActor,
   AssistantHarness, AssistantSubagents, AssistantPlan, AssistantConnections, AssistantImageAdapters;
 
 Function RoleToJson(Role: TAssistantMessageRole): String;
@@ -2109,6 +2112,7 @@ Begin
 
   ClearStreamThread;
   ClearTurnFinishFacts;
+  FAttemptUsage := Default(TAssistantTurnUsage);
   FHasReportedUsage := False;
   FReportedInputTokens := 0;
   FReportedOutputTokens := 0;
@@ -2193,6 +2197,21 @@ End;
 Procedure TAssistantService.MarkStreamComplete;
 Begin
   FBusy := False;
+End;
+
+Procedure TAssistantService.NoteAttemptUsage(Const Usage: TAssistantTurnUsage);
+Begin
+  FAttemptUsage := Usage;
+  If Usage.Reported Then
+    NoteReportedUsage(Integer(Min(Usage.InputTokens, Int64(High(Integer)))),
+      Integer(Min(Usage.OutputTokens, Int64(High(Integer)))), Integer(Min(Usage.ReasoningTokens, Int64(High(Integer)))),
+      Usage.HasReasoning);
+End;
+
+Function TAssistantService.TakeAttemptUsage: TAssistantTurnUsage;
+Begin
+  Result := FAttemptUsage;
+  FAttemptUsage := Default(TAssistantTurnUsage);
 End;
 
 Procedure TAssistantService.NoteReportedUsage(InputTokens, OutputTokens, ReasoningTokens: Integer; HasReasoning: Boolean);

@@ -31,6 +31,8 @@ Type
     FEventsFile: String;
     FSteer: TAssistantSteerBuffer;
     FParser: TAssistantSseParser;
+    TurnUsageTotals: TAssistantTurnUsage;
+    MeasuredBlocks: Array Of String;
     FHttpControl: TObject;
     FHttpLock: TRTLCriticalSection;
     FSnapLock: TRTLCriticalSection;
@@ -96,6 +98,8 @@ Type
     Procedure LogEvent(Kind: TAssistantEventKind; Const Text: String = '';
       Const ToolName: String = ''; Const ToolId: String = ''; Ok: Boolean = True;
       DurationMs: Integer = 0; Const AttachmentsJson: String = '');
+    Procedure RecordAttemptUsage;
+    Procedure RecordRequestBytes(Const Items: TSamplerInputItemArray; Const ToolsJson, RequestJson: String);
     Procedure QueueTrace(Const Event: TAssistantEvent);
     Procedure NotifyTrace;
     Procedure EmitSnapshot(IsDone: Boolean; Const ErrorText: String; Force: Boolean);
@@ -146,7 +150,7 @@ Implementation
 
 Uses
   AssistantTools, AssistantSubagents, AssistantAccountUsage,
-  AssistantTurnFinish, WorkflowLog, AssistantSessionObserve;
+  AssistantTurnFinish, WorkflowLog, AssistantSessionObserve, StrUtils, fpjson, jsonparser;
 
 Const
   MaxAskToolRounds = 12;
@@ -651,6 +655,7 @@ Begin
     Result.Thinking := FThinking;
     Result.EventsFile := FEventsFile;
     Result.ReplaySafe := Not FToolRan;
+    Result.Usage := TurnUsageTotals;
     If FToolRan Then
       Result.ToolCount := 1;
     If FFinishEmitted Or FPendingFinish Then
@@ -953,6 +958,36 @@ Begin
   Result := Not Terminated;
 End;
 
+Procedure TAssistantActor.RecordAttemptUsage;
+Var
+  Usage: TAssistantTurnUsage;
+  Svc: TAssistantService;
+  Function CounterText(Value: Int64; Present: Boolean): String;
+  Begin
+    If Present Then
+      Result := IntToStr(Value)
+    Else
+      Result := 'null';
+  End;
+
+Begin
+  Usage := FParser.Usage;
+  EnterCriticalSection(FSnapLock);
+  Try
+    AccumulateAssistantRequestUsage(TurnUsageTotals, Usage);
+  Finally
+    LeaveCriticalSection(FSnapLock);
+  End;
+  Svc := LockedService;
+  If Assigned(Svc) Then
+    Svc.NoteAttemptUsage(TurnUsageTotals);
+  LogEvent(aekRequestUsage, Format('{"request":%d,"input":%s,"output":%s,"cached":%s,"uncached":%s,"reasoning":%s,"total":%s}',
+    [TurnUsageTotals.Requests, CounterText(Usage.InputTokens, Usage.HasInput),
+    CounterText(Usage.OutputTokens, Usage.HasOutput), CounterText(Usage.CachedInputTokens, Usage.HasCached),
+    CounterText(Usage.UncachedInputTokens, Usage.HasUncached), CounterText(Usage.ReasoningTokens, Usage.HasReasoning),
+    CounterText(Usage.TotalTokens, Usage.HasTotal)]));
+End;
+
 Function TAssistantActor.DoHttpRound(Const Url, RequestJson: String; Out ErrorText: String): Boolean;
 Var
   Code: Integer;
@@ -1009,6 +1044,10 @@ Begin
                 ErrorText := Format('HTTP %d', [Code])
               Else
                 ErrorText := Format('HTTP %d: %s', [Code, Copy(Trim(ErrorText), 1, 400)]);
+              If FUseResponses Then
+                FParser.ReadErrorUsage(FResponsePrefix, swkResponses)
+              Else
+                FParser.ReadErrorUsage(FResponsePrefix, swkChatCompletions);
               LastErr := HttpsResponseErrorMessage(FResponsePrefix);
               If LastErr <> '' Then ErrorText := Format('HTTP %d: %s', [Code, LastErr]);
             End
@@ -1023,13 +1062,6 @@ Begin
                 FToolCalls := FParser.ToolCalls
               Else
                 SetLength(FToolCalls, 0);
-              If FParser.UsageReported Then
-                Begin
-                  Svc := LockedService;
-                  If Assigned(Svc) Then
-                    Svc.NoteReportedUsage(FParser.InputTokens, FParser.OutputTokens, FParser.ReasoningTokens,
-                      FParser.HasReasoning);
-                End;
               FHttpFaultAttempt := 0;
               Result := True;
               Exit;
@@ -1064,6 +1096,7 @@ Begin
           LeaveCriticalSection(FHttpLock);
         End;
         Control.Free;
+        RecordAttemptUsage;
       End;
       If Terminated Or (ErrorText = CancelWaitHint) Then
         Begin
@@ -1970,6 +2003,118 @@ Begin
   EmitSnapshot(False, AssistantPhaseSteering, True);
 End;
 
+Procedure TAssistantActor.RecordRequestBytes(Const Items: TSamplerInputItemArray; Const ToolsJson, RequestJson: String);
+Var
+  Item: TSamplerInputItem;
+  Instructions, Skills, IDEContext, Attachments, History, ToolResults, ToolSchemas, Repeated: Int64;
+  RequestData, ToolData: TJSONData;
+  Block, Remainder: String;
+
+  Procedure Measure(Const Value: String; Var Bytes: Int64);
+  Var
+    Previous: String;
+  Begin
+    If Value = '' Then Exit;
+    Inc(Bytes, Length(Value));
+    For Previous In MeasuredBlocks Do
+      If Previous = Value Then
+        Begin
+          Inc(Repeated, Length(Value));
+          Exit;
+        End;
+    SetLength(MeasuredBlocks, Length(MeasuredBlocks) + 1);
+    MeasuredBlocks[High(MeasuredBlocks)] := Value;
+  End;
+
+  Procedure MeasureDelimited(Var Value: String; Const Opening, Closing: String; Var Bytes: Int64);
+  Var
+    StartAt, EndAt: Integer;
+  Begin
+    StartAt := Pos(Opening, Value);
+    While StartAt > 0 Do
+      Begin
+        EndAt := PosEx(Closing, Value, StartAt + Length(Opening));
+        If EndAt = 0 Then Exit;
+        Inc(EndAt, Length(Closing) - 1);
+        While (EndAt < Length(Value)) And Not (Value[EndAt + 1] In [#10, #13]) Do
+          Inc(EndAt);
+        Measure(Copy(Value, StartAt, EndAt - StartAt + 1), Bytes);
+        Delete(Value, StartAt, EndAt - StartAt + 1);
+        StartAt := Pos(Opening, Value);
+      End;
+  End;
+
+  Procedure MeasureImages(Node: TJSONData);
+  Var
+    Index: Integer;
+    ObjectNode: TJSONObject;
+    Uri: TJSONData;
+  Begin
+    If Node Is TJSONObject Then
+      Begin
+        ObjectNode := TJSONObject(Node);
+        If (ObjectNode.Get('type', '') = 'input_image') Or (ObjectNode.Get('type', '') = 'image_url') Then
+          Begin
+            Uri := ObjectNode.Find('image_url');
+            If Uri Is TJSONObject Then Uri := TJSONObject(Uri).Find('url');
+            If Assigned(Uri) And (Uri.JSONType = jtString) Then Measure(Uri.AsString, Attachments);
+            Exit;
+          End;
+      End
+    Else If Not (Node Is TJSONArray) Then
+      Exit;
+    For Index := 0 To Node.Count - 1 Do
+      MeasureImages(Node.Items[Index]);
+  End;
+
+Begin
+  Instructions := 0;
+  Skills := 0;
+  IDEContext := 0;
+  Attachments := 0;
+  History := 0;
+  ToolResults := 0;
+  Repeated := 0;
+  ToolSchemas := 0;
+  For Item In Items Do
+    Begin
+      Block := Item.Content;
+      MeasureDelimited(Block, '----- begin skill:', '----- end skill:', Skills);
+      MeasureDelimited(Block, '----- begin user skill:', '----- end user skill:', Skills);
+      MeasureDelimited(Block, '----- begin IDE context', '----- end IDE context -----', IDEContext);
+      Remainder := Item.ProviderJson + Item.Arguments + Item.EncryptedContent;
+      If Item.Kind = sikFunctionOutput Then
+        Measure(Block, ToolResults)
+      Else If (Item.Role = 'system') Or (Item.Role = 'developer') Then
+        Measure(Block, Instructions)
+      Else
+        Measure(Block, History);
+      Measure(Remainder, History);
+    End;
+  RequestData := Nil;
+  Try
+    Try
+      RequestData := GetJSON(RequestJson);
+    Except
+      { Diagnostics must not change what is sent if the assembled JSON is invalid. }
+    End;
+    If RequestData Is TJSONObject Then
+      Begin
+        ToolData := TJSONObject(RequestData).Find('tools');
+        If Assigned(ToolData) Then Measure(ToolData.AsJSON, ToolSchemas);
+        MeasureImages(RequestData);
+      End
+    Else
+      Measure(ToolsJson, ToolSchemas);
+  Finally
+    RequestData.Free;
+  End;
+  LogEvent(aekRequestBytes, Format(
+    '{"wire_bytes":%d,"instructions":%d,"skills":%d,"tool_schemas":%d,"ide_context":%d,"attachments":%d,' +
+    '"history":%d,"tool_results":%d,"repeated":%d}',
+    [Length(RequestJson), Instructions, Skills, ToolSchemas, IDEContext, Attachments, History, ToolResults, Repeated]));
+End;
+
 Function TAssistantActor.BuildRoundJson(Out Url: String): String;
 Var
   Items: TSamplerInputItemArray;
@@ -2012,6 +2157,7 @@ Begin
       Url := Base + '/chat/completions';
       Result := BuildChatCompletionsRequestJson(Items, Options);
     End;
+  RecordRequestBytes(Items, Options.ToolsJson, Result);
 End;
 
 Procedure TAssistantActor.Execute;

@@ -61,6 +61,16 @@ Use one row per complete task repeat. Retain individual rows and their turn-leve
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | No matched runs captured | | | | | | | | | | | | | |
 
+## Instrumented Grok usage
+
+Responses reports `input_tokens` and `input_tokens_details.cached_tokens`. Chat Completions reports `prompt_tokens` and `prompt_tokens_details.cached_tokens`. Both input counters include cached input. Derive uncached input only when both counters are present and the cache count is within the input count. Output includes reasoning when the provider reports reasoning as an output detail. Each POST attempt contributes at most one usage sample. Missing input or output makes the turn partial, and each optional total is complete only when every attempt reported the corresponding counter.
+
+The event log records numeric request usage and input byte measurements. Category sizes are attribution clues. They mix visible text lengths, reserialized tool schemas and encoded image URI lengths, while the wire size is the assembled JSON length. Repetition counts compare blocks for exact equality in memory during the turn. Use provider counters for token totals.
+
+Codex app-server notifications carry the latest request counters in `last` and cumulative thread counters in `total`. Repeated notifications replace the previous snapshot. The context display uses the latest request footprint. A live reused-thread comparison still needs to confirm the counter boundaries for the benchmark.
+
+The matched live Grok baseline has yet to be captured. Use the signed-in IDE setup for this comparison.
+
 ## Unmatched native Codex check
 
 The Windows desktop distribution ran by absolute path and reported `codex-cli 0.167.0-alpha.3.2`. This identifies the CLI tested here. The IDE connection's runtime version, model and effort remain unavailable. The commands ran the two text prompts from the live LazWorkflow working directory using `exec --json --sandbox read-only` followed by `exec resume --json` with the returned thread ID. This run had no Lazarus tool scope, selected package fixture or IDE context. Cache hits were reported and the initial cache conditions were unknown.

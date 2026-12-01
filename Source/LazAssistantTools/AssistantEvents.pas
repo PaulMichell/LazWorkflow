@@ -28,7 +28,7 @@ Type
     aekSubagentCompleted,
     aekTurnEnded,
     aekError,
-    aekRecovery
+    aekRecovery, aekRequestUsage, aekRequestBytes
   );
 
   TAssistantPhase = (apWaiting, apThinking, apStreaming, apTools);
@@ -51,7 +51,10 @@ Type
   { Counts the turn published. ContextWindow is the model window when the runtime sent one. }
   TAssistantTurnUsage = Record
     InputTokens, OutputTokens, CachedInputTokens, ReasoningTokens, ContextTokens, ContextWindow: Int64;
-    HasCached, HasReasoning, Reported: Boolean;
+    TotalTokens, UncachedInputTokens: Int64;
+    HasInput, HasOutput, HasTotal, HasUncached: Boolean;
+    HasCached, HasReasoning, Reported, Partial: Boolean;
+    Requests: Integer;
     RateLimitJson: String;
   End;
 
@@ -139,6 +142,7 @@ Function LoadAssistantEventsFile(Const FileName: String; Out Events: TAssistantE
 Function CreateAssistantEventsFilePath(Const ProjectRoot: String): String;
 Function AssistantEventsRelativePath(Const AbsFile, ProjectRoot: String): String;
 Function AssistantEventsAbsolutePath(Const RelOrAbs, ProjectRoot: String): String;
+Procedure AccumulateAssistantRequestUsage(Var Totals: TAssistantTurnUsage; Const Sample: TAssistantTurnUsage);
 Function EmptyAssistantTurnSnapshot: TAssistantTurnSnapshot;
 Function MakeAssistantEvent(Kind: TAssistantEventKind; Phase: TAssistantPhase; Const Text, ToolName, ToolId: String;
   Ok: Boolean = True; DurationMs: Integer = 0; Const AttachmentsJson: String = ''): TAssistantEvent;
@@ -203,6 +207,29 @@ Begin
   End;
 End;
 
+Procedure AccumulateAssistantRequestUsage(Var Totals: TAssistantTurnUsage; Const Sample: TAssistantTurnUsage);
+Var
+  FirstRequest: Boolean;
+
+  Procedure AddCounter(Value: Int64; Present: Boolean; Var Sum: Int64; Var Complete: Boolean);
+  Begin
+    If Present Then Inc(Sum, Value);
+    Complete := (FirstRequest Or Complete) And Present;
+  End;
+
+Begin
+  FirstRequest := Totals.Requests = 0;
+  Inc(Totals.Requests);
+  Totals.Reported := Totals.Reported Or Sample.Reported;
+  Totals.Partial := Totals.Partial Or Not (Sample.HasInput And Sample.HasOutput);
+  AddCounter(Sample.InputTokens, Sample.HasInput, Totals.InputTokens, Totals.HasInput);
+  AddCounter(Sample.OutputTokens, Sample.HasOutput, Totals.OutputTokens, Totals.HasOutput);
+  AddCounter(Sample.CachedInputTokens, Sample.HasCached, Totals.CachedInputTokens, Totals.HasCached);
+  AddCounter(Sample.ReasoningTokens, Sample.HasReasoning, Totals.ReasoningTokens, Totals.HasReasoning);
+  AddCounter(Sample.TotalTokens, Sample.HasTotal, Totals.TotalTokens, Totals.HasTotal);
+  AddCounter(Sample.UncachedInputTokens, Sample.HasUncached, Totals.UncachedInputTokens, Totals.HasUncached);
+End;
+
 Function EmptyAssistantTurnSnapshot: TAssistantTurnSnapshot;
 Begin
   Result := Default(TAssistantTurnSnapshot);
@@ -242,6 +269,8 @@ Begin
     aekTurnEnded: Result := 'turn_ended';
     aekError: Result := 'error';
     aekRecovery: Result := 'recovery';
+    aekRequestUsage: Result := 'request_usage';
+    aekRequestBytes: Result := 'request_bytes';
   End;
 End;
 
@@ -607,6 +636,10 @@ Begin
     Result := aekSubagentCompleted
   Else If N = 'turn_ended' Then
     Result := aekTurnEnded
+  Else If N = 'request_usage' Then
+    Result := aekRequestUsage
+  Else If N = 'request_bytes' Then
+    Result := aekRequestBytes
   Else If N = 'recovery' Then
     Result := aekRecovery
   Else

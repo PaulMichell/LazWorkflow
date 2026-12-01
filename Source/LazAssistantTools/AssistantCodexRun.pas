@@ -241,8 +241,14 @@ Begin
     Result.Usage.OutputTokens := FSnapshot.ContextUsage.Last.OutputTokens;
     Result.Usage.CachedInputTokens := FSnapshot.ContextUsage.Last.CachedInputTokens;
     Result.Usage.ReasoningTokens := FSnapshot.ContextUsage.Last.ReasoningOutputTokens;
-    Result.Usage.HasCached := FSnapshot.ContextUsage.Last.CachedInputTokens > 0;
-    Result.Usage.HasReasoning := FSnapshot.ContextUsage.Last.ReasoningOutputTokens > 0;
+    Result.Usage.HasCached := Result.Usage.CachedInputTokens >= 0;
+    Result.Usage.HasReasoning := Result.Usage.ReasoningTokens >= 0;
+    Result.Usage.HasInput := Result.Usage.InputTokens >= 0;
+    Result.Usage.HasOutput := Result.Usage.OutputTokens >= 0;
+    Result.Usage.HasUncached := Result.Usage.HasInput And Result.Usage.HasCached And
+      (Result.Usage.CachedInputTokens <= Result.Usage.InputTokens);
+    If Result.Usage.HasUncached Then
+      Result.Usage.UncachedInputTokens := Result.Usage.InputTokens - Result.Usage.CachedInputTokens;
   Finally
     LeaveCriticalSection(FLock);
   End;

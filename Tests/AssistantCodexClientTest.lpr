@@ -78,7 +78,7 @@ Const
 
 Procedure FakeRuntime;
 Var Line, Method, Id, Prompt: String; Data: TJSONData; Obj, Params: TJSONObject;
-  I: Integer; AppsDisabled: Boolean;
+  I, UsageSample: Integer; AppsDisabled: Boolean;
 Begin
   AppsDisabled := False;
   For I := 2 To ParamCount Do
@@ -190,8 +190,11 @@ Begin
           End
         Else If (Method = '') And Assigned(Obj.Find('result')) Then
           Begin
-            Send('{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":' +
-              '{"modelContextWindow":200000,"last":{"totalTokens":50000},"total":{"totalTokens":900000}}}}');
+            For UsageSample := 1 To 2 Do
+              Send('{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":' +
+                '{"modelContextWindow":200000,"last":{"totalTokens":50000},"total":{"totalTokens":900000}}}}');
+            Send('{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"previous-turn","tokenUsage":' +
+              '{"modelContextWindow":1,"last":{"totalTokens":1},"total":{"totalTokens":850000}}}}');
             Send('{"method":"thread/tokenUsage/updated","params":{"threadId":"other-thread","tokenUsage":' +
               '{"modelContextWindow":1,"last":{"totalTokens":1}}}}');
             Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}');

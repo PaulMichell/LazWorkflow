@@ -5194,8 +5194,9 @@ Var
   InputTokens, OutputTokens, ReasoningTokens: Integer;
   HasReasoning, HasUsage: Boolean;
   Item: TAssistantUsageRecord;
+  AttemptUsage: TAssistantTurnUsage;
 Begin
-  { Codex has no usage parser. A Claude turn reports its own usage in the stream. }
+  AttemptUsage := Default(TAssistantTurnUsage);
   If (FActiveBackend = 'codex') Or (FActiveConnectionId = '') Then
     Exit;
   If (FActiveBackend = 'claude') Then
@@ -5212,10 +5213,13 @@ Begin
       HasReasoning := False;
     End
   Else If Assigned(AssistantClient) Then
-    HasUsage := AssistantClient.TakeReportedUsage(InputTokens, OutputTokens, ReasoningTokens, HasReasoning)
+    Begin
+      AttemptUsage := AssistantClient.TakeAttemptUsage;
+      HasUsage := AssistantClient.TakeReportedUsage(InputTokens, OutputTokens, ReasoningTokens, HasReasoning);
+    End
   Else
     HasUsage := False;
-  If Not HasUsage Then
+  If Not HasUsage And (AttemptUsage.Requests = 0) Then
     Exit;
   Root := '';
   If Assigned(ProjectAssistantConversation) Then
@@ -5224,8 +5228,19 @@ Begin
     Root := ProjectRootPath;
   If Root = '' Then
     Exit;
-  Item := ReportedUsageRecord(FActiveConnectionId, FActiveBackend, FActiveModel, InputTokens, OutputTokens,
-    HasReasoning, ReasoningTokens, False, 0, '');
+  If AttemptUsage.Requests > 0 Then
+    Begin
+      Item := UnavailableUsageRecord(FActiveConnectionId, FActiveBackend, FActiveModel);
+      If AttemptUsage.Reported Then Item.State := UsageStateReported;
+      Item.AttemptUsage := AttemptUsage;
+      Item.InputTokens := AttemptUsage.InputTokens;
+      Item.OutputTokens := AttemptUsage.OutputTokens;
+      Item.HasReasoning := AttemptUsage.HasReasoning;
+      Item.ReasoningTokens := AttemptUsage.ReasoningTokens;
+    End
+  Else
+    Item := ReportedUsageRecord(FActiveConnectionId, FActiveBackend, FActiveModel, InputTokens, OutputTokens,
+      HasReasoning, ReasoningTokens, False, 0, '');
   If Not AppendUsageRecord(Root, Item, ErrorText) And (ErrorText <> '') Then
     WorkflowLogger.Warning('ProjectAssistant', 'Could not record usage: ' + ErrorText);
 End;

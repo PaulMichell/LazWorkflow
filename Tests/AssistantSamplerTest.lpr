@@ -11,7 +11,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson, jsonparser, fpimage, fpwritepng, AssistantImages, AssistantProtocol,
+  Interfaces, Classes, SysUtils, fpjson, jsonparser, fpimage, fpwritepng, AssistantImages, AssistantProtocol,
   AssistantSampler;
 
 Var
@@ -151,6 +151,7 @@ Begin
     Check('responses content accum', Parser.Content = 'The answer.');
     Check('responses input tokens', Parser.InputTokens = 10);
     Check('responses reasoning tokens', Parser.ReasoningTokens = 5);
+    Check('responses omitted cache stays unknown', Not Parser.Usage.HasCached And Not Parser.Usage.HasUncached);
   Finally
     Parser.Free;
   End;
@@ -338,8 +339,9 @@ Begin
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"Hmm "}}]}') +
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"yes."}}]}') +
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"content":"Done."}}]}') +
-      SseLine('{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],' +
-        '"usage":{"prompt_tokens":4,"completion_tokens":3}}') +
+      SseLine('{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}') +
+      SseLine('{"id":"c1","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,' +
+        '"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":2},"total_tokens":7}}') +
       SseLine('[DONE]');
     FeedAll(Parser, Body);
     Check('completions wire', Parser.Wire = swkChatCompletions);
@@ -347,6 +349,10 @@ Begin
     Check('completions content', Parser.Content = 'Done.');
     Check('completions completed', CountKind(Parser, sekCompleted) = 1);
     Check('completions prompt tokens', Parser.InputTokens = 4);
+    Check('completions reports zero cache hit', Parser.Usage.HasCached And (Parser.Usage.CachedInputTokens = 0));
+    Check('completions derives uncached input', Parser.Usage.HasUncached And (Parser.Usage.UncachedInputTokens = 4));
+    Check('completions reports reasoning and total', Parser.Usage.HasReasoning And (Parser.Usage.ReasoningTokens = 2) And
+      Parser.Usage.HasTotal And (Parser.Usage.TotalTokens = 7));
   Finally
     Parser.Free;
   End;
@@ -478,10 +484,13 @@ Begin
   Try
     Body :=
       SseLine('{"type":"response.created","response":{"id":"resp_fail"}}') +
-      SseLine('{"type":"response.failed","response":{"error":{"message":"out of credit"}}}') +
+      SseLine('{"type":"response.failed","response":{"error":{"message":"out of credit"},' +
+        '"usage":{"input_tokens":4,"output_tokens":0,"input_tokens_details":{"cached_tokens":2}}}}') +
       SseLine('[DONE]');
     FeedAll(Parser, Body);
     Check('failed flag', Parser.Failed);
+    Check('failed response supplies billable usage', Parser.Usage.HasOutput And (Parser.Usage.OutputTokens = 0) And
+      Parser.Usage.HasUncached And (Parser.Usage.UncachedInputTokens = 2));
     Check('failed event', CountKind(Parser, sekFailed) = 1);
     Check('failed message', Pos('out of credit', Parser.ErrorText) > 0);
     Check('failed not completed', CountKind(Parser, sekCompleted) = 0);

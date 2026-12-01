@@ -943,7 +943,9 @@ Begin
         If (FThreadId = '') Or (Params.Get('threadId', '') <> FThreadId) Then Exit;
         If Method = 'thread/tokenUsage/updated' Then
           Begin
-            { Thread-scoped and sometimes delivered after turn/completed. }
+            { These are snapshots. A repeated notification replaces the sample.
+              The last counters describe the latest request and total counters cover the thread. }
+            If (Params.Get('turnId', '') <> '') And (Params.Get('turnId', '') <> FTurnId) Then Exit;
             Value := Params.Find('tokenUsage');
             If Value Is TJSONObject Then ParseCodexContextUsage(Value, FContextUsage);
             Exit;

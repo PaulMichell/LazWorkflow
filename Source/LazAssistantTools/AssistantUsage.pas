@@ -14,7 +14,7 @@ Unit AssistantUsage;
 Interface
 
 Uses
-  SysUtils;
+  SysUtils, AssistantEvents;
 
 Const
   UsageStateReported = 'reported';
@@ -28,10 +28,11 @@ Type
     Backend: String;
     Model: String;
     State: String;
-    InputTokens: Integer;
-    OutputTokens: Integer;
+    AttemptUsage: TAssistantTurnUsage;
+    InputTokens: Int64;
+    OutputTokens: Int64;
     HasReasoning: Boolean;
-    ReasoningTokens: Integer;
+    ReasoningTokens: Int64;
     HasCost: Boolean;
     Cost: Double;
     Currency: String;
@@ -59,6 +60,7 @@ End;
 
 Procedure ClearUsageRecord(Out Item: TAssistantUsageRecord);
 Begin
+  Item.AttemptUsage := Default(TAssistantTurnUsage);
   Item.TimeText := '';
   Item.ConnectionId := '';
   Item.Backend := '';
@@ -121,6 +123,17 @@ Begin
           Obj.Add('cost', Item.Cost);
         If Item.Currency <> '' Then
           Obj.Add('currency', Item.Currency);
+      End;
+    If Item.AttemptUsage.Requests > 0 Then
+      Begin
+        Obj.Add('requests', Item.AttemptUsage.Requests);
+        Obj.Add('partial', Item.AttemptUsage.Partial);
+        Obj.Add('input_complete', Item.AttemptUsage.HasInput);
+        Obj.Add('output_complete', Item.AttemptUsage.HasOutput);
+        Obj.Add('reasoning_complete', Item.AttemptUsage.HasReasoning);
+        If Item.AttemptUsage.HasCached Then Obj.Add('cached_input_tokens', Item.AttemptUsage.CachedInputTokens);
+        If Item.AttemptUsage.HasUncached Then Obj.Add('uncached_input_tokens', Item.AttemptUsage.UncachedInputTokens);
+        If Item.AttemptUsage.HasTotal Then Obj.Add('total_tokens', Item.AttemptUsage.TotalTokens);
       End;
     Result := Obj.AsJSON;
   Finally
@@ -191,13 +204,13 @@ Begin
     If Item.State = '' Then
       Exit;
     If Obj.Find('input_tokens') <> Nil Then
-      Item.InputTokens := Obj.Get('input_tokens', 0);
+      Item.InputTokens := Obj.Get('input_tokens', Int64(0));
     If Obj.Find('output_tokens') <> Nil Then
-      Item.OutputTokens := Obj.Get('output_tokens', 0);
+      Item.OutputTokens := Obj.Get('output_tokens', Int64(0));
     If Obj.Find('reasoning_tokens') <> Nil Then
       Begin
         Item.HasReasoning := True;
-        Item.ReasoningTokens := Obj.Get('reasoning_tokens', 0);
+        Item.ReasoningTokens := Obj.Get('reasoning_tokens', Int64(0));
       End;
     CostNode := Obj.Find('cost');
     If Assigned(CostNode) And (CostNode.JSONType = jtNumber) Then
@@ -206,6 +219,24 @@ Begin
         Item.Cost := CostNode.AsFloat;
       End;
     Item.Currency := Obj.Get('currency', '');
+    With Item.AttemptUsage Do
+      Begin
+        Requests := Obj.Get('requests', 0);
+        Reported := Item.State = UsageStateReported;
+        Partial := Obj.Get('partial', False);
+        HasInput := Obj.Get('input_complete', False);
+        HasOutput := Obj.Get('output_complete', False);
+        HasReasoning := Obj.Get('reasoning_complete', False);
+        HasCached := Assigned(Obj.Find('cached_input_tokens'));
+        HasUncached := Assigned(Obj.Find('uncached_input_tokens'));
+        HasTotal := Assigned(Obj.Find('total_tokens'));
+        InputTokens := Item.InputTokens;
+        OutputTokens := Item.OutputTokens;
+        ReasoningTokens := Item.ReasoningTokens;
+        CachedInputTokens := Obj.Get('cached_input_tokens', Int64(0));
+        UncachedInputTokens := Obj.Get('uncached_input_tokens', Int64(0));
+        TotalTokens := Obj.Get('total_tokens', Int64(0));
+      End;
     Result := True;
   Finally
     Data.Free;
