@@ -67,9 +67,36 @@ Responses reports `input_tokens` and `input_tokens_details.cached_tokens`. Chat 
 
 The event log records numeric request usage and input byte measurements. Category sizes are attribution clues. They mix visible text lengths, reserialized tool schemas and encoded image URI lengths, while the wire size is the assembled JSON length. Repetition counts compare blocks for exact equality in memory during the turn. Use provider counters for token totals.
 
-Codex app-server notifications carry the latest request counters in `last` and cumulative thread counters in `total`. Repeated notifications replace the previous snapshot. The context display uses the latest request footprint. A live reused-thread comparison still needs to confirm the counter boundaries for the benchmark.
+Codex app-server notifications carry the latest request counters in `last` and cumulative thread counters in `total`. Repeated notifications replace the previous snapshot. The context display uses the latest request footprint, not the thread total. A reused-thread check on 2026-12-01 confirmed the boundary. Do not add `total` snapshots together. Use `last` for each request, or keep only the newest `total` for the thread.
 
-Item 1.2 is blocked on live evidence. The Build broker can compile the instrumented packages and run the standalone fixtures. Capturing the matched Grok baseline requires running the short and long scripts through a signed-in Lazarus session with those packages loaded. Confirm Codex counter boundaries by comparing `last` and `total` at two successive turn boundaries on one reused app-server thread. Record the trace IDs and counters before marking item 1.2 complete. Keep Grok request construction fixed until the baseline is recorded.
+Item 1.2 has one instrumented Grok pass and a completed Codex counter-boundary check. The Grok session used `grok-4.7`, Build mode, IDE context and the disposable fixture. Cold and warm repeats remain with item 5.1. Keep Grok request construction fixed until those comparison rows are recorded. The Codex check is not a matched IDE task: it used one native app-server process, no Project Assistant tools, and two text turns on one thread.
+
+| Turn | Thread | Turn id | Scope | Input | Cached input | Output | Total tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `01a2340d-0aa5-7952-8ec1-93c5165cc6a0` | `01a2340d-0bef-7f22-8030-df12c32c8deb` | `last` and `total` | 19,474 | 0 | 5 | 19,479 |
+| 2 | Same thread | `01a2340d-1be0-7fd3-8fcc-e985d0b41c29` | `last` | 19,495 | 19,328 | 6 | 19,501 |
+| 2 | Same thread | Same turn | `total` | 38,969 | 19,328 | 11 | 38,980 |
+
+Turn 2 `total` equals turn 1 `total` plus turn 2 `last` for input, output and total tokens. Adding the two `total` snapshots would count turn 1 twice. The context window was 475,000 tokens, separate from both figures. Cached input is included in input. This pair cannot show whether `total` cached input accumulates, because turn 1 reported zero. Each turn emitted one usage notification, so replacement of repeated notifications was not observed live.
+
+| Trace | Script | Requests | Reported input | Reported cached input | Derived uncached input | Reported output |
+| --- | --- | --- | --- | --- | --- | --- |
+| `20261201T171234087` | Text, turn 1 | 1 | 21,537 | 1,152 | 20,385 | 32 |
+| `20261201T171258959` | Text, turn 2 | 1 | 21,746 | 21,504 | 242 | 53 |
+| `20261201T174523416` | Read, turn 1 | 2 | 21,541 then 21,681 | 1,152 then 21,504 | 20,389 then 177 | 45 then 19 |
+| `20261201T174545206` | Read, turn 2 | 1 | 21,902 | 21,632 | 270 | 35 |
+| `20261201T175004352` | Edit and compile | 6 | 21,552; 22,071; 22,337; 22,919; 23,756; 23,910 | 1,152; 21,504; 22,016; 22,272; 22,912; 23,680 | 20,400; 567; 321; 647; 844; 230 | 301; 181; 545; 357; 109; 63 |
+| `20261201T175345120` | Long, turn 1 | 1 | 21,558 | 1,152 | 20,406 | 54 |
+| `20261201T175632849` | Long, turn 2 | 2 | 21,776 then 21,933 | 21,504 then 21,760 | 272 then 173 | 59 then 20 |
+| `20261201T224809337` | Long, turn 3 | 1 | 22,156 | 1,152 | 21,004 | 31 |
+| `20261201T225002658` | Long, turn 4 | 1 | 22,374 | 22,144 | 230 | 118 |
+| `20261201T225404663` to `20261201T225703391` | Long, catalogue reads | 41 traces | 22,617 then 24,626 on the first trace; 120,005 then 122,005 on the last | 22,272 then 22,528; 119,680 then 119,936 | 345 then 2,098; 325 then 2,069 | 60 then 25; 51 then 1 |
+| `20261201T230426414` | Long, unsaved buffer | 2 | 118,774 then 119,019 | 1,152 then 118,656 | 117,622 then 363 | 141 then 26 |
+| `20261201T230904075` | Long, apply and compile | 5 | 122,746; 123,283; 123,538; 123,792; 124,321 | 121,984; 122,624; 123,264; 123,520; 123,776 | 762; 659; 274; 272; 545 | 338; 71; 214; 102; 145 |
+
+The read script made one successful `read_file` call and did not reread on the follow-up. The operator confirmed the follow-up answer was 42. The edit script changed only `Result := 42;` to `Result := 43;` and the targeted package compile exited 0. Long turn 1 made no tool call. Long turn 2 read `Source/PackageUnit.pas` once and left it at 42. Long turn 3 made no tool call. The operator reported the reply `noted`. Its cache hit fell to 1,152 after the gap before that prompt, so that turn is not a warm continuation of turn 2. Long turn 4 made no tool call. The operator reported `Source/PackageUnit.pas`, intended Answer 47 and current Answer 42. The catalogue-read step produced 41 event files. The operator reported 40 sends and no compaction note. The first and last traces each read `Tests/Fixtures/ChatGPT/build.txt` once. Two intermediate traces, `20261201T225418267` and `20261201T225600761`, reread that file within the turn. No compaction event was observed, so the compaction comparison is unavailable and later comparisons should replay 41 catalogue reads.
+
+Wall time, cost and cold/warm repeats are not yet recorded. The unsaved-buffer prompt was sent in Inspect because Build asks to save all edits before a turn. That trace read revision `native:69`, containing the marker and `Result := 44`, and made no edit. The operator reported the required path, intended Answer 47 and current Answer 44, and the buffer remained unsaved. Its first request cached only 1,152 tokens after the mode change. The compile prompt ran in Build after the IDE saved the buffer. It read revision `native:71`, changed only `Result := 44;` to `Result := 47;`, preserved the marker, and compiled `Packages/PackageTargetCheck.lpk` with exit 0. It did not edit the unsaved revision `native:69`. Turns 4 and 6 did not bracket a compaction event. The saved unit now contains the marker and `Result := 47;`.
 
 The Win64 package build passed. The Codex client suite and the added Grok counter assertions passed. The standalone sampler suite exited with two image-fixture failures and the standalone usage suite exited with five account-usage failures. Those suite failures remain open for manual review.
 
