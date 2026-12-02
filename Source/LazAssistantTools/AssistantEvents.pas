@@ -146,6 +146,13 @@ Function AssistantEventsRelativePath(Const AbsFile, ProjectRoot: String): String
 Function AssistantEventsAbsolutePath(Const RelOrAbs, ProjectRoot: String): String;
 Procedure AccumulateAssistantRequestUsage(Var Totals: TAssistantTurnUsage; Const Sample: TAssistantTurnUsage);
 Function EmptyAssistantTurnSnapshot: TAssistantTurnSnapshot;
+{ A finish after cancel or after the turn was released must not publish another row. }
+Function AssistantFinishIsLate(Sending: Boolean): Boolean;
+{ One clamp from a snapshot into the usage log. False when the runtime reported nothing. }
+Function AssistantUsageFromSnapshot(Const Usage: TAssistantTurnUsage; Out InputTokens, OutputTokens,
+  ReasoningTokens: Integer; Out HasReasoning: Boolean): Boolean;
+{ Tool completion for an id must not precede that id's start. }
+Function AssistantEventOrderPreserved(Const Events: TAssistantEventArray): Boolean;
 Function MakeAssistantEvent(Kind: TAssistantEventKind; Phase: TAssistantPhase; Const Text, ToolName, ToolId: String;
   Ok: Boolean = True; DurationMs: Integer = 0; Const AttachmentsJson: String = ''): TAssistantEvent;
 
@@ -250,6 +257,45 @@ Begin
   Result := Default(TAssistantTurnSnapshot);
   Result.ReplaySafe := True;
   Result.Phase := AssistantPhaseWaiting;
+End;
+
+Function AssistantFinishIsLate(Sending: Boolean): Boolean;
+Begin
+  Result := Not Sending;
+End;
+
+Function AssistantUsageFromSnapshot(Const Usage: TAssistantTurnUsage; Out InputTokens, OutputTokens,
+  ReasoningTokens: Integer; Out HasReasoning: Boolean): Boolean;
+Begin
+  HasReasoning := Usage.HasReasoning;
+  ReasoningTokens := 0;
+  If (Usage.ReasoningTokens > 0) And (Usage.ReasoningTokens <= High(Integer)) Then
+    ReasoningTokens := Usage.ReasoningTokens;
+  InputTokens := High(Integer);
+  If (Usage.InputTokens >= 0) And (Usage.InputTokens <= High(Integer)) Then
+    InputTokens := Usage.InputTokens;
+  OutputTokens := High(Integer);
+  If (Usage.OutputTokens >= 0) And (Usage.OutputTokens <= High(Integer)) Then
+    OutputTokens := Usage.OutputTokens;
+  Result := Usage.Reported Or Usage.HasInput Or Usage.HasOutput;
+End;
+
+Function AssistantEventOrderPreserved(Const Events: TAssistantEventArray): Boolean;
+Var
+  I, J: Integer;
+  Seen: Boolean;
+Begin
+  Result := True;
+  For I := 0 To High(Events) Do
+    If (Events[I].Kind = aekToolCompleted) And (Events[I].ToolId <> '') Then
+      Begin
+        Seen := False;
+        For J := 0 To I - 1 Do
+          If (Events[J].Kind = aekToolStarted) And (Events[J].ToolId = Events[I].ToolId) Then
+            Seen := True;
+        If Not Seen Then
+          Exit(False);
+      End;
 End;
 
 Function MakeAssistantEvent(Kind: TAssistantEventKind; Phase: TAssistantPhase; Const Text, ToolName, ToolId: String;

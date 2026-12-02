@@ -16,8 +16,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend, AssistantClaudeBackend,
-  AssistantCompatibleBackend;
+  Interfaces, SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
+  AssistantClaudeBackend, AssistantCompatibleBackend;
 
 Var
   FailCount: Integer;
@@ -159,6 +159,20 @@ Begin
     'Not available with this connection (Claude).');
   Check('claude effort is sent', AssistantCapabilityDelivered('claude', acEffortControl));
   Check('claude effort is not shown', Not AssistantShowsEffort('claude'));
+  Check('grok exports local history', AssistantTurnContinuity('grok').ExportHistory And
+    (Not AssistantTurnContinuity('grok').KeepRuntime));
+  Check('codex keeps a runtime handle', AssistantTurnContinuity('codex').KeepRuntime And
+    AssistantTurnContinuity('codex').RecoverWithRecap And AssistantTurnContinuity('codex').ReattachImages);
+  Check('claude keeps a session and does not reattach pictures', AssistantTurnContinuity('claude').KeepRuntime And
+    (Not AssistantTurnContinuity('claude').ReattachImages) And (Not AssistantTurnContinuity('claude').ExportHistory));
+  Check('a matching session is reused', AssistantContinuityReusesRuntime('claude', True));
+  Check('message history does not reuse a runtime flag', Not AssistantContinuityReusesRuntime('grok', True));
+  Check('a lost claude session recovers once', AssistantRecoverLostRuntime('claude', True, True, False));
+  Check('a tool-using turn is not replayed', Not AssistantRecoverLostRuntime('claude', False, True, False));
+  Check('a second recovery is refused', Not AssistantRecoverLostRuntime('claude', True, True, True));
+  Check('the live turn stays owned', AssistantLiveTurnOwned('conn', 'conn', 'C:\Work', 'C:\Work', True));
+  Check('a connection change drops ownership', Not AssistantLiveTurnOwned('conn', 'other', '', '', True));
+  Check('an identity change drops ownership', Not AssistantLiveTurnOwned('', '', '', '', False));
   CheckMissing('');
   CheckMissing('Grok');
   Check('unsupported sentence names the connection',

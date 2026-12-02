@@ -229,6 +229,7 @@ Type
     FClaudeUsageReported: Boolean;
     FClaudeInputTokens, FClaudeOutputTokens, FClaudeCachedInputTokens: Int64;
     FClaudeHasCached: Boolean;
+    FPublishedUsage: TAssistantTurnUsage;
     FPlanItemUsage: String;
     FTransportWait: Boolean;
     FTransportWaitStart, FTransportWaitMs: QWord;
@@ -246,6 +247,8 @@ Type
     Procedure RecordCompletedUsage;
     Function StartCodexReply(Const DisplayText, ApiText: String): Boolean;
     Function StartClaudeReply(Const DisplayText, ApiText: String): Boolean;
+    Procedure BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
+    Procedure NotePolledUsage(Const Usage: TAssistantTurnUsage);
     Function BeginTurnEventsFile: String;
     Procedure PollTurn;
     Procedure ApplyTurnEvents(Const Events: TAssistantEventArray);
@@ -3377,6 +3380,29 @@ Begin
   ResumeDroppedTransport;
 End;
 
+Procedure TProjectAssistantForm.BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
+Begin
+  RefreshFromConfig;
+  If Not FModeLocked Then
+    LockModeForSend;
+  ShowChatSurfaceKeepMode;
+  SetCurrentUserDisplay(DisplayText, WithContext);
+  FLiveUser := FDisplayUser;
+  FLiveContent := '';
+  FLiveThinking := '';
+  FAssistantContent := '';
+  FAssistantThinking := '';
+  AppendMessage('user', FDisplayUser);
+  FContextUsed := Length(SubmitText) Div 4;
+End;
+
+Procedure TProjectAssistantForm.NotePolledUsage(Const Usage: TAssistantTurnUsage);
+Begin
+  FPublishedUsage := Usage;
+  If (Usage.ContextTokens > 0) And (Usage.ContextTokens < High(Integer)) Then
+    FContextUsed := Usage.ContextTokens;
+End;
+
 Function TProjectAssistantForm.StartCodexReply(Const DisplayText, ApiText: String): Boolean;
 Var
   Prompt, Recap, SubmitText, ToolsJson, Instructions, ImageError, InputJson, WireJson, CurrentWire: String;
@@ -3407,9 +3433,9 @@ Begin
   Refs := LimitAssistantImageRefs(Refs);
   SubmitText := BuildSubmitApiText(AssistantImageModelText(ApiText, Length(Refs)), WithContext);
   FPendingTurnAttachments := AssistantImageRefsToJson(Refs);
-  { Recap-only. The shared builder owns the limits and the image re-attachment rule. }
+  { Recovery recap. A compatible thread does not use it. The strategy owns image re-attachment. }
   AssistantBuildRecap(ProjectAssistantConversation, ProjectAssistantRoot, FModelName, Refs,
-    AssistantContinuityReattachesImages(AssistantBackendContinuity('codex')), AssistantImageMaxAttachments,
+    AssistantTurnContinuity('codex').ReattachImages, AssistantImageMaxAttachments,
     Recap, WireRefs);
   WireJson := AssistantImageRefsToJson(WireRefs);
   { Recap is transport history, not an instruction essay. A missing old file is skipped, not described. }
@@ -3425,7 +3451,7 @@ Begin
   FCodexLaunchWire := WireJson;
   Continued := False;
   CurrentWire := AssistantImageRefsToJson(Refs);
-  If Assigned(FCodexRun) And FCodexRun.CanContinue(Binding) Then
+  If AssistantContinuityReusesRuntime('codex', Assigned(FCodexRun) And FCodexRun.CanContinue(Binding)) Then
     Begin
       If Not CodexUserInputJson(ProjectAssistantRoot, SubmitText, CurrentWire, InputJson, ImageError) Then
         Begin
@@ -3455,15 +3481,10 @@ Begin
         End;
       FCodexThreadPrompt := '';
     End;
-  If Assigned(AssistantClient) Then
+  If AssistantTurnContinuity('codex').ExportHistory And Assigned(AssistantClient) Then
     AssistantClient.AddUserMessage(SubmitText, Refs);
-  SetCurrentUserDisplay(DisplayText, WithContext);
-  FLiveUser := FDisplayUser; FLiveContent := ''; FLiveThinking := '';
-  FAssistantContent := ''; FAssistantThinking := '';
-  AppendMessage('user', FDisplayUser);
-  If Continued Then
-    FContextUsed := Length(SubmitText) Div 4
-  Else
+  BeginSubmittedTurn(DisplayText, SubmitText, WithContext);
+  If Not Continued Then
     FContextUsed := Length(Prompt) Div 4;
   FCodexContextUsage := EmptyCodexContextUsage;
   SetSending(True);
@@ -3558,7 +3579,7 @@ Begin
   FClaudeFreshRetried := False;
   If Not ApplyClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey, FClaudeResume,
     FPlanAgentRunning, SubmitText, Prompt) Then
-    If (FClaudeSessionId <> '') And (FClaudeSessionKey = ClaudeSessionKey) Then
+    If AssistantContinuityReusesRuntime('claude', (FClaudeSessionId <> '') And (FClaudeSessionKey = ClaudeSessionKey)) Then
       Begin
         FClaudeResume := True;
         Prompt := SubmitText;
@@ -3569,15 +3590,11 @@ Begin
         FClaudeResume := False;
         Prompt := ClaudeRecapPrompt(SubmitText);
       End;
+  { A resumed session already holds earlier pictures. Recovery does not re-attach them. }
+  If Not AssistantTurnContinuity('claude').ReattachImages Then
+    FClaudeLaunchImages := RefsJson;
   { Do not copy this turn into the HTTP client. Claude Code keeps its own session. }
-  SetCurrentUserDisplay(DisplayText, WithContext);
-  FLiveUser := FDisplayUser;
-  FLiveContent := '';
-  FLiveThinking := '';
-  FAssistantContent := '';
-  FAssistantThinking := '';
-  AppendMessage('user', FDisplayUser);
-  FContextUsed := Length(Prompt) Div 4;
+  BeginSubmittedTurn(DisplayText, Prompt, WithContext);
   FClaudeDirectory := ClaudeWorkDirectory;
   FClaudeConnectionId := FActiveConnectionId;
   FClaudeLaunchPrompt := Prompt;
@@ -3754,7 +3771,8 @@ Begin
     ClaudeRun := FClaudeRun;
     If Assigned(CodexRun) Then
       Begin
-        If FIDEWorkspace.Identity <> FCodexIdentity Then
+        If Not AssistantLiveTurnOwned('', '', '', '',
+          Assigned(FIDEWorkspace) And (FIDEWorkspace.Identity = FCodexIdentity)) Then
           Begin
             StopStream;
             Exit;
@@ -3775,6 +3793,7 @@ Begin
             Exit;
           End;
         Turn := CodexRun.TurnSnapshot;
+        NotePolledUsage(Turn.Usage);
         Usage := CodexRun.ContextUsage;
         If Usage.Reported And
           ((Not FCodexContextUsage.Reported) Or (Usage.Last.TotalTokens <> FCodexContextUsage.Last.TotalTokens) Or
@@ -3849,12 +3868,8 @@ Begin
       End;
     If Not Assigned(ClaudeRun) Then
       Exit;
-    If (FClaudeConnectionId <> '') And (FActiveConnectionId <> FClaudeConnectionId) Then
-      Begin
-        StopStream;
-        Exit;
-      End;
-    If (FClaudeDirectory <> '') And (ClaudeWorkDirectory <> FClaudeDirectory) Then
+    If Not AssistantLiveTurnOwned(FClaudeConnectionId, FActiveConnectionId, FClaudeDirectory,
+      ClaudeWorkDirectory, True) Then
       Begin
         StopStream;
         Exit;
@@ -3867,8 +3882,7 @@ Begin
     ApplyTurnEvents(ClaudeRun.TakeEvents);
     If FSending And (Turn.Phase = AssistantPhaseRunning) Then
       SetStreamPhase(AssistantPhaseRunning);
-    If (Turn.Usage.ContextTokens > 0) And (Turn.Usage.ContextTokens < High(Integer)) Then
-      FContextUsed := Turn.Usage.ContextTokens;
+    NotePolledUsage(Turn.Usage);
     ApplyClaudeRateLimit(Turn.Usage.RateLimitJson);
     If Turn.Done Then
       Begin
@@ -3880,8 +3894,8 @@ Begin
         FClaudeOutputTokens := Turn.Usage.OutputTokens;
         FClaudeCachedInputTokens := Turn.Usage.CachedInputTokens;
         FClaudeHasCached := Turn.Usage.HasCached;
-        If AssistantMayReplayTurn(Turn.ReplaySafe) And ClaudeSessionMissing(Turn.ErrorText) And
-          (Not FClaudeFreshRetried) Then
+        If AssistantRecoverLostRuntime('claude', AssistantMayReplayTurn(Turn.ReplaySafe),
+          ClaudeSessionMissing(Turn.ErrorText), FClaudeFreshRetried) Then
           Begin
             FClaudeFreshRetried := True;
             FClaudeSessionId := NewClaudeSessionId;
@@ -5343,20 +5357,13 @@ Var
   AttemptUsage: TAssistantTurnUsage;
 Begin
   AttemptUsage := Default(TAssistantTurnUsage);
-  If (FActiveBackend = 'codex') Or (FActiveConnectionId = '') Then
+  If FActiveConnectionId = '' Then
     Exit;
-  If (FActiveBackend = 'claude') Then
+  If AssistantTurnContinuity(FActiveBackend).KeepRuntime Then
     Begin
-      HasUsage := FClaudeUsageReported;
+      HasUsage := AssistantUsageFromSnapshot(FPublishedUsage, InputTokens, OutputTokens, ReasoningTokens, HasReasoning);
+      FPublishedUsage := Default(TAssistantTurnUsage);
       FClaudeUsageReported := False;
-      InputTokens := High(Integer);
-      If FClaudeInputTokens < High(Integer) Then
-        InputTokens := FClaudeInputTokens;
-      OutputTokens := High(Integer);
-      If FClaudeOutputTokens < High(Integer) Then
-        OutputTokens := FClaudeOutputTokens;
-      ReasoningTokens := 0;
-      HasReasoning := False;
     End
   Else If Assigned(AssistantClient) Then
     Begin
@@ -5556,7 +5563,7 @@ Begin
   If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
     AssistantClient.ToolsEnabled := ActiveMode <> amChat;
   { Second IsFinished (or Stop after finish) must not append another conversation row. }
-  If Not FSending Then
+  If AssistantFinishIsLate(FSending) Then
     Begin
       If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
         AssistantClient.MarkStreamComplete;
@@ -6014,23 +6021,14 @@ Begin
   If AutoSend Then
     Begin
       MaybeWarnHighContextUsage;
-      { Callers like Fix Error / Work-on-this may already ForceModeAndLock. }
-      If Not FModeLocked Then
-        LockModeForSend; { freeze Plan/Build before chat surface / SetSending }
-      ShowChatSurfaceKeepMode; { shared turn view already visible; sync mode chrome }
       { Visible words stay DisplayText. The look sentence is model text only. }
       ModelText := AssistantImageModelText(ApiText, Length(Refs));
       FinalApi := BuildSubmitApiText(ModelText, WithContext);
-      SetCurrentUserDisplay(DisplayText, WithContext);
-      FLiveUser := FDisplayUser;
-      FLiveContent := '';
-      FLiveThinking := '';
-      FAssistantContent := '';
-      FAssistantThinking := '';
-      AppendMessage('user', FDisplayUser);
+      BeginSubmittedTurn(DisplayText, FinalApi, WithContext);
       { Prior turns already on AssistantClient are sent with this request (trimmed if huge).
         IDE context is already a text suffix on FinalApi. It is not an image part. }
-      AssistantClient.AddUserMessage(FinalApi, Refs);
+      If AssistantTurnContinuity(FActiveBackend).ExportHistory Then
+        AssistantClient.AddUserMessage(FinalApi, Refs);
       FContextUsed := AssistantClient.EstimatedPromptTokens;
       If FContextUsed < Length(FinalApi) Div 4 Then
         FContextUsed := Length(FinalApi) Div 4 + 8;
