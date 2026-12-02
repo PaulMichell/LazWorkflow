@@ -87,6 +87,11 @@ Type
     Function CanOpenEditors: Boolean; Virtual;
     Function OpenFile(Const Arguments: String; Out ResultText, ErrorText: String): Boolean; Virtual;
     Function OpenMarkdown(Const Arguments: String; Out ResultText, ErrorText: String): Boolean; Virtual;
+    { True when common tools run on the dispatcher Grok and Codex already use.
+      A test double stays false and keeps its own methods. }
+    Function UsesSharedDispatcher: Boolean; Virtual;
+    Function DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+      Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean; Virtual;
   End;
   TBrokerSnapshot = Record
     Path, Text, Revision: String;
@@ -128,6 +133,9 @@ Type
     Function ReplaceInBuffer(Const RunId, Path, Text: String; Args: TJSONObject; Out ResultText, ErrorText: String): Boolean;
     Function SnapshotRevision(Const Path: String): String;
     Function Approve(Const RunId, Tool, Path, OldText, NewText: String; Out ErrorText: String): Boolean;
+    { After the broker gates. False when this workspace does not use the shared dispatcher. }
+    Function DispatchShared(Const Tool, Arguments: String; Out ResultText, ErrorText: String;
+      Out Refs: TAssistantImageRefArray): Boolean;
     Function CanWritePath(Const Path: String): Boolean;
     { todo_write is offered in Plan and Build only. }
     Function TodoWriteOffered(Scope: TAssistantWriteScope): Boolean;
@@ -363,6 +371,20 @@ Function TAssistantWorkspaceAdapter.CreateFile(Const Path, Text: String; Out Res
 Begin
   ResultText := '';
   ErrorText := 'New file creation unavailable.';
+  Result := False;
+End;
+
+Function TAssistantWorkspaceAdapter.UsesSharedDispatcher: Boolean;
+Begin
+  Result := False;
+End;
+
+Function TAssistantWorkspaceAdapter.DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+  Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean;
+Begin
+  ResultText := '';
+  ErrorText := 'This workspace does not use the shared tool dispatcher.';
+  ImageRefs := Nil;
   Result := False;
 End;
 
@@ -682,6 +704,27 @@ Begin
   FSnapshots[Index].Path := Path;
   FSnapshots[Index].Text := Text;
   FSnapshots[Index].Revision := Result;
+End;
+
+Function TAssistantToolBroker.DispatchShared(Const Tool, Arguments: String; Out ResultText, ErrorText: String;
+  Out Refs: TAssistantImageRefArray): Boolean;
+Var
+  I: Integer;
+Begin
+  Result := False;
+  ResultText := '';
+  ErrorText := '';
+  Refs := Nil;
+  If Not FAdapter.UsesSharedDispatcher Then
+    Exit;
+  Result := FAdapter.DispatchCommon(Tool, Arguments, FMode, ResultText, ErrorText, Refs);
+  If Not Result Then
+    Exit;
+  For I := 0 To High(Refs) Do
+    Begin
+      SetLength(FImages, Length(FImages) + 1);
+      FImages[High(FImages)] := Refs[I];
+    End;
 End;
 
 Function TAssistantToolBroker.Approve(Const RunId, Tool, Path, OldText, NewText: String; Out ErrorText: String): Boolean;
@@ -1465,7 +1508,10 @@ Begin
               NewText := Args.Get('new_text', '');
             End;
           If Not Approve(RunId, Tool, Path, Text, NewText, ErrorText) Then Exit;
-          Result := FAdapter.WriteMarkdown(FMode, Tool, Arguments, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.WriteMarkdown(FMode, Tool, Arguments, ResultText, ErrorText);
           Exit;
         End;
       If (Tool = 'run_compile') Or (Tool = 'run_tests') Then
@@ -1625,7 +1671,10 @@ Begin
                   Exit;
                 End;
               If Not Approve(RunId, Tool, Node.AsString, '', Node.AsString, ErrorText) Then Exit;
-              Result := ToolSetActivePlan(Arguments, ResultText, ErrorText);
+              If FAdapter.UsesSharedDispatcher Then
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+              Else
+                Result := ToolSetActivePlan(Arguments, ResultText, ErrorText);
             End
           Else If Tool = 'read_markdown_section' Then
             Begin
@@ -1641,8 +1690,13 @@ Begin
                   ErrorText := 'path must be a string.';
                   Exit;
                 End;
-              Result := ToolReadMarkdownSection(Arguments, ResultText, ErrorText);
+              If FAdapter.UsesSharedDispatcher Then
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+              Else
+                Result := ToolReadMarkdownSection(Arguments, ResultText, ErrorText);
             End
+          Else If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
           Else If Tool = 'list_plans' Then
             Result := ToolListPlans(ResultText, ErrorText)
           Else
@@ -1656,7 +1710,10 @@ Begin
               ErrorText := 'todo_write requires Plan or Build mode.';
               Exit;
             End;
-          Result := ToolTodoWrite(Arguments, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := ToolTodoWrite(Arguments, ResultText, ErrorText);
           Exit;
         End;
       If (Tool = 'delete_path') Or (Tool = 'rename_path') Or (Tool = 'add_unit_to_project') Then
@@ -1688,7 +1745,10 @@ Begin
               If Not AssistantCheckedAddUnitPath(Path, ActualPath, ErrorText) Then Exit;
               If Not Approve(RunId, Tool, ActualPath, '', Path, ErrorText) Then Exit;
               If Not AssistantCheckedAddUnitPath(Path, ActualPath, ErrorText) Then Exit;
-              Result := FAdapter.AddUnitToProject(Arguments, ActualPath, AddUses, ResultText, ErrorText);
+              If FAdapter.UsesSharedDispatcher Then
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+              Else
+                Result := FAdapter.AddUnitToProject(Arguments, ActualPath, AddUses, ResultText, ErrorText);
             End
           Else If Tool = 'rename_path' Then
             Begin
@@ -1704,14 +1764,20 @@ Begin
               If Not Approve(RunId, Tool, ActualPath, Path, NewText, ErrorText) Then Exit;
               If Not AssistantCheckedProjectPath(Path, ActualPath, ErrorText) Then Exit;
               If Not AssistantCheckedProjectPath(NewText, Text, ErrorText) Then Exit;
-              Result := FAdapter.RenamePath(Arguments, ActualPath, Text, ResultText, ErrorText);
+              If FAdapter.UsesSharedDispatcher Then
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+              Else
+                Result := FAdapter.RenamePath(Arguments, ActualPath, Text, ResultText, ErrorText);
             End
           Else
             Begin
               If Not AssistantCheckedProjectPath(Path, ActualPath, ErrorText) Then Exit;
               If Not Approve(RunId, Tool, ActualPath, Path, '', ErrorText) Then Exit;
               If Not AssistantCheckedProjectPath(Path, ActualPath, ErrorText) Then Exit;
-              Result := FAdapter.DeletePath(Arguments, ActualPath, ResultText, ErrorText);
+              If FAdapter.UsesSharedDispatcher Then
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+              Else
+                Result := FAdapter.DeletePath(Arguments, ActualPath, ResultText, ErrorText);
             End;
           Exit;
         End;
@@ -1762,7 +1828,10 @@ Begin
               Exit;
             End;
           If Not Approve(RunId, Tool, Path, '', Text + ': ' + NewText, ErrorText) Then Exit;
-          Result := FAdapter.EnsureFormComponent(Arguments, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.EnsureFormComponent(Arguments, ResultText, ErrorText);
           Exit;
         End;
       If Tool = 'stage_patch' Then
@@ -1790,7 +1859,10 @@ Begin
               Exit;
             End;
           If Not Approve(RunId, Tool, '', '', Text, ErrorText) Then Exit;
-          Result := FAdapter.StagePatch(Text, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.StagePatch(Text, ResultText, ErrorText);
           Exit;
         End;
       If Tool = 'run_git' Then
@@ -1806,7 +1878,10 @@ Begin
               Exit;
             End;
           If Not Approve(RunId, Tool, '', '', Arguments, ErrorText) Then Exit;
-          Result := FAdapter.RunGit(FMode, Arguments, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.RunGit(FMode, Arguments, ResultText, ErrorText);
           Exit;
         End;
       If (Tool = 'run_command') Or (Tool = 'command_status') Then
@@ -1841,7 +1916,10 @@ Begin
               Exit;
             End;
           If Not Approve(RunId, Tool, '', '', 'Start the active project executable.', ErrorText) Then Exit;
-          Result := FAdapter.RunProject(ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.RunProject(ResultText, ErrorText);
           Exit;
         End;
       If (Tool = 'open_file') Or (Tool = 'open_markdown') Then
@@ -1857,7 +1935,9 @@ Begin
               ErrorText := 'A project-relative path is required.';
               Exit;
             End;
-          If Tool = 'open_file' Then
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else If Tool = 'open_file' Then
             Result := FAdapter.OpenFile(Arguments, ResultText, ErrorText)
           Else
             Result := FAdapter.OpenMarkdown(Arguments, ResultText, ErrorText);
@@ -1897,7 +1977,10 @@ Begin
               ErrorText := 'files_only must be a boolean.';
               Exit;
             End;
-          Result := FAdapter.SearchInProject(Arguments, ResultText, ErrorText);
+          If FAdapter.UsesSharedDispatcher Then
+            Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+          Else
+            Result := FAdapter.SearchInProject(Arguments, ResultText, ErrorText);
           Exit;
         End;
       If Tool = 'read_image' Then
@@ -1933,6 +2016,11 @@ Begin
                 ErrorText := 'A project path is required.';
                 Exit;
               End;
+            If FAdapter.UsesSharedDispatcher And ((Tool = 'read_file') Or (Tool = 'list_directory')) Then
+              Begin
+                Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs);
+                Exit;
+              End;
             If Tool = 'read_file' Then
               Begin
                 Result := FAdapter.ReadFile(Arguments, ResultText, ErrorText);
@@ -1949,7 +2037,10 @@ Begin
         (Tool <> 'replace_in_file') And (Tool <> 'save_file') And
         (Tool <> 'open_buffer') And (Not Semantic) Then
           Begin
-            Result := DispatchAssistantTool(Tool, Arguments, FMode, ResultText, ErrorText, Refs);
+            If FAdapter.UsesSharedDispatcher Then
+              Result := DispatchShared(Tool, Arguments, ResultText, ErrorText, Refs)
+            Else
+              Result := DispatchAssistantTool(Tool, Arguments, FMode, ResultText, ErrorText, Refs);
             If Copy(ErrorText, 1, 13) <> 'Unknown tool:' Then
               Exit;
             ErrorText := 'Tool is not registered with the IDE broker.';

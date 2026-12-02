@@ -27,7 +27,7 @@ Uses
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation,
   AssistantTools, AssistantService, AssistantHarness, AssistantConfig, AssistantSkills, AssistantClaudeClient,
   AssistantCodexClient, AssistantToolBroker, AssistantMCPBridge, AssistantMCPProtocol, AssistantWorkTarget,
-  AssistantPlan, WorkflowSettings;
+  AssistantPlan, AssistantImages, WorkflowSettings;
 
 Const
   OfferSkillName = 'offer-snapshot';
@@ -760,6 +760,134 @@ Begin
   End;
 End;
 
+Type
+  TSharedDispatch = Class(TAssistantWorkspaceAdapter)
+    Dispatched, ReplaceCalls, CancelCalls: Integer;
+    LastTool: String;
+    Function Identity: String; Override;
+    Function ReadBuffer(Const Path: String; Out CanonicalPath, Text, ErrorText: String): Boolean; Override;
+    Function ReplaceBuffer(Const Path, ExpectedText, NewText: String; Out ErrorText: String): Boolean; Override;
+    Function SaveBuffer(Const Path, ExpectedText: String; Out ErrorText: String): Boolean; Override;
+    Procedure CancelBuild; Override;
+    Function Describe: String; Override;
+    Function UsesSharedDispatcher: Boolean; Override;
+    Function DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+      Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean; Override;
+    Function CanWriteMarkdown: Boolean; Override;
+  End;
+  TDispatchApproval = Class
+    Allow: Boolean;
+    Function Approve(Const Tool, Path, OldText, NewText: String): Boolean;
+  End;
+
+Function TSharedDispatch.Identity: String;
+Begin
+  Result := 'shared-dispatch';
+End;
+
+Function TSharedDispatch.ReadBuffer(Const Path: String; Out CanonicalPath, Text, ErrorText: String): Boolean;
+Begin
+  CanonicalPath := Path;
+  Text := 'alpha';
+  ErrorText := '';
+  Result := True;
+End;
+
+Function TSharedDispatch.ReplaceBuffer(Const Path, ExpectedText, NewText: String; Out ErrorText: String): Boolean;
+Begin
+  Inc(ReplaceCalls);
+  ErrorText := '';
+  Result := True;
+End;
+
+Procedure TSharedDispatch.CancelBuild;
+Begin
+  Inc(CancelCalls);
+End;
+
+Function TSharedDispatch.SaveBuffer(Const Path, ExpectedText: String; Out ErrorText: String): Boolean;
+Begin
+  ErrorText := '';
+  Result := False;
+End;
+
+Function TSharedDispatch.Describe: String;
+Begin
+  Result := '{}';
+End;
+
+Function TSharedDispatch.UsesSharedDispatcher: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TSharedDispatch.DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+  Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean;
+Begin
+  Inc(Dispatched);
+  LastTool := Tool;
+  ResultText := 'shared:' + Tool;
+  ErrorText := '';
+  ImageRefs := Nil;
+  Result := True;
+End;
+
+Function TSharedDispatch.CanWriteMarkdown: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TDispatchApproval.Approve(Const Tool, Path, OldText, NewText: String): Boolean;
+Begin
+  Result := Allow;
+End;
+
+Procedure CheckSharedDispatcherGates;
+Var
+  Workspace: TSharedDispatch;
+  Broker: TAssistantToolBroker;
+  Approval: TDispatchApproval;
+  Run, Reply, Err: String;
+Begin
+  Workspace := TSharedDispatch.Create;
+  Broker := TAssistantToolBroker.Create(Workspace);
+  Approval := TDispatchApproval.Create;
+  Approval.Allow := True;
+  Broker.OnApproval := @Approval.Approve;
+  Try
+    Run := Broker.BeginRun(awsReadOnly, amInspect);
+    Check('an out-of-scope write does not reach the shared dispatcher',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 0));
+    Run := Broker.BeginRun(awsMarkdown, amDocument);
+    Approval.Allow := False;
+    Check('a denied approval does not reach the shared dispatcher',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Pos('declined', Err) > 0) And (Workspace.Dispatched = 0));
+    Approval.Allow := True;
+    Check('an allowed Markdown write uses the shared dispatcher',
+      Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 1) And (Workspace.LastTool = 'update_markdown') And (Reply = 'shared:update_markdown'));
+    Run := Broker.BeginRun(awsProject, amBuild);
+    Check('a buffer read keeps a revision', Broker.Execute(Run, 'read_file', '{"path":"Unit.pas"}', Reply, Err) And
+      (Pos('revision', Reply) > 0));
+    Check('a stale revision does not edit',
+      Not Broker.Execute(Run, 'replace_in_file',
+        '{"path":"Unit.pas","revision":"stale","old_text":"alpha","new_text":"beta"}', Reply, Err) And
+      (Workspace.ReplaceCalls = 0));
+    Workspace.CancelCalls := 0;
+    Broker.Cancel;
+    Check('cancelling the run cancels the fixture build', Workspace.CancelCalls = 1);
+    Check('a cancelled run executes nothing further',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 1));
+  Finally
+    Approval.Free;
+    Broker.Free;
+    Workspace.Free;
+  End;
+End;
+
 Var
   SettingsDir, ProjectDir, SelectError: String;
   PreviousEnum: TSkillFileEnumerator;
@@ -820,6 +948,7 @@ Begin
   Check('the same scope keeps the same tool offer',
     AssistantParentToolsJson(amBuild) = AssistantParentToolsJson(amBuild));
   Check('chat has no tool array', AssistantParentToolsJson(amChat) = '');
+  CheckSharedDispatcherGates;
   If FailCount = 0 Then
     WriteLn('All offer snapshots matched.')
   Else

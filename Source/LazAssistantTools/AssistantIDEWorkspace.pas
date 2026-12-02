@@ -18,7 +18,7 @@ Unit AssistantIDEWorkspace;
 Interface
 
 Uses
-  Classes, AssistantToolBroker, AssistantBuildJob, AssistantConversation;
+  Classes, AssistantToolBroker, AssistantBuildJob, AssistantConversation, AssistantImages;
 
 Type
   TAssistantIDEWorkspace = Class(TAssistantWorkspaceAdapter)
@@ -85,6 +85,9 @@ Type
     Function CanOpenEditors: Boolean; Override;
     Function OpenFile(Const Arguments: String; Out ResultText, ErrorText: String): Boolean; Override;
     Function OpenMarkdown(Const Arguments: String; Out ResultText, ErrorText: String): Boolean; Override;
+    Function UsesSharedDispatcher: Boolean; Override;
+    Function DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+      Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean; Override;
     Function Identity: String; Override;
     Function ReadBuffer(Const Path: String; Out CanonicalPath, Text, ErrorText: String): Boolean; Override;
     Function ReplaceBuffer(Const Path, ExpectedText, NewText: String; Out ErrorText: String): Boolean; Override;
@@ -98,7 +101,7 @@ Uses
   SysUtils, Types, md5, Forms, Controls, LazFileUtils, FileUtil, LazIDEIntf, ProjectIntf, SrcEditorIntf, AssistantTools,
   SynEdit, CodeToolManager, AssistantWorkTarget, InterfaceBase, AssistantTestSettings,
   AssistantBuildDependencies, AssistantSymbolTools, AssistantFileCreation, AssistantEditorEdits,
-  AssistantIDEContext, AssistantProtocol, AssistantPlan, AssistantImages, fpjson, jsonparser, SafeFileAccess;
+  AssistantIDEContext, AssistantProtocol, AssistantPlan, fpjson, jsonparser, SafeFileAccess;
 
 Type
   { Owned by the editor control, so reopening a file cannot reuse a receipt's
@@ -175,6 +178,17 @@ End;
 
 { The assistant's own write_markdown and update_markdown, in the run's mode: the same path defaults, mode refusals,
   structure check and completion rule. The broker has already asked for approval. }
+Function TAssistantIDEWorkspace.UsesSharedDispatcher: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TAssistantIDEWorkspace.DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+  Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean;
+Begin
+  Result := DispatchAssistantTool(Tool, Arguments, Mode, ResultText, ErrorText, ImageRefs);
+End;
+
 Function TAssistantIDEWorkspace.WriteMarkdown(Mode: TAssistantMode; Const Tool, Arguments: String;
   Out ResultText, ErrorText: String): Boolean;
 Var
