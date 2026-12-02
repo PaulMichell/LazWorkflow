@@ -8,7 +8,7 @@ Program AssistantTurnFinishTest;
 {$ENDIF}
 
 Uses
-  SysUtils, AssistantTurnFinish;
+  Interfaces, SysUtils, AssistantTurnFinish;
 
 Function OneTool(Const Name: String; Ok: Boolean; Const Detail: String): TAssistantSummaryTool;
 Begin
@@ -64,6 +64,9 @@ End;
 Var
   LongDeferral, Summary: String;
   Answer: TAssistantContinuation;
+  Stalled: TAssistantTurnFinishFacts;
+  Streak: TAssistantInspectionStreak;
+  Decision: TAssistantInspectionDecision;
 Begin
   FailCount := 0;
   Expect('truncated text is unfinished', Facts(True, False, False, False, False, 'Partial answer'), atfTruncated);
@@ -110,6 +113,56 @@ Begin
   Check('continuation note is attempt 1 of 3', Pos('Attempt 1 of 3', Answer.Note) > 0);
   Check('instruction resumes from tool results', Pos('last tool results', AssistantContinuationInstruction) > 0);
   Check('instruction does not stop early', Pos('real block is written', AssistantContinuationInstruction) > 0);
+  Check('instruction forbids a repeated call', Pos('Do not repeat a tool call', AssistantContinuationInstruction) > 0);
+  Check('instruction sends a commit to run_git', Pos('call run_git', AssistantContinuationInstruction) > 0);
+
+  Stalled := Facts(True, True, True, True, False, 'Still reading.');
+  Stalled.InspectionStalled := True;
+  Answer := AssistantDecideContinuation(Stalled, False, False, 0, 3, 'Capture usage');
+  Check('repeated inspection does not continue', Not Answer.ContinueTurn);
+  Check('repeated inspection names the stop', Pos('same inspection call', Answer.Note) > 0);
+
+  Streak.RefusalCount := 0;
+  Streak.Stopped := False;
+  SetLength(Streak.Samples, 0);
+  Decision := AssistantNoteInspectionCall(Streak, 'grep', '{"pattern":"status"}');
+  Check('first inspection runs', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'grep', '{"pattern":"status"}');
+  Check('second identical inspection runs', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'Grep', '{"pattern":"status"}');
+  Check('third identical inspection is refused', Decision.Refuse And (Not Decision.StopTurn));
+  Check('refusal names run_git', Pos('run_git', Decision.Text) > 0);
+  Decision := AssistantNoteInspectionCall(Streak, 'read_file', '{"path":"AssistantGit.pas","start_line":19}');
+  Check('a different inspection still runs', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'read_file', '{"path":"AssistantGit.pas","start_line":17}');
+  Check('a different line is not the same call', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'read_file', '{"path":"AssistantGit.pas","start_line":19}');
+  Check('second copy of the other read runs', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'read_file', '{"path":"AssistantGit.pas","start_line":19}');
+  Check('second refusal stops the turn', Decision.Refuse And Decision.StopTurn);
+  Check('stop text is the stall sentence', Decision.Text = AssistantInspectionStopText);
+  Check('streak is stalled', AssistantInspectionStalled(Streak));
+  Decision := AssistantNoteInspectionCall(Streak, 'run_git', '["status"]');
+  Check('a stopped streak stays stopped', Decision.StopTurn);
+
+  Streak.RefusalCount := 0;
+  Streak.Stopped := False;
+  SetLength(Streak.Samples, 0);
+  AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  AssistantNoteInspectionCall(Streak, 'todo_write', '{}');
+  Decision := AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  Check('todo_write does not clear the inspection streak', Decision.Refuse);
+
+  Streak.RefusalCount := 0;
+  Streak.Stopped := False;
+  SetLength(Streak.Samples, 0);
+  AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  Decision := AssistantNoteInspectionCall(Streak, 'run_git', '["status"]');
+  Check('run_git is not refused as inspection', Not Decision.Refuse);
+  Decision := AssistantNoteInspectionCall(Streak, 'grep', 'same');
+  Check('run_git clears the inspection streak', Not Decision.Refuse And (Not AssistantInspectionStalled(Streak)));
 
   Answer := AssistantDecideContinuation(Facts(False, False, True, True, False, 'Still open.'), False, False, 2, 3,
     'Detect a premature Ready');

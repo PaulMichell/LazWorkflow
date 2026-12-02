@@ -181,6 +181,9 @@ Begin
     'Never create probe files just to test permissions. Attempt only the real authorized operation; if the required tool is absent or denied, ' +
     'identify it and the affected operation without extending that limitation to unrelated tools.' + LineEnding +
     'Use `grep` / `search_in_project` before a stack of `read_file` calls. Page large files with start_line/end_line.' + LineEnding +
+    'Do not read a tool''s source to learn its schema. The offered schema is the contract. Call the tool. ' +
+    'Do not repeat a grep or read_file whose result is already in the history. ' +
+    'If the remaining work is a Git commit, call run_git; do not open AssistantGit.pas.' + LineEnding +
     '`replace_in_file` needs an exact unique old_text match. Prefer small surgical hunks.' + LineEnding +
     '`run_compile` is a cancellable lazbuild. It does not run the IDE Messages build, because that build cannot be stopped.' + LineEnding +
     'Use `read_skill` to load a catalogued SKILL.md. Use `todo_write` for the current Build turn''s short checklist.' + LineEnding;

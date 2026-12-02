@@ -48,6 +48,8 @@ Type
     PlanItemInProgress: Boolean;
     { Blocked, and the item body already has a User action line. Not unfinished for that reason. }
     PlanItemBlockedWithUserAction: Boolean;
+    { The same inspection call was repeated and no recording tool ran. Do not resume that search. }
+    InspectionStalled: Boolean;
   End;
 
   TAssistantContinuation = Record
@@ -72,6 +74,39 @@ Function AssistantContinuationInstruction: String;
 { Attempt is how many continuations have already been injected. }
 Function AssistantDecideContinuation(Const Facts: TAssistantTurnFinishFacts; UserStopped, TerminalFault: Boolean;
   Attempt, Cap: Integer; Const ItemTitle: String): TAssistantContinuation;
+
+Const
+  { An inspection call may return the same result twice. The next identical call is refused. }
+  AssistantInspectionRepeatLimit = 2;
+  { Two refusals end the turn. A third copy of the search is not a continuation. }
+  AssistantInspectionRefusalLimit = 2;
+
+Type
+  TAssistantInspectionSample = Record
+    Signature: String;
+    Times: Integer;
+  End;
+
+  { Samples since the last tool that records work. todo_write does not clear it. }
+  TAssistantInspectionStreak = Record
+    Samples: Array Of TAssistantInspectionSample;
+    RefusalCount: Integer;
+    Stopped: Boolean;
+  End;
+
+  TAssistantInspectionDecision = Record
+    Refuse: Boolean;
+    StopTurn: Boolean;
+    Text: String;
+  End;
+
+{ Discovery reads. A repeat of the same arguments is not progress. }
+Function AssistantToolIsInspection(Const ToolName: String): Boolean;
+{ True once a repeated inspection call has been refused or the turn was stopped for that reason. }
+Function AssistantInspectionStalled(Const Streak: TAssistantInspectionStreak): Boolean;
+{ Records the call. A third identical inspection call is refused. A recording tool clears the streak. }
+Function AssistantNoteInspectionCall(Var Streak: TAssistantInspectionStreak; Const ToolName, Arguments: String): TAssistantInspectionDecision;
+Function AssistantInspectionStopText: String;
 Function AssistantTurnFinishRemains(Reason: TAssistantTurnFinishReason; Const ItemTitle: String): String;
 
 Type
@@ -109,6 +144,7 @@ Begin
   Result.HadToolRound := False;
   Result.PlanItemInProgress := False;
   Result.PlanItemBlockedWithUserAction := False;
+  Result.InspectionStalled := False;
 End;
 
 Function IsAsciiSpace(C: Char): Boolean;
@@ -246,7 +282,9 @@ End;
 
 Function AssistantContinuationInstruction: String;
 Begin
-  Result := 'Resume from the last tool results. Do not stop until the task is done or a real block is written.';
+  Result := 'Resume from the last tool results. Do not stop until the task is done or a real block is written. ' +
+    'Do not repeat a tool call whose result is already in the history. Do not read a tool''s source to learn its schema. ' +
+    'Call the tool. If the remaining work is a Git commit, call run_git; do not open AssistantGit.pas.';
 End;
 
 Function StoppedPhrase(Reason: TAssistantTurnFinishReason; Const ItemTitle: String): String;
@@ -290,8 +328,12 @@ Var
 Begin
   Result.ContinueTurn := False;
   Result.Note := '';
-  If UserStopped Or TerminalFault Then
-    Exit;
+  If UserStopped Or TerminalFault Or Facts.InspectionStalled Then
+    Begin
+      If Facts.InspectionStalled And (Not UserStopped) And (Not TerminalFault) Then
+        Result.Note := 'Automatic continuation stopped. The same inspection call was repeated.';
+      Exit;
+    End;
   Decision := ClassifyAssistantTurnFinish(Facts);
   If Not Decision.Unfinished Then
     Exit;
@@ -356,6 +398,112 @@ Begin
         End;
     End;
   Result := Trim(Result);
+End;
+
+Function AssistantToolIsInspection(Const ToolName: String): Boolean;
+Var
+  Name: String;
+Begin
+  Name := LowerCase(Trim(ToolName));
+  Result := (Name = 'read_file') Or (Name = 'read_image') Or (Name = 'list_directory') Or
+    (Name = 'grep') Or (Name = 'search_in_project') Or (Name = 'get_project_info') Or
+    (Name = 'get_active_plan') Or (Name = 'list_plans') Or (Name = 'read_skill') Or
+    (Name = 'open_file') Or (Name = 'open_markdown') Or (Name = 'read_markdown_section') Or
+    (Name = 'find_declaration') Or (Name = 'symbol_context') Or (Name = 'find_references');
+End;
+
+Function AssistantToolResetsInspectionStreak(Const ToolName: String): Boolean;
+Var
+  Name: String;
+Begin
+  Name := LowerCase(Trim(ToolName));
+  Result := (Name <> '') And (Name <> 'todo_write') And (Not AssistantToolIsInspection(Name));
+End;
+
+Function AssistantInspectionSignature(Const ToolName, Arguments: String): String;
+Begin
+  Result := LowerCase(Trim(ToolName)) + ' ' + CollapseSpaces(Arguments);
+  If Length(Result) > 400 Then
+    Result := Copy(Result, 1, 400);
+End;
+
+Function AssistantInspectionRefusal(Const ToolName: String): String;
+Begin
+  Result := 'Refused: ' + Trim(ToolName) +
+    ' repeats a result already in this turn. Do not call it again. Do not read a tool''s source to learn its schema. ' +
+    'Call the tool that does the remaining work. If that work is a Git commit, call run_git with arguments ["status"].';
+End;
+
+Function AssistantInspectionStopText: String;
+Begin
+  Result :=
+    'Stopped: the same inspection call was repeated and no tool that records work ran. ' +
+    'Do not continue by re-reading. Do not open a tool''s source to learn its schema. ' +
+    'Call the tool. If the remaining work is a Git commit, call run_git with arguments ["status"], then commit.';
+End;
+
+Function AssistantInspectionStalled(Const Streak: TAssistantInspectionStreak): Boolean;
+Begin
+  Result := Streak.Stopped Or (Streak.RefusalCount > 0);
+End;
+
+Function FindInspectionSample(Const Streak: TAssistantInspectionStreak; Const Signature: String): Integer;
+Var
+  I: Integer;
+Begin
+  Result := -1;
+  For I := 0 To High(Streak.Samples) Do
+    If Streak.Samples[I].Signature = Signature Then
+      Exit(I);
+End;
+
+Function AssistantNoteInspectionCall(Var Streak: TAssistantInspectionStreak; Const ToolName, Arguments: String): TAssistantInspectionDecision;
+Var
+  Signature: String;
+  Index: Integer;
+Begin
+  Result.Refuse := False;
+  Result.StopTurn := False;
+  Result.Text := '';
+  If Streak.Stopped Then
+    Begin
+      Result.Refuse := True;
+      Result.StopTurn := True;
+      Result.Text := AssistantInspectionStopText;
+      Exit;
+    End;
+  If Not AssistantToolIsInspection(ToolName) Then
+    Begin
+      If AssistantToolResetsInspectionStreak(ToolName) Then
+        Begin
+          SetLength(Streak.Samples, 0);
+          Streak.RefusalCount := 0;
+        End;
+      Exit;
+    End;
+  Signature := AssistantInspectionSignature(ToolName, Arguments);
+  Index := FindInspectionSample(Streak, Signature);
+  If Index < 0 Then
+    Begin
+      SetLength(Streak.Samples, Length(Streak.Samples) + 1);
+      Streak.Samples[High(Streak.Samples)].Signature := Signature;
+      Streak.Samples[High(Streak.Samples)].Times := 1;
+      Exit;
+    End;
+  If Streak.Samples[Index].Times >= AssistantInspectionRepeatLimit Then
+    Begin
+      Inc(Streak.RefusalCount);
+      Result.Refuse := True;
+      Result.Text := AssistantInspectionRefusal(ToolName);
+      If Streak.RefusalCount >= AssistantInspectionRefusalLimit Then
+        Begin
+          Streak.Stopped := True;
+          Result.StopTurn := True;
+          Result.Text := AssistantInspectionStopText;
+        End;
+      Exit;
+    End;
+  Inc(Streak.Samples[Index].Times);
 End;
 
 Function CollapseLine(Const Text: String; MaxChars: Integer): String;

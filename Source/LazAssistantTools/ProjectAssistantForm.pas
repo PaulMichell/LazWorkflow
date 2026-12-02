@@ -3858,7 +3858,7 @@ Begin
   If Result < 1 Then
     SetCurrentSystemNote('Context is already compact enough for the current budget.')
   Else
-    SetCurrentSystemNote(Format('Compacted context — about %d tokens removed. Re-read files if an older turn was trimmed.',
+    SetCurrentSystemNote(Format('Compacted context — about %d tokens removed. Re-read only a result that was dropped.',
       [Result]));
 End;
 

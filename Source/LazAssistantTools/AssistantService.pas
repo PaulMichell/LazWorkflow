@@ -731,7 +731,8 @@ Begin
         LineEnding +
         '`read_file` returns the open editor buffer when the file is open — use that text for ' +
         '`replace_in_file` old_text. Prefer `search_in_project`/`grep` before paging huge files. ' +
-        'If a turn hits the tool-round limit, continue from existing tool results instead of re-reading.';
+        'If a turn hits the tool-round limit, continue from existing tool results instead of re-reading. ' +
+        'Do not read a tool''s source to learn how to call it.';
   Else
     Result :=
       'You are a helpful Free Pascal / Lazarus expert working inside the IDE (Inspect mode). ' +
@@ -1398,7 +1399,8 @@ Begin
     Begin
       Notice := Format(
         '[Context trimmed to fit the model limit: ~%d estimated tokens remain (budget %d). ' +
-        'Older tool results and turns may be shortened or dropped. Re-read files if needed.]',
+        'Older tool results and turns may be shortened or dropped. ' +
+        'Re-read only a result that was dropped. Do not repeat a tool call whose result is still present.]',
         [Est, Budget]);
       FLastTrimNotice := Notice;
       If (Length(FMessages) = 0) Or (Pos('[Context trimmed', FMessages[0].Content) < 1) Then

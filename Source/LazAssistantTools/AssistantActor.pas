@@ -13,7 +13,7 @@ Interface
 
 Uses
   Classes, SysUtils, AssistantProtocol, AssistantSampler, AssistantEvents, AssistantService,
-  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery;
+  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery, AssistantTurnFinish;
 
 Type
   TAssistantActor = Class(TThread)
@@ -69,6 +69,7 @@ Type
     FActiveToolIndex: Integer;
     FActiveToolRecorded: Boolean;
     FHadToolRound: Boolean;
+    FInspectionStreak: TAssistantInspectionStreak;
     FQueryTruncated: Boolean;
     FQueryToolRoundCap: Boolean;
     FQueryContinue: Boolean;
@@ -150,7 +151,7 @@ Implementation
 
 Uses
   AssistantTools, AssistantSubagents, AssistantAccountUsage,
-  AssistantTurnFinish, WorkflowLog, AssistantSessionObserve, StrUtils, fpjson, jsonparser;
+  WorkflowLog, AssistantSessionObserve, StrUtils, fpjson, jsonparser;
 
 Const
   MaxAskToolRounds = 12;
@@ -749,6 +750,11 @@ Var
 Begin
   FQueryContinue := False;
   FQueryNote := '';
+  If AssistantInspectionStalled(FInspectionStreak) Then
+    Begin
+      FQueryNote := 'Automatic continuation stopped. The same inspection call was repeated.';
+      Exit;
+    End;
   Svc := LockedService;
   If Assigned(Svc) And Assigned(Svc.OnContinuationQuery) Then
     Begin
@@ -760,6 +766,7 @@ Begin
   Facts.ToolRoundCap := FQueryToolRoundCap;
   Facts.HadToolRound := FHadToolRound;
   Facts.AssistantText := FContent;
+  Facts.InspectionStalled := AssistantInspectionStalled(FInspectionStreak);
   Answer := AssistantDecideContinuation(Facts, Terminated, FTerminalNoted, FLocalContinuationCount,
     FLocalContinuationCap, '');
   FQueryNote := Answer.Note;
@@ -1873,6 +1880,7 @@ Var
   I, J: Integer;
   ToolCallsJson: String;
   Call: TSamplerToolCall;
+  Decision: TAssistantInspectionDecision;
   Svc: TAssistantService;
   Procedure FlushReadImages;
   Begin
@@ -1881,6 +1889,22 @@ Var
     If Assigned(Svc) And (Not Svc.IsSubagentSession) Then
       Svc.AddUserMessage('', FPendingImageRefs);
     SetLength(FPendingImageRefs, 0);
+  End;
+  Procedure RefuseInspection(Const Refused: TSamplerToolCall; Const Text: String; StopTurn: Boolean);
+  Var
+    LocalSvc: TAssistantService;
+  Begin
+    LogEvent(aekToolStarted, Refused.Arguments, Refused.Name, Refused.Id);
+    LocalSvc := LockedService;
+    If Assigned(LocalSvc) Then
+      LocalSvc.AddToolResult(Refused.Id, Text);
+    LogEvent(aekToolCompleted, Copy(Text, 1, MaxToolEventChars), Refused.Name, Refused.Id, False, 0);
+    If Not StopTurn Then
+      Exit;
+    FTerminalNoted := True;
+    FContent := Text;
+    EmitSnapshot(True, '', True);
+    LogEvent(aekTurnEnded, 'inspection_stall');
   End;
 Begin
   SetLength(FPendingImageRefs, 0);
@@ -1949,6 +1973,18 @@ Begin
       Else
         Begin
           FActiveToolIndex := I;
+          Decision := AssistantNoteInspectionCall(FInspectionStreak, Call.Name, Call.Arguments);
+          If Decision.Refuse Then
+            Begin
+              RefuseInspection(Call, Decision.Text, Decision.StopTurn);
+              If FTerminalNoted Or Terminated Then
+                Begin
+                  FlushReadImages;
+                  Exit;
+                End;
+              Inc(I);
+              Continue;
+            End;
           RunOneTool(Call);
           If FRecoveryStop Or FTerminalNoted Or Terminated Then
             Begin
