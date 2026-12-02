@@ -81,6 +81,8 @@ Type
     Constructor Create(Const FileName: String);
     Destructor Destroy; Override;
     Procedure Append(Const Event: TAssistantEvent);
+    { Drops pending lines and the tool-ran flag. The next turn writes a new file. }
+    Procedure BeginTurn(Const FileName: String);
     Function TakePending: TAssistantEventArray;
     Function ToolRan: Boolean;
     Property FileName: String Read FFileName;
@@ -165,6 +167,19 @@ Destructor TAssistantEventLog.Destroy;
 Begin
   DoneCriticalSection(FLock);
   Inherited Destroy;
+End;
+
+Procedure TAssistantEventLog.BeginTurn(Const FileName: String);
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    FFileName := FileName;
+    SetLength(FPending, 0);
+    FToolRan := False;
+    FCount := 0;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
 End;
 
 Procedure TAssistantEventLog.Append(Const Event: TAssistantEvent);

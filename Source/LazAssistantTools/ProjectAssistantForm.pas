@@ -234,8 +234,8 @@ Type
     FTransportWaitStart, FTransportWaitMs: QWord;
     FTransportBackend, FTransportConnectionId: String;
     FReconnectIntervalMs, FCreditIntervalMs: QWord;
-    FCodexLaunchPrompt, FCodexLaunchTools, FCodexLaunchInstructions, FCodexLaunchWire: String;
-    FCodexLaunchReady: Boolean;
+    FCodexLaunchPrompt, FCodexLaunchTools, FCodexLaunchInstructions, FCodexLaunchWire, FCodexThreadPrompt: String;
+    FCodexLaunchReady, FRetainCodexSession: Boolean;
     { Shared by ChatGPT and Claude. }
     FIDEWorkspace: TAssistantIDEWorkspace;
     FToolBroker: TAssistantToolBroker;
@@ -255,6 +255,8 @@ Type
     Procedure NoteClaudeKeySource(Const KeySource: String);
     Procedure ReleaseCodexProcess;
     Procedure ReleaseCodexRun;
+    Function CodexIdentityBinding: TCodexThreadBinding;
+    Function CurrentCodexBinding: TCodexThreadBinding;
     Procedure ReleaseClaudeProcess;
     Function StartClaudeTools(Scope: TAssistantWriteScope; Out ConfigFile, ErrorText: String): Boolean;
     Procedure ReleaseClaudeTools;
@@ -1448,6 +1450,7 @@ Begin
       ErrorText := 'That conversation is no longer in History.';
       Exit;
     End;
+  ReleaseCodexRun;
   If Not ProjectAssistantConversation.ActivateArchive(ArchiveId) Then
     Begin
       ErrorText := ProjectAssistantConversation.LastError;
@@ -2970,6 +2973,13 @@ Begin
         WorkflowLogger.Error('PluginBoundary', 'TProjectAssistantForm.LoadConnectionSettings: ' + E.Message);
       End;
   End;
+  If Assigned(FCodexRun) And FCodexRun.KeepsSession And (Not FCodexRun.IdentityMatches(CodexIdentityBinding)) Then
+    Begin
+      If FSending Then
+        StopStream
+      Else
+        ReleaseCodexRun;
+    End;
   If FActiveConnectionId <> PreviousId Then
     NoteAccountConnectionChanged
   Else
@@ -2978,6 +2988,8 @@ End;
 
 Procedure TProjectAssistantForm.ReleaseCodexProcess;
 Begin
+  FCodexThreadPrompt := '';
+  FRetainCodexSession := False;
   If Assigned(FCodexRun) Then
     Begin
       FCodexRun.Cancel;
@@ -2990,6 +3002,35 @@ Procedure TProjectAssistantForm.ReleaseCodexRun;
 Begin
   If Assigned(FToolBroker) Then FToolBroker.Cancel;
   ReleaseCodexProcess;
+End;
+
+Function TProjectAssistantForm.CodexIdentityBinding: TCodexThreadBinding;
+Begin
+  Result := EmptyCodexThreadBinding;
+  If Assigned(ProjectAssistantConversation) Then
+    Result.ConversationId := ProjectAssistantConversation.MonitorConversationId;
+  Result.ConnectionId := FActiveConnectionId;
+  Result.Runtime := FCodexRuntime;
+  Result.Model := FCodexModel;
+  If Assigned(AssistantChatConfig) Then
+    Result.Effort := PlanRunTurnEffort(FPlanAgentRunning, FCodexEffort, AssistantChatConfig.PlanRunEffort)
+  Else
+    Result.Effort := FCodexEffort;
+  Result.Profile := FCodexProfile;
+  Result.WorkingDirectory := FCodexProfile;
+  Result.ProjectRoot := ProjectAssistantRoot;
+  Result.Mode := ActiveMode;
+  Result.WriteScope := AssistantWriteScopeForMode(ActiveMode);
+  Result.Approval := FCodexApproval;
+  If Assigned(FIDEWorkspace) Then
+    Result.TargetIdentity := FIDEWorkspace.Identity;
+End;
+
+Function TProjectAssistantForm.CurrentCodexBinding: TCodexThreadBinding;
+Begin
+  Result := CodexIdentityBinding;
+  Result.Instructions := CodexDeveloperInstructions(ActiveMode);
+  Result.ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
 End;
 
 Procedure TProjectAssistantForm.ReleaseClaudeProcess;
@@ -3143,18 +3184,50 @@ Begin
 End;
 
 Function TProjectAssistantForm.LaunchStoredCodexRun: Boolean;
+Var
+  Binding: TCodexThreadBinding;
+  Prompt: String;
 Begin
   Result := False;
   If (Not FCodexLaunchReady) Or (Not Assigned(FToolBroker)) Or (Not Assigned(FIDEWorkspace)) Then
     Exit;
   If FIDEWorkspace.Identity <> FCodexIdentity Then
     Exit;
+  Binding := CurrentCodexBinding;
+  If Assigned(FCodexRun) And FCodexRun.CanContinue(Binding) Then
+    Begin
+      If FTurnEventsFile = '' Then
+        BeginTurnEventsFile;
+      Prompt := FCodexThreadPrompt;
+      If Prompt = '' Then
+        Prompt := FCodexLaunchPrompt;
+      FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
+      { A live thread already has earlier pictures. The stored wire is for a replacement thread. }
+      If FCodexThreadPrompt <> '' Then
+        Result := FCodexRun.BeginNextTurn(Prompt, '', FTurnEventsFile)
+      Else
+        Result := FCodexRun.BeginNextTurn(Prompt, FCodexLaunchWire, FTurnEventsFile);
+      If Result Then
+        SetStreamPhase(AssistantPhaseWaiting)
+      Else
+        ReleaseCodexProcess;
+      If Result Then
+        Exit;
+    End
+  Else If Assigned(FCodexRun) Then
+    ReleaseCodexProcess;
+  FCodexThreadPrompt := '';
   FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
   Try
+    If FTurnEventsFile = '' Then
+      BeginTurnEventsFile;
     FCodexRun := TAssistantCodexRun.Create(FCodexRuntime, FCodexProfile, FCodexModel, FCodexLaunchPrompt,
       FCodexLaunchTools, FToolBroker.RunId, 600000, FCodexProfile,
       PlanRunTurnEffort(FPlanAgentRunning, FCodexEffort, AssistantChatConfig.PlanRunEffort), FCodexLaunchInstructions,
       ActiveMode, ProjectAssistantRoot, FCodexLaunchWire, FTurnEventsFile);
+    Binding.Instructions := FCodexLaunchInstructions;
+    Binding.ToolsJson := FCodexLaunchTools;
+    FCodexRun.BindForReuse(Binding);
     FCodexRun.Start;
     SetStreamPhase(AssistantPhaseWaiting);
     Result := True;
@@ -3306,9 +3379,10 @@ End;
 
 Function TProjectAssistantForm.StartCodexReply(Const DisplayText, ApiText: String): Boolean;
 Var
-  Prompt, Recap, SubmitText, ToolsJson, Instructions, ImageError, InputJson, WireJson: String;
-  WithContext: Boolean;
+  Prompt, Recap, SubmitText, ToolsJson, Instructions, ImageError, InputJson, WireJson, CurrentWire: String;
+  WithContext, Continued: Boolean;
   Refs, WireRefs: TAssistantImageRefArray;
+  Binding: TCodexThreadBinding;
 Begin
   Result := False;
   If (FCodexRuntime = '') Or (FCodexModel = '') Then
@@ -3340,13 +3414,46 @@ Begin
   WireJson := AssistantImageRefsToJson(WireRefs);
   { Recap is transport history, not an instruction essay. A missing old file is skipped, not described. }
   Prompt := AssistantRecapPrompt(Recap, SubmitText);
-  If Not CodexUserInputJson(ProjectAssistantRoot, Prompt, WireJson, InputJson, ImageError) Then
+  ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
+  Instructions := CodexDeveloperInstructions(ActiveMode);
+  Binding := CodexIdentityBinding;
+  Binding.Instructions := Instructions;
+  Binding.ToolsJson := ToolsJson;
+  FCodexLaunchPrompt := Prompt;
+  FCodexLaunchTools := ToolsJson;
+  FCodexLaunchInstructions := Instructions;
+  FCodexLaunchWire := WireJson;
+  Continued := False;
+  CurrentWire := AssistantImageRefsToJson(Refs);
+  If Assigned(FCodexRun) And FCodexRun.CanContinue(Binding) Then
     Begin
-      FPendingTurnAttachments := '';
-      UnlockModeAfterSend;
-      SetCurrentSystemNote(ImageError);
-      RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
-      Exit;
+      If Not CodexUserInputJson(ProjectAssistantRoot, SubmitText, CurrentWire, InputJson, ImageError) Then
+        Begin
+          FPendingTurnAttachments := '';
+          UnlockModeAfterSend;
+          SetCurrentSystemNote(ImageError);
+          RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
+          Exit;
+        End;
+      BeginTurnEventsFile;
+      FCodexThreadPrompt := SubmitText;
+      Continued := FCodexRun.BeginNextTurn(SubmitText, CurrentWire, FTurnEventsFile);
+      If Not Continued Then
+        ReleaseCodexProcess;
+    End
+  Else If Assigned(FCodexRun) Then
+    ReleaseCodexProcess;
+  If Not Continued Then
+    Begin
+      If Not CodexUserInputJson(ProjectAssistantRoot, Prompt, WireJson, InputJson, ImageError) Then
+        Begin
+          FPendingTurnAttachments := '';
+          UnlockModeAfterSend;
+          SetCurrentSystemNote(ImageError);
+          RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
+          Exit;
+        End;
+      FCodexThreadPrompt := '';
     End;
   If Assigned(AssistantClient) Then
     AssistantClient.AddUserMessage(SubmitText, Refs);
@@ -3354,24 +3461,29 @@ Begin
   FLiveUser := FDisplayUser; FLiveContent := ''; FLiveThinking := '';
   FAssistantContent := ''; FAssistantThinking := '';
   AppendMessage('user', FDisplayUser);
-  FContextUsed := Length(Prompt) Div 4;
+  If Continued Then
+    FContextUsed := Length(SubmitText) Div 4
+  Else
+    FContextUsed := Length(Prompt) Div 4;
   FCodexContextUsage := EmptyCodexContextUsage;
   SetSending(True);
   BeginAssistantReply;
   RevealSubmittedPrompt;
+  FCodexLaunchReady := True;
   Try
-    ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
-    Instructions := CodexDeveloperInstructions(ActiveMode);
-    FCodexLaunchPrompt := Prompt;
-    FCodexLaunchTools := ToolsJson;
-    FCodexLaunchInstructions := Instructions;
-    FCodexLaunchWire := WireJson;
-    FCodexLaunchReady := True;
+    If Continued Then
+      Begin
+        BeginWriteImageTurn;
+        FComposerImagesSent := Length(Refs) > 0;
+        Result := True;
+        Exit;
+      End;
     BeginTurnEventsFile;
     FCodexRun := TAssistantCodexRun.Create(FCodexRuntime, FCodexProfile, FCodexModel,
       Prompt, ToolsJson, FToolBroker.RunId, 600000, FCodexProfile,
       PlanRunTurnEffort(FPlanAgentRunning, FCodexEffort, AssistantChatConfig.PlanRunEffort), Instructions, ActiveMode,
       ProjectAssistantRoot, WireJson, FTurnEventsFile);
+    FCodexRun.BindForReuse(Binding);
     BeginWriteImageTurn;
     FCodexRun.Start;
     FComposerImagesSent := Length(Refs) > 0;
@@ -3647,6 +3759,21 @@ Begin
             StopStream;
             Exit;
           End;
+        { Conversation, connection, target, mode and permission scope. Instructions are checked at the next send. }
+        If CodexRun.KeepsSession And (Not CodexRun.IdentityMatches(CodexIdentityBinding)) Then
+          Begin
+            If FSending Then
+              StopStream
+            Else
+              ReleaseCodexRun;
+            Exit;
+          End;
+        If (Not FSending) And CodexRun.KeepsSession Then
+          Begin
+            If CodexRun.TurnSnapshot.Done Then
+              ReleaseCodexProcess;
+            Exit;
+          End;
         Turn := CodexRun.TurnSnapshot;
         Usage := CodexRun.ContextUsage;
         If Usage.Reported And
@@ -3671,6 +3798,12 @@ Begin
           End;
         ApplyTurnEvents(CodexRun.TakeEvents);
         Turn := CodexRun.TurnSnapshot;
+        If CodexRun.TakeSettledTurn Then
+          Begin
+            FRetainCodexSession := True;
+            FinishAssistantReply(Turn.ErrorText);
+            Exit;
+          End;
         If Turn.Done Then
           Begin
             If FCodexRun <> CodexRun Then
@@ -5377,7 +5510,10 @@ Var
   Truncated, ToolRoundCap, HadTools: Boolean;
   FinishFacts: TAssistantTurnFinishFacts;
   Answer: TAssistantContinuation;
+  RetainSession: Boolean;
 Begin
+  RetainSession := FRetainCodexSession;
+  FRetainCodexSession := False;
   { Notice on every return. A nil listener stops at the assigned check. }
   Try
   If FSending And (Not FUserCancelled) And TryDeferDroppedTransport(FLiveContent, ErrorText, ErrorText) Then
@@ -5389,7 +5525,13 @@ Begin
     End;
   { Only a live process finish cancels its broker. A late HTTP finish must not. }
   If FSending And (FActiveBackend = 'codex') And (Assigned(FCodexRun) Or FCodexLaunchReady) Then
-    ReleaseCodexRun;
+    If RetainSession And Assigned(FCodexRun) And FCodexRun.KeepsSession Then
+      Begin
+        If Assigned(FToolBroker) Then
+          FToolBroker.Cancel;
+      End
+    Else
+      ReleaseCodexRun;
   If FSending And (FActiveBackend = 'claude') And (Assigned(FClaudeRun) Or FClaudeLaunchReady) Then
     ReleaseClaudeProcess;
   ClearTransportWait;
@@ -5452,13 +5594,19 @@ Begin
               If Length(FLiveContent) > Length(FHeldAnswer) Then
                 FHeldAnswer := FLiveContent;
               FHoldingContinuation := FHeldAnswer <> '';
-              If ContinuationToolRecap <> '' Then
-                FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
-                  'Last tool results:' + LineEnding + ContinuationToolRecap;
-              If Trim(FLiveContent) <> '' Then
-                FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
-                  'Assistant so far:' + LineEnding + Copy(FLiveContent, 1, 8000);
-              FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding + AssistantContinuationInstruction;
+              If RetainSession And Assigned(FCodexRun) And FCodexRun.CanContinue(CurrentCodexBinding) Then
+                FCodexThreadPrompt := AssistantContinuationInstruction
+              Else
+                Begin
+                  If ContinuationToolRecap <> '' Then
+                    FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
+                      'Last tool results:' + LineEnding + ContinuationToolRecap;
+                  If Trim(FLiveContent) <> '' Then
+                    FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
+                      'Assistant so far:' + LineEnding + Copy(FLiveContent, 1, 8000);
+                  FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding + AssistantContinuationInstruction;
+                  FCodexThreadPrompt := '';
+                End;
               FCodexLaunchReady := True;
               Application.QueueAsyncCall(@ContinueCodexAfterFinish, 0);
               Exit;
@@ -7112,6 +7260,7 @@ Begin
     Report := EndRunPlan(preNewChat, 'new chat');
   If FSending Then
     StopStream;
+  ReleaseCodexRun;
   SetSending(False);
   ClearUnsentComposerImages;
   EnsureConversationStore;
@@ -7173,6 +7322,7 @@ Begin
     Conversation turns are already on disk via AppendTurn. }
   If FSending Then
     StopStream;
+  ReleaseCodexRun;
   ClearUnsentComposerImages;
   Caption := 'Project Assistant';
   FSessionProjectKey := '';
@@ -7692,6 +7842,7 @@ Begin
   EnsureConversationStore;
   If Not Assigned(ProjectAssistantConversation) Then
     Exit;
+  ReleaseCodexRun;
   If Not ProjectAssistantConversation.ActivateArchive(ArchiveId) Then
     Begin
       RunAssistantModal('Could not open conversation:' + LineEnding + ProjectAssistantConversation.LastError,

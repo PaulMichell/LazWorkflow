@@ -1,8 +1,9 @@
 Unit AssistantCodexRun;
 
-{ Thread boundary for a managed Codex run. The worker owns the process/client;
-  the IDE timer calls ServiceTool on the main thread. No Synchronize, IDE
-  pointers, or main-thread waits occur inside Execute. Destroy only after Done. (c) 2026 Michell Computing. }
+{ Thread boundary for a managed Codex run. The conversation keeps one worker and
+  its client across compatible turns. The IDE timer calls ServiceTool on the main
+  thread. No Synchronize, IDE pointers, or main-thread waits occur inside Execute.
+  Destroy only after Done. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -19,6 +20,13 @@ Type
     RequestId, ThreadId, TurnId, TargetIdentity, Destination, ErrorText: String;
     Image: TAssistantGeneratedImage;
     Overwrite, Finished: Boolean;
+  End;
+  { Values captured at thread/start. A later turn may continue only when all of them still match. }
+  TCodexThreadBinding = Record
+    ConversationId, ConnectionId, Runtime, Model, Effort, Profile, WorkingDirectory, ProjectRoot: String;
+    Instructions, ToolsJson, Approval, TargetIdentity: String;
+    Mode: TAssistantMode;
+    WriteScope: TAssistantWriteScope;
   End;
   TCodexRunSnapshot = Record
     State: TCodexRunState;
@@ -42,9 +50,13 @@ Type
     ImageFailure: String;
     FTimeout, ReconnectDelayMs: Cardinal;
     FCancelled: LongInt;
+    FBinding: TCodexThreadBinding;
+    FQueuedPrompt, FQueuedAttachments, FQueuedEvents: String;
+    FKeepSession, FParked, FTurnSettled, FTurnNoted, FNextTurnReady: Boolean;
     Procedure ServiceImage;
     Function Cancelled: Boolean;
     Procedure Publish(Client: TAssistantCodexClient);
+    Function WaitForNextTurn(Client: TAssistantCodexClient): Boolean;
     Procedure NoteEvent(Kind: TAssistantEventKind; Const Text: String = ''; Const ToolName: String = '';
       Const ToolId: String = ''; Ok: Boolean = True; Const AttachmentsJson: String = '');
   Protected
@@ -56,6 +68,16 @@ Type
       Const ProjectRoot: String = ''; Const AttachmentsJson: String = ''; Const EventsFile: String = '');
     Destructor Destroy; Override;
     Procedure Cancel;
+    { The conversation may keep this client after a healthy turn. Call before Start. }
+    Procedure BindForReuse(Const Binding: TCodexThreadBinding);
+    Function KeepsSession: Boolean;
+    { Full match, including thread-bound instructions, tools and working directory. }
+    Function CanContinue(Const Binding: TCodexThreadBinding): Boolean;
+    { Cheap fields only. Instructions and tool JSON are checked at the next send. }
+    Function IdentityMatches(Const Binding: TCodexThreadBinding): Boolean;
+    { One-shot. True when this turn's output is final and the client is still parked. }
+    Function TakeSettledTurn: Boolean;
+    Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String): Boolean;
     Function Steer(Const Text: String): Boolean; Overload;
     { Same stored refs as a Grok steer. Unresolved pictures are not queued and are not described in text. }
     Function Steer(Const Text, AttachmentsJson: String): Boolean; Overload;
@@ -74,6 +96,9 @@ Type
   End;
 
 /// Ask summary for one Codex tool call. content is the new text when new_text and text are empty.
+Function EmptyCodexThreadBinding: TCodexThreadBinding;
+Function SameCodexThreadBinding(Const Left, Right: TCodexThreadBinding): Boolean;
+Function CodexThreadIdentityMatches(Const Left, Right: TCodexThreadBinding): Boolean;
 Function CodexToolApprovalSummary(Const ArgumentsJson: String): String;
 
 Implementation
@@ -143,6 +168,160 @@ Begin
   Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
 End;
 
+Procedure TAssistantCodexRun.BindForReuse(Const Binding: TCodexThreadBinding);
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    FBinding := Binding;
+    FKeepSession := True;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.KeepsSession: Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FKeepSession And Not FSnapshot.Done;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.CanContinue(Const Binding: TCodexThreadBinding): Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FKeepSession And FParked And (Not Cancelled) And (Not FSnapshot.Done) And (Not FNextTurnReady) And
+      SameCodexThreadBinding(FBinding, Binding);
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.IdentityMatches(Const Binding: TCodexThreadBinding): Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FKeepSession And (Not FSnapshot.Done) And CodexThreadIdentityMatches(FBinding, Binding);
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.TakeSettledTurn: Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FTurnSettled And FParked And Not FSnapshot.Done;
+    If Result Then
+      FTurnSettled := False;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String): Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FKeepSession And FParked And (Not Cancelled) And (Not FSnapshot.Done) And (Not FNextTurnReady);
+    If Result Then
+      Begin
+        FQueuedPrompt := Prompt;
+        FQueuedAttachments := AttachmentsJson;
+        FQueuedEvents := EventsFile;
+        FNextTurnReady := True;
+      End;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
+Function TAssistantCodexRun.WaitForNextTurn(Client: TAssistantCodexClient): Boolean;
+Var
+  Prompt, Attachments, EventsFile, Ended: String;
+  Ready: Boolean;
+Begin
+  Result := False;
+  If Not Assigned(Client) Then
+    Exit;
+  Publish(Client);
+  EnterCriticalSection(FLock);
+  Try
+    If ImageFailure <> '' Then
+      FSnapshot.ErrorText := Trim(FSnapshot.ErrorText + LineEnding + ImageFailure);
+    Ended := FSnapshot.Content;
+    FParked := True;
+    FTurnSettled := True;
+    FTurnNoted := False;
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+  NoteEvent(aekTurnEnded, Ended);
+  Repeat
+    If Cancelled Then
+      Exit;
+    Prompt := '';
+    Attachments := '';
+    EventsFile := '';
+    Ready := False;
+    EnterCriticalSection(FLock);
+    Try
+      If FNextTurnReady Then
+        Begin
+          Ready := True;
+          Prompt := FQueuedPrompt;
+          Attachments := FQueuedAttachments;
+          EventsFile := FQueuedEvents;
+          FQueuedPrompt := '';
+          FQueuedAttachments := '';
+          FQueuedEvents := '';
+          FNextTurnReady := False;
+          FParked := False;
+          FTurnSettled := False;
+          FToolPending := False;
+          FToolReady := False;
+          FToolResult := '';
+          FToolAttachments := '';
+          FSteer := '';
+          FSteerInput := '';
+          ReplayUnsafe := False;
+          ImageFailure := '';
+          ImageReady := False;
+          FSnapshot.Content := '';
+          FSnapshot.Thinking := '';
+          FSnapshot.ErrorText := '';
+          FSnapshot.Images := Nil;
+          FSnapshot.ContextUsage := EmptyCodexContextUsage;
+          FSnapshot.State := crsStartingTurn;
+        End;
+    Finally
+      LeaveCriticalSection(FLock);
+    End;
+    If Ready Then
+      Begin
+        If Assigned(FEvents) Then
+          FEvents.BeginTurn(EventsFile);
+        Client.ClearReportedUsage;
+        If Not Client.StartTurn(Prompt, FEffort, FProjectRoot, Attachments) Then
+          Exit;
+        FTurnNoted := True;
+        NoteEvent(aekTurnStarted, FModel);
+        Result := True;
+        Exit;
+      End;
+    Client.Pump;
+    If Client.State = crsFailed Then
+      Begin
+        Publish(Client);
+        Exit;
+      End;
+    Sleep(5);
+  Until False;
+End;
+
 Function TAssistantCodexRun.Steer(Const Text: String): Boolean;
 Begin
   Result := Steer(Text, '');
@@ -164,7 +343,7 @@ Begin
     End;
   EnterCriticalSection(FLock);
   Try
-    Result := Not Cancelled And Not FSnapshot.Done And (FSteerInput = '') And
+    Result := Not Cancelled And Not FSnapshot.Done And Not FParked And Not FTurnSettled And (FSteerInput = '') And
       (Length(Text) <= 65536) And (Length(InputJson) <= 65536);
     If Result Then
       Begin
@@ -316,6 +495,28 @@ Begin
   Finally
     LeaveCriticalSection(FLock);
   End;
+End;
+
+Function EmptyCodexThreadBinding: TCodexThreadBinding;
+Begin
+  Result := Default(TCodexThreadBinding);
+  Result.Mode := amChat;
+  Result.WriteScope := awsNone;
+End;
+
+Function CodexThreadIdentityMatches(Const Left, Right: TCodexThreadBinding): Boolean;
+Begin
+  Result := (Left.ConversationId = Right.ConversationId) And (Left.ConnectionId = Right.ConnectionId) And
+    (Left.Runtime = Right.Runtime) And (Left.Model = Right.Model) And (Left.Effort = Right.Effort) And
+    (Left.Profile = Right.Profile) And (Left.WorkingDirectory = Right.WorkingDirectory) And
+    (Left.ProjectRoot = Right.ProjectRoot) And (Left.Approval = Right.Approval) And
+    (Left.TargetIdentity = Right.TargetIdentity) And (Left.Mode = Right.Mode) And (Left.WriteScope = Right.WriteScope);
+End;
+
+Function SameCodexThreadBinding(Const Left, Right: TCodexThreadBinding): Boolean;
+Begin
+  Result := CodexThreadIdentityMatches(Left, Right) And (Left.Instructions = Right.Instructions) And
+    (Left.ToolsJson = Right.ToolsJson);
 End;
 
 Function CodexToolApprovalSummary(Const ArgumentsJson: String): String;
@@ -537,6 +738,7 @@ Var
 Begin
   Client := Nil;
   Env := Nil;
+  FTurnNoted := True;
   NoteEvent(aekTurnStarted, FModel);
   Try
     Try
@@ -705,7 +907,21 @@ Begin
           End;
           If IdeWaiting Then Sleep(5);
         Until Not IdeWaiting;
-        If Client.State In [crsFailed, crsCompleted] Then Break;
+        If Client.State = crsCompleted Then
+          Begin
+            If FKeepSession And (Not Cancelled) And (Not FToolPending) And (Client.ThreadId <> '') And
+              (Client.LastError = '') And WaitForNextTurn(Client) Then
+              Begin
+                Deadline := GetTickCount64 + FTimeout;
+                DeadlinePaused := False;
+                PausedAt := 0;
+                RetryAt := 0;
+                Continue;
+              End;
+            Break;
+          End
+        Else If Client.State = crsFailed Then
+          Break;
         Sleep(5);
       Until False;
     Except
@@ -738,10 +954,11 @@ Begin
     Finally
       LeaveCriticalSection(FLock);
     End;
-    If FSnapshot.ErrorText <> '' Then
-      NoteEvent(aekError, FSnapshot.ErrorText, '', '', False)
-    Else
-      NoteEvent(aekTurnEnded, FSnapshot.Content);
+    If FTurnNoted Then
+      If FSnapshot.ErrorText <> '' Then
+        NoteEvent(aekError, FSnapshot.ErrorText, '', '', False)
+      Else
+        NoteEvent(aekTurnEnded, FSnapshot.Content);
   End;
 End;
 End.

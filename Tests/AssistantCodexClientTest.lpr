@@ -202,6 +202,45 @@ Begin
       Finally Data.Free; End;
     End;
 End;
+Procedure TestCodexThreadBinding;
+Var
+  Left, Right: TCodexThreadBinding;
+Begin
+  Left := EmptyCodexThreadBinding;
+  Right := Left;
+  Check('empty bindings match', SameCodexThreadBinding(Left, Right) And CodexThreadIdentityMatches(Left, Right));
+  Left.ConversationId := 'conversation-1';
+  Left.ConnectionId := 'connection-1';
+  Left.Runtime := 'codex';
+  Left.Model := 'gpt';
+  Left.Effort := 'medium';
+  Left.Profile := 'profile';
+  Left.WorkingDirectory := 'profile';
+  Left.ProjectRoot := 'project';
+  Left.Approval := 'ask';
+  Left.TargetIdentity := 'target';
+  Left.Mode := amBuild;
+  Left.WriteScope := awsProject;
+  Left.Instructions := 'harness';
+  Left.ToolsJson := '[]';
+  Right := Left;
+  Check('full binding matches', SameCodexThreadBinding(Left, Right));
+  Right.Instructions := 'other harness';
+  Check('changed instructions block continuation but not identity', CodexThreadIdentityMatches(Left, Right) And
+    Not SameCodexThreadBinding(Left, Right));
+  Right := Left;
+  Right.WorkingDirectory := 'other';
+  Check('changed working directory blocks identity', Not CodexThreadIdentityMatches(Left, Right));
+  Right := Left;
+  Right.ToolsJson := '[{"name":"read_file"}]';
+  Check('changed tool offer blocks continuation', Not SameCodexThreadBinding(Left, Right));
+  Right := Left;
+  Right.Approval := 'always';
+  Check('changed approval blocks identity', Not CodexThreadIdentityMatches(Left, Right));
+  Right := Left;
+  Right.ConversationId := 'conversation-2';
+  Check('changed conversation blocks identity', Not CodexThreadIdentityMatches(Left, Right));
+End;
 Procedure TestContextUsage;
 Var
   Data: TJSONData;
@@ -692,6 +731,7 @@ Begin
     ExtractFilePath(ExpandFileName(ParamStr(0))) + 'codex-schema-fixtures', [cffCreateDestDirectory, cffOverwriteFile]));
   TestDynamicTools;
   TestTurnStartBody;
+  TestCodexThreadBinding;
   TestContextUsage;
   Client := TAssistantCodexClient.Create(500);
   Try

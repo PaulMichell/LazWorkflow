@@ -101,6 +101,8 @@ Type
     Function Steer(Const Text, ProjectRoot, AttachmentsJson: String): Boolean; Overload;
     Function SteerInput(Const InputJson: String): Boolean;
     Procedure Interrupt;
+    { Drops the previous notification so the next turn does not publish it as its own usage. }
+    Procedure ClearReportedUsage;
     { May be called from the UI to force connection shutdown on next Pump.
       A non-empty Reason replaces the generic cancel text, for a timeout. }
     Procedure CancelConnection(Const Reason: String = '');
@@ -672,6 +674,11 @@ Begin
       End;
     End;
   Result := Request('turn/steer', CodexTurnBody(FThreadId, FTurnId, InputJson, '', False));
+End;
+
+Procedure TAssistantCodexClient.ClearReportedUsage;
+Begin
+  FContextUsage := EmptyCodexContextUsage;
 End;
 
 Procedure TAssistantCodexClient.Interrupt;

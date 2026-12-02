@@ -121,8 +121,9 @@ Begin
       'The text estimate excludes runtime instructions, tool definitions, tool exchanges and image costs. ' +
       'A usage percentage is unavailable until the runtime reports both usage and capacity.';
   Result := Result + LineEnding + LineEnding +
-    'Each ChatGPT send starts a runtime thread with the current prompt, IDE context and a bounded conversation recap. ' +
-    'Cumulative counters apply to that thread. Context usage is separate from subscription allowance (Credits).';
+    'A continued ChatGPT conversation reuses its runtime thread and sends the current message, attachments and IDE context. ' +
+    'A new thread also receives the harness instructions and a bounded recap. Cumulative counters apply to that thread. ' +
+    'Context usage is separate from subscription allowance (Credits).';
 End;
 
 End.
