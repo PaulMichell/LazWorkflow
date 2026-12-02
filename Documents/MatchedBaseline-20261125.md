@@ -111,9 +111,16 @@ The Windows desktop distribution ran by absolute path and reported `codex-cli 0.
 
 Both commands exited zero and emitted successful turn completion with no tool-call events. The two invocations took 15.632 s excluding the operator gap. The table preserves the counters as emitted at each turn boundary, so the rows should not be summed without confirming counter semantics. Wire request size and provider cost were unavailable. This check is excluded from the matched measurements.
 
+A repeat on 2026-12-02 used the same executable and the two text prompts, with the working directory set to `Temporary/UsageBaseline` and `--sandbox read-only`. Turn 1 was `exec --json`. Turn 2 was `exec resume --json` on the returned thread. Both exited zero. The replies were `ready` and `cedar`. No tool-call events were emitted. Elapsed time, wire size and cost were not captured. This repeat is also excluded from the matched measurements.
+
+| Trace | Turn | Response | Reported input | Reported cached input | Derived uncached input | Reported output |
+| --- | --- | --- | --- | --- | --- | --- |
+| `01a23475-539f-7720-883b-4586e2a8a705` | 1 | `ready` | 17,721 | 13,824 | 3,897 | 5 |
+| Same thread | 2 | `cedar` | 35,839 | 31,360 | 4,479 | 11 |
+
 ## Codex thread reuse comparison
 
-The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks one thread, current-turn input, a dropped stale event, cancellation, process loss distinct from a pre-start rejection, parked invalidation when target, scope, mode or conversation changes, clean teardown, and a second turn that does not resend the prior image wire or tool result. Removed IDE replay is that omitted recap, image wire and tool result. Actual input and cache totals for a reused IDE thread are unavailable. This session can find the signed-in Codex executable off PATH, but it cannot open a matched IDE conversation, so the live benchmark comparison against the Grok baseline is not recorded.
+The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks one thread, current-turn input, a dropped stale event, cancellation, process loss distinct from a pre-start rejection, parked invalidation when target, scope, mode or conversation changes, clean teardown, and a second turn that does not resend the prior image wire or tool result. Removed IDE replay is that omitted recap, image wire and tool result. The signed-in native repeat above reports input and cache totals for a resumed CLI thread, not for an IDE `turn/start`. It has no Project Assistant tools, package target or IDE context, and it does not measure the recap the IDE no longer sends. Actual input and cache totals for a reused IDE thread remain unavailable. This session cannot open a matched IDE conversation, so the live benchmark comparison against the Grok baseline is not recorded.
 
 ## Live measurements for item 5.1
 
