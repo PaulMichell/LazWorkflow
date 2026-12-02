@@ -113,7 +113,7 @@ Both commands exited zero and emitted successful turn completion with no tool-ca
 
 ## Codex thread reuse comparison
 
-The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks that a second turn on one thread does not resend the first prompt, that a pre-start rejection is distinguishable from process loss, and that a stale turn event is dropped. Actual input and cache totals for a reused IDE thread are unavailable. This session cannot open a signed-in Codex conversation, so the live benchmark comparison against the Grok baseline is not recorded.
+The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks one thread, current-turn input, a dropped stale event, cancellation, process loss distinct from a pre-start rejection, parked invalidation when target, scope, mode or conversation changes, clean teardown, and a second turn that does not resend the prior image wire or tool result. Removed IDE replay is that omitted recap, image wire and tool result. Actual input and cache totals for a reused IDE thread are unavailable. This session can find the signed-in Codex executable off PATH, but it cannot open a matched IDE conversation, so the live benchmark comparison against the Grok baseline is not recorded.
 
 ## Live measurements for item 5.1
 
