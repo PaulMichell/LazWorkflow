@@ -120,7 +120,36 @@ A repeat on 2026-12-02 used the same executable and the two text prompts, with t
 
 ## Codex thread reuse comparison
 
-The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks one thread, current-turn input, a dropped stale event, cancellation, process loss distinct from a pre-start rejection, parked invalidation when target, scope, mode or conversation changes, clean teardown, and a second turn that does not resend the prior image wire or tool result. Removed IDE replay is that omitted recap, image wire and tool result. The signed-in native repeat above reports input and cache totals for a resumed CLI thread, not for an IDE `turn/start`. It has no Project Assistant tools, package target or IDE context, and it does not measure the recap the IDE no longer sends. Actual input and cache totals for a reused IDE thread remain unavailable. This session cannot open a matched IDE conversation, so the live benchmark comparison against the Grok baseline is not recorded.
+The continuation path omits the recap and prior-image attachment wire from `turn/start`, and leaves earlier tool results in the live thread. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. `AssistantCodexClientTest` checks one thread, current-turn input, stale-event rejection, cancellation, process loss distinct from a pre-start rejection, parked invalidation when target, scope, mode or conversation changes, clean teardown, and a continuation that does not resend the prior image wire or tool result. The live run quantified provider usage. It did not capture request bytes or provider cost, so the omitted IDE replay is documented by component only.
+
+On 2026-12-02, the signed-in Lazarus benchmark ran against the disposable `PackageTargetCheck.lpk` fixture with IDE context enabled and the ChatGPT connection using `gpt-6.2-sol` at high effort. The runtime reported `codex-cli 0.167.0-alpha.3.2` and a 475,000-token context window. The checkout was `13c009bf4168f55bee9ffd9f86e890f75c9eff56` with local benchmark-runner changes. The run ID is `B3AD494C-E038-4597-AF0A-0A8A02B3AA85`. The local raw report is [results.jsonl](../Temporary/UsageBenchmark-B3AD494C-E038-4597-AF0A-0A8A02B3AA85/results.jsonl).
+
+Each script ran four times in fresh IDE conversations, with immediate repeats in positions 2 and 4 and unknown cache state. Task counters use the final cumulative snapshot for each distinct thread, summed across the three mode-specific threads where applicable. Cached input is part of input. The last IDE turn ID identifies each repeat in the raw report.
+
+| Script and repeat | Last IDE turn ID | Input | Cached input | Uncached input | Output | Wall s | Tool calls / failures | Runner result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Text 1 | `20261202T093515239-47111A00` | 66,789 | 33,152 | 33,637 | 11 | 7.625 | 0 / 0 | Pass |
+| Text 2 | `20261202T093523191-8CD588C6` | 66,789 | 33,152 | 33,637 | 11 | 7.844 | 0 / 0 | Pass |
+| Text 3 | `20261202T093530561-AC70EC65` | 66,789 | 33,152 | 33,637 | 11 | 7.641 | 0 / 0 | Pass |
+| Text 4 | `20261202T093538392-49A6CE57` | 66,789 | 33,152 | 33,637 | 11 | 7.172 | 0 / 0 | Pass |
+| Tool result 1 | `20261202T093550232-ECDF3D27` | 100,408 | 66,432 | 33,976 | 53 | 12.422 | 1 / 0 | Fail |
+| Tool result 2 | `20261202T093600770-648BA555` | 100,408 | 81,152 | 19,256 | 53 | 9.156 | 1 / 0 | Fail |
+| Tool result 3 | `20261202T093609549-344E2A9B` | 100,408 | 66,432 | 33,976 | 53 | 8.907 | 1 / 0 | Fail |
+| Tool result 4 | `20261202T093620257-BD505EE5` | 100,408 | 66,432 | 33,976 | 53 | 12.641 | 1 / 0 | Fail |
+| Edit and build 1 | `20261202T093624101-FEE70122` | 171,637 | 135,808 | 35,829 | 512 | 25.859 | 11 / 0 | Pass |
+| Edit and build 2 | `20261202T093650040-AC559C2D` | 171,011 | 135,296 | 35,715 | 439 | 21.828 | 12 / 0 | Pass |
+| Edit and build 3 | `20261202T093712041-4B612AA6` | 170,151 | 134,528 | 35,623 | 475 | 23.703 | 10 / 0 | Pass |
+| Edit and build 4 | `20261202T093735854-B3D6F045` | 206,616 | 136,064 | 70,552 | 482 | 23.828 | 14 / 0 | Pass |
+| Long 1 | `20261202T094004815-E7A0036E` | 2,417,946 | 2,317,184 | 100,762 | 1,328 | 163.156 | 20 / 1 | Fail |
+| Long 2 | `20261202T094227740-AF5B9FD2` | 2,223,511 | 2,093,312 | 130,199 | 992 | 131.547 | 15 / 0 | Fail |
+| Long 3 | `20261202T094438610-0D770D17` | 2,223,843 | 2,125,696 | 98,147 | 928 | 129.344 | 15 / 0 | Fail |
+| Long 4 | `20261202T094659066-EE3526A8` | 2,222,727 | 2,093,056 | 129,671 | 1,004 | 146.922 | 14 / 0 | Fail |
+
+The text and tool-result follow-ups kept their first turn's thread ID in all four repeats. Each text continuation used 33,554 input tokens, including 33,152 cached. Each tool-result continuation used 33,750 input tokens, including 33,280 cached, and returned `42` without making a tool call. The first read turn failed the runner's exact reply assertion because the recorded answer included a progress message before `read`. All four long repeats recalled the allowed path, intended `47` and current `42` before the stress prompts. Each kept one thread through the first 45 Build turns, then started new threads for Inspect and the return to Build. Input and cached input for the first thread were 2,024,572 / 1,995,008, 1,980,046 / 1,919,360, 1,979,803 / 1,919,360 and 1,979,814 / 1,919,360, respectively. All four verified the unsaved `44` buffer and then passed the marker-preserving edit and targeted compile.
+
+The long script's first file read failed exact reply scoring because the recorded answer included progress text before `42`. The first catalogue prompt in each repeat made a successful tool call and recorded progress text before `seen`. The remaining 40 prompts in each repeat returned `seen` without a fresh read. No compaction was observed. The existing image continuity evidence comes from the fixture test. This live run did not exercise an image follow-up.
+
+The instrumented Grok pass above reported 43,283 input and 22,656 cached tokens for the text script, and 65,124 input and 44,288 cached for tool-result recall. The Codex rows show how the candidate behaves under the same short prompts with a different provider, runtime and cache history. A matched pre-reuse Codex IDE run and comparable catalogue stress runs remain part of item 5.1. These observations do not isolate a token saving from thread reuse.
 
 ## Live measurements for item 5.1
 
