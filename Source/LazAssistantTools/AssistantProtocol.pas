@@ -439,6 +439,8 @@ Begin
       If Parts[Count] <> '' Then
         Inc(Count);
     End;
+  { store:false is required. Omitting it stores the conversation on the server for 30 days.
+    Response-ID continuation is not used; see the item 3.3 assessment. }
   Result := '{"model":"' + JsonEscapeText(Options.Model) + '","stream":true,"store":false,"input":[' +
     JoinJsonParts(Parts, Count) + ']';
   If Options.IncludeEncryptedReasoning Then
