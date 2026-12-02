@@ -211,3 +211,58 @@ The two captured byte rows attribute the repeated wire. Skills are 57,959 bytes,
 The cold uncached cost is the stable prefix: the tagged skill body, then the tool schemas, then the instructions. Warm rounds cache that prefix and pay only the new tail. The inline skill is the authoritative tagged copy. `read_skill` remains the path for a catalogued skill that is not attached. It is available on a fresh turn, a continued turn and a recovered turn, because recovery rebuilds the same system prompt. The inline body was not removed. The catalog no longer invites a second load of a body that is already attached.
 
 Live editor state and the current document path were in the system prefix. An editor or document switch could invalidate the cache without a mode, scope, skill or plan change. Those fields now stay on the current turn. The document path remains in that turn's directive. Retained messages, including the IDE snapshot they were sent with, keep their order.
+
+## Final comparison for item 5.1
+
+Candidate revision `725d3579561832a618dce8f93bcd67fda13818be`. The baseline revision `8f29e7563196b6f16002420deefccca7e3c969ba` still resolves. This comparison does not claim a token, cost, or latency saving. The live repeats the protocol requires were not run.
+
+### Build and focused suite
+
+The folder target compiled the five LazWorkflow packages for x86_64-win64-win32 with exit 0, zero errors and zero warnings. Cache state is unknown. The host is Win64, FPC 3.3.1, LCL 5.99.0.0. The active IDE project was not the compile target.
+
+The focused checks run against that build:
+
+| Check | Result |
+| --- | --- |
+| Offer snapshots, every mode, Grok, ChatGPT and Claude | Passed. `write_image` stays off without a drawing profile. Offers were not changed. |
+| Capability registry, continuity and turn ownership | Passed. |
+| Event order, late finish after cancel, and snapshot usage | Passed. |
+| Shared dispatcher gates: out-of-scope write, denied approval, stale revision, fixture build cancel | Passed inside the offer-snapshot program. |
+| Sampler request and usage fixtures | Two checks failed. `tool output does not grow an image part` and `completed fixture has no image part type`. These are fixture shape checks, not a matched task. They are not token evidence. |
+
+Claude client resume and image-recall checks passed earlier in this work, before the shared dispatcher landed. They were not repeated against `725d3579`, so that pass is not a final-package result.
+
+### Scoring held for a later operator session
+
+The protocol still requires at least two cold/warm pairs per task and provider, interleaved where the cache can be compared, with failed calls and follow-up reads included in spend per successful task. Total input and output stay separate from cache discounts. The recorded baseline is one Grok pass plus one Codex thread-boundary check. It has no paired repeats, so variability is unknown and no tolerance was invented. A difference that cannot be separated from that unknown variation is inconclusive.
+
+### Unavailable live evidence
+
+A signed-in Lazarus operator did not run the cold and warm IDE repeats for Codex, Grok or Claude in this turn. The long-conversation compaction check and the unsaved-buffer check were not repeated. Comparable native Codex and Grok runs were not captured. The baseline already recorded that bare `codex`, `claude` and `grok` were not on PATH. Provider-reported cost, candidate wall time, and candidate usage counters are unavailable. The item 1.2 Grok rows remain the only request comparison, and they are pre-change measurements, not a candidate result.
+
+Codex thread reuse is implemented and covered by the continuity checks. It has no matched IDE task row, so it is not a measured uncached-input improvement. Grok prefix stability is implemented. Its wire-size and cache effect were not re-measured after the change. Replay reduction and wire-size reduction are therefore recorded separately and are not a token-efficiency claim. `store:false` remains. Response-id continuation was assessed and not adopted.
+
+### Line counts
+
+Same method as the baseline: `git diff --numstat 4b825dc642cb6eb9a060e54bf8d69288fbee4904 725d3579561832a618dce8f93bcd67fda13818be -- "Source/LazAssistantTools/*.pas"`, summing added lines. Counts include comments and blank lines. There are still no tracked `.pp` or `.lpr` files under that directory.
+
+| Count | Baseline `8f29e756` | Candidate `725d3579` | Change |
+| --- | --- | --- | --- |
+| Tracked Pascal units | 110 | 110 | 0 |
+| Physical lines | 79,319 | 80,596 | +1,277 |
+| `ProjectAssistantForm.pas` | 9,255 | 9,432 | +177 |
+
+`git diff --shortstat 8f29e7563196b6f16002420deefccca7e3c969ba 725d3579561832a618dce8f93bcd67fda13818be -- "Source/LazAssistantTools/*.pas"` reports 21 files changed, 1,467 insertions and 190 deletions. The net +1,277 matches the inventory delta.
+
+The growth is not a unification saving. Instrumentation and request accounting account for a large part of it: `AssistantActor.pas` +183, `AssistantEvents.pas` +94, `AssistantSampler.pas` +43, `AssistantService.pas` +31, `AssistantUsage.pas` +31, `AssistantTurnFinish.pas` +148, `AssistantExactReplace.pas` +100. Shared behaviour is smaller and still net positive: `ProjectAssistantForm.pas` +177, `AssistantToolBroker.pas` +91, `AssistantCodexRun.pas` +261, `AssistantCapabilities.pas` +57, `AssistantIDEWorkspace.pas` +14.
+
+### Duplicate paths
+
+Provider process creation remains in the adapters. `LaunchStoredCodexRun` and `LaunchStoredClaudeRun` still start those processes. What moved is the decision, not the native handle.
+
+- Submission chrome for Grok, Codex and Claude now goes through `BeginSubmittedTurn`. The three copies of the display, lock and append sequence are gone.
+- Continuity is `AssistantTurnContinuity`. Grok exports local history. Codex and Claude keep a runtime handle and recover with the bounded recap. Codex replacement still re-attaches stored pictures. Claude resume does not.
+- Polling still has provider branches for native recovery. Ownership, a finish after cancel, and usage publication use one snapshot rule.
+- On the IDE workspace, common broker tools call `DispatchAssistantTool` after the scope, approval, revision and cancel gates. `run_compile` and `run_tests` still own the asynchronous job. A test double does not use that dispatcher.
+
+No candidate run regressed a matched task, because no candidate run was captured. Nothing was reverted. Unverified savings stay out of the conclusion. The token, cost and latency comparison is inconclusive until the operator records the cold and warm pairs.
