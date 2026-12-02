@@ -54,6 +54,7 @@ Type
     ImageHome, FImageError: String;
     FGeneratedImage: TAssistantGeneratedImage;
     FThreadId, FTurnId, FContent, FThinking, FError, FModels, FRateLimits: String;
+    FTurnStartRejected: Boolean;
     FToolIsolationChecked: Boolean;
     FContextUsage: TCodexContextUsage;
     FModelItems: String;
@@ -126,6 +127,8 @@ Type
     Property RateLimitsJson: String Read FRateLimits;
     Property ThreadId: String Read FThreadId;
     Property TurnId: String Read FTurnId;
+    { True only when turn/start returned an error before any turn id existed. }
+    Property TurnStartRejected: Boolean Read FTurnStartRejected;
   End;
 
 Implementation
@@ -588,6 +591,7 @@ Begin
       Fail(ImageError);
       Exit;
     End;
+  FTurnStartRejected := False;
   Result := Request('turn/start', CodexTurnBody(FThreadId, '', InputJson, Effort, True, FCompatibility.Support[ccSummary] = csSupported));
   If Result Then
     Begin
@@ -1061,6 +1065,8 @@ Begin
         Value := Root.FindPath('error.message');
         Status := '';
         If Assigned(Value) And (Value.JSONType = jtString) Then Status := Value.AsString;
+        If (FPendingMethod = 'turn/start') And (FTurnId = '') Then
+          FTurnStartRejected := True;
         Fail(CodexRequestError(FPendingMethod, N, Status));
         Exit;
       End;

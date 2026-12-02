@@ -3808,6 +3808,19 @@ Begin
           Begin
             If FCodexRun <> CodexRun Then
               Exit;
+            { A refused turn/start never ran. Replace the thread with the stored recap. Anything else uses recovery. }
+            If (FCodexThreadPrompt <> '') And CodexReplaceRejectedContinuation(
+              CodexRun.ContinuationRejectedBeforeStart, Turn.ReplaySafe, FUserCancelled) Then
+              Begin
+                FCodexThreadPrompt := '';
+                If Assigned(FToolBroker) Then
+                  FToolBroker.Cancel;
+                ReleaseCodexProcess;
+                PostRecoverySentence(CodexContinuationReplaced);
+                If Not LaunchStoredCodexRun Then
+                  FinishAssistantReply('The continuation was rejected and the replacement thread did not start.');
+                Exit;
+              End;
             If TryDeferDroppedTransport(FLiveContent, Turn.ErrorText, Turn.ErrorText) Then
               Begin
                 ReleaseCodexProcess;

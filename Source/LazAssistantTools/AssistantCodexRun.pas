@@ -52,7 +52,7 @@ Type
     FCancelled: LongInt;
     FBinding: TCodexThreadBinding;
     FQueuedPrompt, FQueuedAttachments, FQueuedEvents: String;
-    FKeepSession, FParked, FTurnSettled, FTurnNoted, FNextTurnReady: Boolean;
+    FKeepSession, FParked, FTurnSettled, FTurnNoted, FNextTurnReady, FContinuationRejected: Boolean;
     Procedure ServiceImage;
     Function Cancelled: Boolean;
     Procedure Publish(Client: TAssistantCodexClient);
@@ -78,6 +78,8 @@ Type
     { One-shot. True when this turn's output is final and the client is still parked. }
     Function TakeSettledTurn: Boolean;
     Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String): Boolean;
+    { The runtime refused turn/start before a turn id existed and this turn ran no tool. }
+    Function ContinuationRejectedBeforeStart: Boolean;
     Function Steer(Const Text: String): Boolean; Overload;
     { Same stored refs as a Grok steer. Unresolved pictures are not queued and are not described in text. }
     Function Steer(Const Text, AttachmentsJson: String): Boolean; Overload;
@@ -99,6 +101,9 @@ Type
 Function EmptyCodexThreadBinding: TCodexThreadBinding;
 Function SameCodexThreadBinding(Const Left, Right: TCodexThreadBinding): Boolean;
 Function CodexThreadIdentityMatches(Const Left, Right: TCodexThreadBinding): Boolean;
+Function CodexReplaceRejectedContinuation(RejectedBeforeStart, ReplaySafe, UserCancelled: Boolean): Boolean;
+Const
+  CodexContinuationReplaced = 'The runtime rejected that continuation before the turn started. A new thread will carry the conversation recap.';
 Function CodexToolApprovalSummary(Const ArgumentsJson: String): String;
 
 Implementation
@@ -239,6 +244,17 @@ Begin
   End;
 End;
 
+Function TAssistantCodexRun.ContinuationRejectedBeforeStart: Boolean;
+Begin
+  EnterCriticalSection(FLock);
+  Try
+    Result := FContinuationRejected And Not ReplayUnsafe And
+      (Not Assigned(FEvents) Or Not FEvents.ToolRan);
+  Finally
+    LeaveCriticalSection(FLock);
+  End;
+End;
+
 Function TAssistantCodexRun.WaitForNextTurn(Client: TAssistantCodexClient): Boolean;
 Var
   Prompt, Attachments, EventsFile, Ended: String;
@@ -306,7 +322,21 @@ Begin
           FEvents.BeginTurn(EventsFile);
         Client.ClearReportedUsage;
         If Not Client.StartTurn(Prompt, FEffort, FProjectRoot, Attachments) Then
-          Exit;
+          Begin
+            { A local failure already has an error. A client that never sent the request can be replaced. }
+            If Client.State <> crsFailed Then
+              Begin
+                EnterCriticalSection(FLock);
+                Try
+                  FContinuationRejected := True;
+                  If FSnapshot.ErrorText = '' Then
+                    FSnapshot.ErrorText := 'Codex could not start the continuation.';
+                Finally
+                  LeaveCriticalSection(FLock);
+                End;
+              End;
+            Exit;
+          End;
         FTurnNoted := True;
         NoteEvent(aekTurnStarted, FModel);
         Result := True;
@@ -517,6 +547,11 @@ Function SameCodexThreadBinding(Const Left, Right: TCodexThreadBinding): Boolean
 Begin
   Result := CodexThreadIdentityMatches(Left, Right) And (Left.Instructions = Right.Instructions) And
     (Left.ToolsJson = Right.ToolsJson);
+End;
+
+Function CodexReplaceRejectedContinuation(RejectedBeforeStart, ReplaySafe, UserCancelled: Boolean): Boolean;
+Begin
+  Result := RejectedBeforeStart And ReplaySafe And Not UserCancelled;
 End;
 
 Function CodexToolApprovalSummary(Const ArgumentsJson: String): String;
@@ -939,6 +974,9 @@ Begin
         End;
     End;
   Finally
+    If Assigned(Client) And Client.TurnStartRejected And Not ReplayUnsafe And
+      (Not Assigned(FEvents) Or Not FEvents.ToolRan) Then
+      FContinuationRejected := True;
     Client.Free;
     Env.Free;
     EnterCriticalSection(FLock);

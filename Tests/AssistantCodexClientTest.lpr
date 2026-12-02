@@ -77,10 +77,12 @@ Const
   TinyPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 
 Procedure FakeRuntime;
-Var Line, Method, Id, Prompt: String; Data: TJSONData; Obj, Params: TJSONObject;
-  I, UsageSample: Integer; AppsDisabled: Boolean;
+Var Line, Method, Id, Prompt, SecondText: String; Data: TJSONData; Obj, Params: TJSONObject;
+  I, UsageSample, TurnStarts, ThreadStarts: Integer; AppsDisabled: Boolean;
 Begin
   AppsDisabled := False;
+  TurnStarts := 0;
+  ThreadStarts := 0;
   For I := 2 To ParamCount Do
     If (ParamStr(I - 1) = '-c') And (ParamStr(I) = 'features.apps=false') Then AppsDisabled := True;
   While Not EOF(Input) Do
@@ -94,6 +96,8 @@ Begin
         Else If Method = 'account/read' Then Send('{"id":' + Id + ',"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}')
         Else If Method = 'thread/start' Then
           Begin
+            Inc(ThreadStarts);
+            If (ThreadStarts > 1) And (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') Then Halt(8);
             Params := TJSONObject(Obj.Find('params'));
             If (Params.Get('permissions', '') <> 'lazarus_ide') Or
               Assigned(Params.Find('sandbox')) Or
@@ -126,6 +130,37 @@ Begin
               End;
             If Params.Get('summary', '') <> 'auto' Then Halt(3);
             Prompt := Params.FindPath('input[0].text').AsString;
+            If TurnStarts > 0 Then
+              Begin
+                If GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'reject' Then
+                  Begin
+                    Send('{"id":' + Id + ',"error":{"code":-32600,"message":"turn rejected before start"}}');
+                    Continue;
+                  End;
+                If GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'drop' Then
+                  Begin
+                    Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-2","status":"inProgress"}}}');
+                    Halt(0);
+                  End;
+                If (Pos('FIRST_SECRET', Prompt) > 0) Or (Params.Get('threadId', '') <> 'thread-1') Then
+                  SecondText := 'replayed'
+                Else
+                  SecondText := 'continued';
+                Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-2","status":"inProgress"}}}');
+                Send('{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"STALE"}}');
+                Send('{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-2","delta":"' + SecondText + '"}}');
+                Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-2","status":"completed"}}}');
+                Inc(TurnStarts);
+                Continue;
+              End;
+            Inc(TurnStarts);
+            If (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') And (Prompt = 'FIRST_SECRET') Then
+              Begin
+                Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-1","status":"inProgress"}}}');
+                Send('{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"first"}}');
+                Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}');
+                Continue;
+              End;
             If (Prompt = 'normal') And (Params.Get('effort', '') <> 'high') Then Halt(4);
             If (Prompt <> 'normal') And Assigned(Params.Find('effort')) Then Halt(5);
             Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-1","status":"inProgress"}}}');
@@ -240,6 +275,80 @@ Begin
   Right := Left;
   Right.ConversationId := 'conversation-2';
   Check('changed conversation blocks identity', Not CodexThreadIdentityMatches(Left, Right));
+  Right := Left;
+  Right.Mode := amChat;
+  Right.WriteScope := awsNone;
+  Check('changed mode and scope block identity', Not CodexThreadIdentityMatches(Left, Right));
+  Right := Left;
+  Right.TargetIdentity := 'other-target';
+  Check('changed target blocks identity', Not CodexThreadIdentityMatches(Left, Right));
+  Check('rejected continuation is replaced only before side effects',
+    CodexReplaceRejectedContinuation(True, True, False) And
+    Not CodexReplaceRejectedContinuation(True, False, False) And
+    Not CodexReplaceRejectedContinuation(False, True, False) And
+    Not CodexReplaceRejectedContinuation(True, True, True));
+End;
+Procedure TestCodexContinuation(Const Mode: String);
+Var
+  Run: TAssistantCodexRun;
+  Binding: TCodexThreadBinding;
+  Snapshot: TCodexRunSnapshot;
+  Settled: Boolean;
+  Deadline: QWord;
+  Procedure WaitCodex(Out SettledTurn: Boolean);
+  Begin
+    Deadline := GetTickCount64 + 8000;
+    SettledTurn := False;
+    Repeat
+      Run.ServiceTool;
+      Snapshot := Run.Snapshot;
+      If Run.TakeSettledTurn Then
+        Begin
+          SettledTurn := True;
+          Exit;
+        End;
+      Sleep(1);
+    Until Snapshot.Done Or (GetTickCount64 >= Deadline);
+  End;
+Begin
+  SetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE', Mode);
+  Binding := EmptyCodexThreadBinding;
+  Binding.ConversationId := 'conversation-1';
+  Binding.TargetIdentity := 'target';
+  Binding.Mode := amInspect;
+  Binding.WriteScope := awsReadOnly;
+  Run := TAssistantCodexRun.Create(ParamStr(0), GetTempDir, 'test-model', 'FIRST_SECRET', '[]', 'run', 8000);
+  Try
+    Run.BindForReuse(Binding);
+    Run.Start;
+    WaitCodex(Settled);
+    Check(Mode + ' first turn parks on one thread', Settled And Not Snapshot.Done And (Snapshot.Content = 'first'));
+    Check(Mode + ' compatible follow-up is queued', Run.BeginNextTurn('second-only', '', ''));
+    WaitCodex(Settled);
+    If Mode = 'ok' Then
+      Begin
+        Check(Mode + ' second turn keeps the thread and drops the recap', Settled And (Snapshot.Content = 'continued') And
+          (Pos('STALE', Snapshot.Content) = 0) And (Pos('FIRST_SECRET', Snapshot.Content) = 0));
+        Check(Mode + ' successful continuation is not a pre-start rejection', Not Run.ContinuationRejectedBeforeStart);
+        Run.Cancel;
+        WaitCodex(Settled);
+        Check(Mode + ' cancel tears the session down', Snapshot.Done And Not Settled);
+      End
+    Else If Mode = 'reject' Then
+      Begin
+        Check(Mode + ' rejected continuation finishes', Snapshot.Done And Not Settled);
+        Check(Mode + ' rejection happened before the turn started', Run.ContinuationRejectedBeforeStart);
+      End
+    Else
+      Begin
+        Check(Mode + ' process loss finishes the session', Snapshot.Done);
+        Check(Mode + ' process loss is not a pre-start rejection', Not Run.ContinuationRejectedBeforeStart);
+      End;
+    Check(Mode + ' changed target blocks another continuation', Not Run.CanContinue(Binding) Or Snapshot.Done);
+  Finally
+    Run.Free;
+    SetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE', '');
+  End;
 End;
 Procedure TestContextUsage;
 Var
@@ -732,6 +841,9 @@ Begin
   TestDynamicTools;
   TestTurnStartBody;
   TestCodexThreadBinding;
+  TestCodexContinuation('ok');
+  TestCodexContinuation('reject');
+  TestCodexContinuation('drop');
   TestContextUsage;
   Client := TAssistantCodexClient.Create(500);
   Try
