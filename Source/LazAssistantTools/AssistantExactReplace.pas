@@ -40,6 +40,15 @@ Function PrepareNativeReplace(Const Path, Revision, CurrentText, OldText, NewTex
   Out Updated, ErrorText: String): Boolean;
 /// Registration was requested and failed after the unit was written. Returns false. Does not delete WrittenPath.
 Function FailWriteFileProjectRegistration(Const WrittenPath, Reason: String; Out ErrorText: String): Boolean;
+/// Keeps the exact tool result for Path and Revision. A later read does not remove it. No-op when the
+/// snapshot budget cannot hold it; the caller then keeps the original result.
+Procedure RememberObservedRead(Const Path, Revision, Observed: String);
+/// Text originally returned for this path and revision, including after a later edit or a later read.
+/// False when that snapshot was not retained. Does not read the current file.
+Function NativeObservedRead(Const Path, Revision: String; Out Observed: String): Boolean;
+/// Pointer for a completed read result at least 1500 characters. False when the snapshot cannot
+/// return that exact text. Smaller results and unrecoverable results stay intact.
+Function ConciseRecoverableRead(Const ResultText: String; Out PointerText: String): Boolean;
 /// Drops the session snapshots. A test uses this so one process can start from an empty store.
 Procedure ResetNativeReads;
 
@@ -50,6 +59,7 @@ Uses
 
 Const
   ExactReplaceMaxSnapshotBytes = 8388608;
+  RecoverableReadMinChars = 1500;
 
 Type
   TNativeSnapshot = Record
@@ -58,6 +68,8 @@ Type
 
 Var
   NativeSnapshots: Array Of TNativeSnapshot;
+  { Issued reads. A later read retires the edit gate but does not drop the earlier text. }
+  NativeObserved: Array Of TNativeSnapshot;
   NativeRevisionCounter: Integer;
 
 Function ApplyExactReplace(Const Source, OldText, NewText: String; ReplaceAll: Boolean;
@@ -191,9 +203,97 @@ Begin
     ErrorText := ErrorText + ' (' + Trim(WrittenPath) + ' remains on disk.)';
 End;
 
+Function ObservedBytes: Integer;
+Var
+  I: Integer;
+Begin
+  Result := 0;
+  For I := 0 To High(NativeObserved) Do
+    Inc(Result, Length(NativeObserved[I].Text));
+End;
+
+Procedure RememberObservedRead(Const Path, Revision, Observed: String);
+Var
+  I, Index: Integer;
+Begin
+  If (Path = '') Or (Revision = '') Or (Observed = '') Then Exit;
+  If Length(Observed) > ExactReplaceMaxSnapshotBytes Then Exit;
+  For I := 0 To High(NativeObserved) Do
+    If (NativeObserved[I].Path = Path) And (NativeObserved[I].Revision = Revision) Then
+      Exit;
+  While (Length(NativeObserved) > 0) And (ObservedBytes + Length(Observed) > ExactReplaceMaxSnapshotBytes) Do
+    Begin
+      For Index := 0 To High(NativeObserved) - 1 Do
+        NativeObserved[Index] := NativeObserved[Index + 1];
+      SetLength(NativeObserved, Length(NativeObserved) - 1);
+    End;
+  If ObservedBytes + Length(Observed) > ExactReplaceMaxSnapshotBytes Then Exit;
+  Index := Length(NativeObserved);
+  SetLength(NativeObserved, Index + 1);
+  NativeObserved[Index].Path := Path;
+  NativeObserved[Index].Revision := Revision;
+  NativeObserved[Index].Text := Observed;
+End;
+
+Function NativeObservedRead(Const Path, Revision: String; Out Observed: String): Boolean;
+Var
+  I: Integer;
+Begin
+  Observed := '';
+  Result := False;
+  If (Path = '') Or (Revision = '') Then Exit;
+  For I := 0 To High(NativeObserved) Do
+    If (NativeObserved[I].Path = Path) And (NativeObserved[I].Revision = Revision) Then
+      Begin
+        Observed := NativeObserved[I].Text;
+        Result := Observed <> '';
+        Exit;
+      End;
+End;
+
+Function FirstResultLine(Const ResultText: String): String;
+Var
+  At: Integer;
+Begin
+  At := Pos(#10, ResultText);
+  If At < 1 Then
+    Result := ResultText
+  Else
+    Result := Copy(ResultText, 1, At - 1);
+  If (Result <> '') And (Result[Length(Result)] = #13) Then
+    SetLength(Result, Length(Result) - 1);
+End;
+
+Function ConciseRecoverableRead(Const ResultText: String; Out PointerText: String): Boolean;
+Var
+  Header, Path, Revision, Observed: String;
+  At, BodyChars: Integer;
+Begin
+  PointerText := '';
+  Result := False;
+  Header := FirstResultLine(ResultText);
+  If Copy(Header, 1, 6) <> 'File: ' Then Exit;
+  At := Pos('; revision ', Header);
+  If At < 1 Then Exit;
+  Revision := Trim(Copy(Header, At + Length('; revision '), MaxInt));
+  At := Pos(' (', Header);
+  If At < 8 Then Exit;
+  Path := Copy(Header, 7, At - 7);
+  If Not NativeObservedRead(Path, Revision, Observed) Then Exit;
+  If FirstResultLine(Observed) <> Header Then Exit;
+  BodyChars := Length(Observed) - Length(Header);
+  If BodyChars < RecoverableReadMinChars Then Exit;
+  PointerText := Header + LineEnding +
+    Format('[Exact text omitted, %d characters. Recover it with read_file using this path and revision. ' +
+      'The retained snapshot is the text originally read, not the file after a later edit.]',
+      [BodyChars]);
+  Result := True;
+End;
+
 Procedure ResetNativeReads;
 Begin
   SetLength(NativeSnapshots, 0);
+  SetLength(NativeObserved, 0);
 End;
 
 End.

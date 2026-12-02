@@ -227,7 +227,7 @@ Var
 Implementation
 
 Uses
-  Math, fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantActor,
+  Math, fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantExactReplace, AssistantActor,
   AssistantHarness, AssistantSubagents, AssistantPlan, AssistantConnections, AssistantImageAdapters;
 
 Function RoleToJson(Role: TAssistantMessageRole): String;
@@ -1704,7 +1704,13 @@ Begin
   For I := 0 To High(FMessages) Do
     Begin
       If FMessages[I].Role = amrTool Then
-        AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, FMessages[I].Content))
+        Begin
+          { Completed turns only. The active exchange stays complete, including its diagnostics. }
+          If (I < FStoredMessageCount) And ConciseRecoverableRead(FMessages[I].Content, RoleName) Then
+            AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, RoleName))
+          Else
+            AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, FMessages[I].Content));
+        End
       Else If ForResponses And (FMessages[I].ResponsesOutputJson <> '') Then
         Begin
           Data := GetJSON(FMessages[I].ResponsesOutputJson);

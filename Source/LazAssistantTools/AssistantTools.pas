@@ -995,6 +995,7 @@ Var
         ResultText := Format('File: %s (empty, 0 lines)%s', [Resolved, SourceLabel]);
         If Revision <> '' Then
           ResultText := ResultText + '; revision ' + Revision;
+        RememberObservedRead(ExpandResolvedPath(Resolved), Revision, ResultText);
         Result := True;
         Exit;
       End;
@@ -1022,6 +1023,7 @@ Var
       ResultText := ResultText + LineEnding + Format(
         '[… truncated. Continue with start_line=%d (same path). Do not re-read from line 1. …]',
         [LastOut + 1]);
+    RememberObservedRead(ExpandResolvedPath(Resolved), Revision, ResultText);
     Result := True;
   End;
 
@@ -1037,6 +1039,18 @@ Begin
     End;
   If Not ResolveProjectPath(Path, Resolved, ErrorText) Then
     Exit;
+  Resolved := ExpandResolvedPath(Resolved);
+  If JsonArgString(ArgumentsJson, 'revision') <> '' Then
+    Begin
+      { A revision returns the retained snapshot, never the file as it is now. }
+      If Not NativeObservedRead(Resolved, JsonArgString(ArgumentsJson, 'revision'), ResultText) Then
+        Begin
+          ErrorText := 'That read revision is not retained. The earlier tool result still has the original text when it was not omitted.';
+          Exit;
+        End;
+      Result := True;
+      Exit;
+    End;
   MaxChars := JsonArgInt(ArgumentsJson, 'max_chars', AssistantToolMaxReadChars);
   If MaxChars < 1 Then
     MaxChars := AssistantToolMaxReadChars;

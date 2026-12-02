@@ -163,6 +163,14 @@ Compare short and long runs separately. For long runs retain per-turn continuati
 
 The Win64 folder compile passed for all five LazWorkflow packages with zero errors and warnings. Direct builds and runs with FPC 3.3.1 passed for `AssistantAcceptanceTest`, `AssistantProviderTest` and `AssistantClaudeClientTest`. The provider fixture build emitted one unreachable-code warning in `AssistantService.pas`. `AssistantUsageTest` did not run. The standalone build failed to link LCL widgetset registration symbols, and both retries with `-FaInterfaces` timed out (60 s and 180 s). No usage fixture result was captured. The broker test command is disabled for the folder target.
 
+## Repeated tool results (item 3.2)
+
+The largest repeated tool result in the instrumented Grok pass is `read_file` of `Tests/Fixtures/ChatGPT/build.txt`. The first catalogue trace returned lines 1–110 with revision `native:19`. That text was then replayed on later turns. Two of the 41 catalogue traces, `20261201T225418267` and `20261201T225600761`, reread the file within the turn. The other follow-ups that only needed `seen` did not. A `read_file` in those traces took 31 ms. Replaying the file on every later request costs more than one recovery read.
+
+`run_compile` logs are smaller and are not retained as a job. `GLastCompileLog` keeps only the latest compile, so a second build replaces the earlier diagnostics. Those results stay in full. A path and line range is not used as a substitute: an edit can change the file, and a later read retires the edit gate. Recovery uses the retained snapshot for that revision. When the snapshot was not kept, the original result stays in the request.
+
+History limits are unchanged. Live fetch counts and latency for a candidate run remain with item 5.1. No further prompts were sent in the instrumented conversation.
+
 ## Grok prefix stability (item 3.1)
 
 The instrumented pass in item 1.2 is the pre-change measurement. No further prompts were sent. Wall time and provider cost were not recorded for that pass, so those fields stay unavailable. Cached input is included in input. Uncached input is input minus cached input, and only where both counters were present.

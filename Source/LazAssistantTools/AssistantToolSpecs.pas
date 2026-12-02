@@ -127,7 +127,7 @@ Begin
         Spec.Name := 'read_file';
         Spec.Description := 'Read a text file under the active Lazarus project. Uses the open editor buffer when the file is open, ' +
           'otherwise disk. Page with start_line plus end_line or limit. If end_line is smaller than start_line it is a line count. ' +
-          'After truncation continue from the suggested line.';
+          'After truncation continue from the suggested line. revision returns a retained earlier read, not the file as it is now.';
         Spec.BrokerDescription := '{ReadSource}Page with start_line plus end_line or limit. A call with only path returns the text and ' +
           'a revision token for a later edit. include_text false returns path, revision and line_count.';
         Spec.Schema := '{"type":"object","properties":{' +
@@ -137,7 +137,9 @@ Begin
           '"end_line":{"type":"integer","description":"1-based last line, or a line count if smaller than start_line"},' +
           '"limit":{"type":"integer","description":"Max lines from start_line (preferred when paging by count)"},' +
           '"max_chars":{"type":"integer","description":"Optional max characters to return from the selected range"},' +
-          '"include_text":{"type":"boolean","description":"When false, return path, revision and line_count only"}},"required":["path"]}';
+          '"include_text":{"type":"boolean","description":"When false, return path, revision and line_count only"},' +
+          '"revision":{"type":"string","description":"Revision from an earlier read_file. Returns that retained text, not the current file."}},' +
+          '"required":["path"]}';
         Spec.Modes := [amInspect, amDocument, amPlan, amBuild];
         Spec.Role := brBase;
         Spec.IdeThread := True;
