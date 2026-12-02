@@ -4,6 +4,26 @@ Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, FileUtil, Classes, SysUtils, fpj
   {$IFDEF UNIX}BaseUnix, {$ENDIF}
   AssistantCodexClient, AssistantCodexHandshake, AssistantCodexRun, AssistantToolBroker,
   AssistantConversation, AssistantCodexAccount, AssistantCodexProfile, AssistantCodexQualification, AssistantImages, AssistantCodexContext;
+
+{$IFDEF WINDOWS}
+Function SetEnvironmentVariableW(Name, Value: PWideChar): LongBool; StdCall; External 'kernel32' Name 'SetEnvironmentVariableW';
+{$ENDIF}
+
+Function AssignContinueMode(Const Value: String): Boolean;
+{$IFDEF WINDOWS}
+Var
+  WideName, WideValue: UnicodeString;
+{$ENDIF}
+Begin
+  {$IFDEF WINDOWS}
+  WideName := 'LAZ_TEST_CODEX_CONTINUE';
+  WideValue := UnicodeString(Value);
+  Result := SetEnvironmentVariableW(PWideChar(WideName), PWideChar(WideValue));
+  {$ELSE}
+  Result := fpsetenv('LAZ_TEST_CODEX_CONTINUE', PChar(Value), 1) = 0;
+  {$ENDIF}
+End;
+
 Type
   TRunReaper = Class(TThread)
     Run: TAssistantCodexRun;
@@ -77,12 +97,13 @@ Const
   TinyPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 
 Procedure FakeRuntime;
-Var Line, Method, Id, Prompt, SecondText: String; Data: TJSONData; Obj, Params: TJSONObject;
+Var Line, Method, Id, Prompt, SecondText, ToolHeld: String; Data: TJSONData; Obj, Params: TJSONObject;
   I, UsageSample, TurnStarts, ThreadStarts: Integer; AppsDisabled: Boolean;
 Begin
   AppsDisabled := False;
   TurnStarts := 0;
   ThreadStarts := 0;
+  ToolHeld := '';
   For I := 2 To ParamCount Do
     If (ParamStr(I - 1) = '-c') And (ParamStr(I) = 'features.apps=false') Then AppsDisabled := True;
   While Not EOF(Input) Do
@@ -129,8 +150,13 @@ Begin
                 Continue;
               End;
             If Params.Get('summary', '') <> 'auto' Then Halt(3);
-            Prompt := Params.FindPath('input[0].text').AsString;
-            If TurnStarts > 0 Then
+            Prompt := '';
+            If Assigned(Params.Find('input')) And (Params.Find('input') Is TJSONArray) Then
+              For I := 0 To TJSONArray(Params.Find('input')).Count - 1 Do
+                If (TJSONArray(Params.Find('input')).Items[I] Is TJSONObject) And
+                  (TJSONObject(TJSONArray(Params.Find('input')).Items[I]).Get('type', '') = 'text') Then
+                  Prompt := TJSONObject(TJSONArray(Params.Find('input')).Items[I]).Get('text', '');
+            If (TurnStarts > 0) And (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') Then
               Begin
                 If GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'reject' Then
                   Begin
@@ -142,7 +168,11 @@ Begin
                     Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-2","status":"inProgress"}}}');
                     Halt(0);
                   End;
-                If (Pos('FIRST_SECRET', Prompt) > 0) Or (Params.Get('threadId', '') <> 'thread-1') Then
+                If (Pos('FIRST_SECRET', Line) > 0) Or (Pos('localImage', Line) > 0) Or
+                  (Pos('PRIOR_TOOL_SECRET', Line) > 0) Or
+                  ((ToolHeld <> '') And (Pos(ToolHeld, Line) > 0)) Or
+                  (Params.Get('threadId', '') <> 'thread-1') Or
+                  ((GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'context') And (Prompt <> 'second-only')) Then
                   SecondText := 'replayed'
                 Else
                   SecondText := 'continued';
@@ -154,6 +184,14 @@ Begin
                 Continue;
               End;
             Inc(TurnStarts);
+            If (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'context') And (Prompt = 'FIRST_SECRET') Then
+              Begin
+                If Pos('localImage', Line) = 0 Then Halt(9);
+                Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-1","status":"inProgress"}}}');
+                Send('{"id":"context-tool","method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1",' +
+                  '"callId":"prior-tool","tool":"write_file","arguments":{"path":"PRIOR_TOOL_SECRET.pas","content":"held"}}}');
+                Continue;
+              End;
             If (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') And (Prompt = 'FIRST_SECRET') Then
               Begin
                 Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-1","status":"inProgress"}}}');
@@ -217,6 +255,15 @@ Begin
             Else If Prompt = 'image-cancel' Then Continue
             Else ImageEvent('item/completed', TinyPNG, '');
             If Prompt = 'image-duplicate' Then ImageEvent('item/completed', '!!!!', '');
+            Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}');
+          End
+        Else If Id = '"context-tool"' Then
+          Begin
+            ToolHeld := '';
+            If Assigned(Obj.FindPath('result.contentItems[0].text')) Then
+              ToolHeld := Obj.FindPath('result.contentItems[0].text').AsString;
+            If Length(ToolHeld) < 8 Then Halt(10);
+            Send('{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"first"}}');
             Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}');
           End
         Else If Id = '"tool-request-2"' Then
@@ -291,7 +338,7 @@ End;
 Procedure TestCodexContinuation(Const Mode: String);
 Var
   Run: TAssistantCodexRun;
-  Binding: TCodexThreadBinding;
+  Binding, Changed: TCodexThreadBinding;
   Snapshot: TCodexRunSnapshot;
   Settled: Boolean;
   Deadline: QWord;
@@ -311,7 +358,7 @@ Var
     Until Snapshot.Done Or (GetTickCount64 >= Deadline);
   End;
 Begin
-  SetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE', Mode);
+  AssignContinueMode(Mode);
   Binding := EmptyCodexThreadBinding;
   Binding.ConversationId := 'conversation-1';
   Binding.TargetIdentity := 'target';
@@ -330,6 +377,18 @@ Begin
         Check(Mode + ' second turn keeps the thread and drops the recap', Settled And (Snapshot.Content = 'continued') And
           (Pos('STALE', Snapshot.Content) = 0) And (Pos('FIRST_SECRET', Snapshot.Content) = 0));
         Check(Mode + ' successful continuation is not a pre-start rejection', Not Run.ContinuationRejectedBeforeStart);
+        Changed := Binding;
+        Changed.TargetIdentity := 'other-target';
+        Check(Mode + ' changed target blocks a parked continuation', Not Run.CanContinue(Changed) And Run.CanContinue(Binding));
+        Changed := Binding;
+        Changed.WriteScope := awsProject;
+        Check(Mode + ' changed scope blocks a parked continuation', Not Run.CanContinue(Changed) And Run.CanContinue(Binding));
+        Changed := Binding;
+        Changed.Mode := amBuild;
+        Check(Mode + ' changed mode blocks a parked continuation', Not Run.CanContinue(Changed) And Run.CanContinue(Binding));
+        Changed := Binding;
+        Changed.ConversationId := 'conversation-2';
+        Check(Mode + ' changed conversation blocks a parked continuation', Not Run.CanContinue(Changed) And Run.CanContinue(Binding));
         Run.Cancel;
         WaitCodex(Settled);
         Check(Mode + ' cancel tears the session down', Snapshot.Done And Not Settled);
@@ -344,10 +403,11 @@ Begin
         Check(Mode + ' process loss finishes the session', Snapshot.Done);
         Check(Mode + ' process loss is not a pre-start rejection', Not Run.ContinuationRejectedBeforeStart);
       End;
-    Check(Mode + ' changed target blocks another continuation', Not Run.CanContinue(Binding) Or Snapshot.Done);
+    Check(Mode + ' teardown refuses another turn', Snapshot.Done And Not Run.KeepsSession And
+      Not Run.CanContinue(Binding) And Not Run.BeginNextTurn('after-teardown', '', ''));
   Finally
     Run.Free;
-    SetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE', '');
+    AssignContinueMode('');
   End;
 End;
 Procedure TestContextUsage;
@@ -587,6 +647,67 @@ Begin
     FindClose(Info);
   End;
   RemoveDir(Directory);
+End;
+Procedure TestCodexPreservedContext;
+Var
+  Run: TAssistantCodexRun;
+  Binding: TCodexThreadBinding;
+  Snapshot: TCodexRunSnapshot;
+  Stored: TAssistantStoredImage;
+  Refs: TAssistantImageRefArray;
+  Settled: Boolean;
+  Deadline: QWord;
+  Root, ErrorText: String;
+  Procedure WaitCodex(Out SettledTurn: Boolean);
+  Begin
+    Deadline := GetTickCount64 + 8000;
+    SettledTurn := False;
+    Repeat
+      Run.ServiceTool;
+      Snapshot := Run.Snapshot;
+      If Run.TakeSettledTurn Then
+        Begin
+          SettledTurn := True;
+          Exit;
+        End;
+      Sleep(1);
+    Until Snapshot.Done Or (GetTickCount64 >= Deadline);
+  End;
+Begin
+  AssignContinueMode('context');
+  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-codex-context-' + IntToStr(GetProcessID);
+  ForceDirectories(Root);
+  Run := Nil;
+  Try
+    Check('context image stored', WriteTinyPng(Root) And StoreAssistantImageFromFile(Root,
+      IncludeTrailingPathDelimiter(Root) + 'tiny.png', Stored, ErrorText));
+    SetLength(Refs, 1);
+    Refs[0] := ImageRefFromStored(Stored);
+    Binding := EmptyCodexThreadBinding;
+    Binding.ConversationId := 'conversation-1';
+    Binding.TargetIdentity := 'target';
+    Binding.Mode := amInspect;
+    Binding.WriteScope := awsReadOnly;
+    Run := TAssistantCodexRun.Create(ParamStr(0), GetTempDir, 'test-model', 'FIRST_SECRET', '[]', 'run', 8000,
+      '', '', '', amInspect, Root, AssistantImageRefsToJson(Refs));
+    Run.BindForReuse(Binding);
+    Run.Start;
+    WaitCodex(Settled);
+    Check('context first turn keeps the image and tool on the thread: ' + Snapshot.ErrorText,
+      Settled And Not Snapshot.Done And (Snapshot.Content = 'first'));
+    Check('context follow-up sends only the current text', Run.BeginNextTurn('second-only', '', ''));
+    WaitCodex(Settled);
+    Check('context second turn does not replay the image or tool: ' + Snapshot.Content,
+      Settled And (Snapshot.Content = 'continued') And Not Run.ContinuationRejectedBeforeStart);
+    Run.Cancel;
+    WaitCodex(Settled);
+    Check('context teardown drops the session', Snapshot.Done And Not Run.KeepsSession And
+      Not Run.CanContinue(Binding) And Not Run.BeginNextTurn('after-teardown', '', ''));
+  Finally
+    If Assigned(Run) Then Run.Free;
+    DeleteTree(Root);
+    AssignContinueMode('');
+  End;
 End;
 Procedure TestSharedImageWire;
 Var
@@ -844,6 +965,7 @@ Begin
   TestCodexContinuation('ok');
   TestCodexContinuation('reject');
   TestCodexContinuation('drop');
+  TestCodexPreservedContext;
   TestContextUsage;
   Client := TAssistantCodexClient.Create(500);
   Try
