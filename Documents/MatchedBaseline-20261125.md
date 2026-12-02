@@ -111,6 +111,10 @@ The Windows desktop distribution ran by absolute path and reported `codex-cli 0.
 
 Both commands exited zero and emitted successful turn completion with no tool-call events. The two invocations took 15.632 s excluding the operator gap. The table preserves the counters as emitted at each turn boundary, so the rows should not be summed without confirming counter semantics. Wire request size and provider cost were unavailable. This check is excluded from the matched measurements.
 
+## Codex thread reuse comparison
+
+The continuation path omits the recap and prior images from `turn/start`. A replacement thread still uses `AssistantRecap` and the stored prior-image wire. The fixture in `AssistantCodexClientTest` checks that a second turn on one thread does not resend the first prompt, that a pre-start rejection is distinguishable from process loss, and that a stale turn event is dropped. Actual input and cache totals for a reused IDE thread are unavailable. This session cannot open a signed-in Codex conversation, so the live benchmark comparison against the Grok baseline is not recorded.
+
 ## Live measurements for item 5.1
 
 This Build conversation can edit and compile the target through the broker, but the offered tools cannot open and drive fresh IDE conversations across Codex, Grok and Claude, select their connection settings, or pilot the unsaved editor-buffer and compaction checks between their turns. A standalone Codex command cannot supply those observations. Windows executable lookup found Codex outside PATH, while PATH lookup found neither Claude nor Grok. The checked Claude native and desktop paths also yielded no executable. Runtime availability through a separately configured IDE connection remains unverified.
