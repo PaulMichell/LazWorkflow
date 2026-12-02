@@ -29,10 +29,11 @@ const val ConnectTimeoutMs = 10_000L
 
 class MonitorHttp(
   private val pins: PinSource,
-  val sockets: SocketFactory
+  val sockets: SocketFactory,
+  presentedPin: ((String) -> Unit)? = null
 ) {
   internal val armed = ArmedPins()
-  val trust: X509TrustManager = EndpointTrust(armed)
+  val trust: X509TrustManager = EndpointTrust(armed, presentedPin)
   val ssl: SSLSocketFactory = PinningSslSocketFactory(pins, trust, armed)
   val pulse: OkHttpClient = build(PulseReadTimeoutMs)
   val reads: OkHttpClient = build(ReadTimeoutMs)
@@ -53,6 +54,8 @@ class MonitorHttp(
       .connectTimeout(ConnectTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
       .readTimeout(readTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
       .writeTimeout(CommandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      .followRedirects(false)
+      .followSslRedirects(false)
       .retryOnConnectionFailure(false)
       .addInterceptor(MalformedPinInterceptor(pins))
       .build()

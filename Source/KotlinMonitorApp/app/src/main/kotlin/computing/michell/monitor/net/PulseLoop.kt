@@ -318,7 +318,9 @@ fun classifyPulseFailure(error: Throwable): PulseFetch {
   return PulseFetch.TimedOut
 }
 
-fun requestPulse(client: OkHttpClient, url: HttpUrl, query: PulseQuery): PulseFetch {
+fun requestPulse(
+  client: OkHttpClient, url: HttpUrl, query: PulseQuery, onPinMismatch: (String) -> Unit = {}
+): PulseFetch {
   val target = url.newBuilder()
     .addPathSegments("v4/pulse")
     .addQueryParameter("after", query.after.toString())
@@ -331,42 +333,22 @@ fun requestPulse(client: OkHttpClient, url: HttpUrl, query: PulseQuery): PulseFe
     client.newCall(builder.build()).execute().use { response ->
       when (response.code) {
         401, 403 -> PulseFetch.Unauthorized(response.code)
-        in 200..299 -> decodePulse(response.body?.string().orEmpty())
+        200 -> decodePulse(response.body?.string().orEmpty())
         else -> PulseFetch.Status(response.code)
       }
     }
   } catch (error: Exception) {
+    mismatchFingerprint(error)?.let(onPinMismatch)
     classifyPulseFailure(error)
   }
 }
 
-internal fun decodePulse(json: String): PulseFetch.Ok {
-  return PulseFetch.Ok(readJsonString(json, "epoch"), readJsonLong(json, "rev"), json)
-}
-
-private fun readJsonString(json: String, key: String): String {
-  val needle = "\"$key\""
-  val keyAt = json.indexOf(needle)
-  if (keyAt < 0) return ""
-  val colon = json.indexOf(':', keyAt + needle.length)
-  if (colon < 0) return ""
-  val open = json.indexOf('"', colon + 1)
-  if (open < 0) return ""
-  val close = json.indexOf('"', open + 1)
-  if (close < 0) return ""
-  return json.substring(open + 1, close)
-}
-
-private fun readJsonLong(json: String, key: String): Long {
-  val needle = "\"$key\""
-  val keyAt = json.indexOf(needle)
-  if (keyAt < 0) return 0L
-  val colon = json.indexOf(':', keyAt + needle.length)
-  if (colon < 0) return 0L
-  var index = colon + 1
-  while (index < json.length && json[index].isWhitespace()) index += 1
-  val start = index
-  while (index < json.length && json[index].isDigit()) index += 1
-  if (start == index) return 0L
-  return json.substring(start, index).toLongOrNull() ?: 0L
+private fun decodePulse(json: String): PulseFetch {
+  val root = parseJson(json)
+  val cursor = pulseCursor(root)
+  if (cursor == null || root?.field("status") !is JsonValue.Obj ||
+    root.field("conversation") !is JsonValue.Obj || root.field("plan") !is JsonValue.Obj) {
+    return PulseFetch.Status(502)
+  }
+  return PulseFetch.Ok(cursor.first, cursor.second, json)
 }

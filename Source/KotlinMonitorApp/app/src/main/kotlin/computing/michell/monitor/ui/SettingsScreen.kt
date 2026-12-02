@@ -71,7 +71,12 @@ fun SettingsScreen(
   diagnosticText: String = "",
   reconnectEnabled: Boolean = false,
   onReconnect: () -> Unit = {},
-  onCopyDiagnostics: () -> Unit = {}
+  onCopyDiagnostics: () -> Unit = {},
+  pairingActive: Boolean = false,
+  pairingFeedback: String = "",
+  pairingCertificate: String = "",
+  onCancelPairing: () -> Unit = {},
+  onConfirmCertificate: () -> Unit = {}
 ) {
   val shownError = settingsErrorText(errorText, failureReason)
   Column(modifier = Modifier.fillMaxSize()) {
@@ -84,7 +89,10 @@ fun SettingsScreen(
         .padding(top = 12.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-      LinkStatusLine(settingsLinkCaption(phase, disconnected), phase == LinkPhase.Live && !disconnected)
+      LinkStatusLine(
+        if (pairingActive) "Connecting" else settingsLinkCaption(phase, disconnected),
+        !pairingActive && phase == LinkPhase.Live && !disconnected
+      )
       Text("Connection", style = MaterialTheme.typography.titleMedium)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         OutlinedTextField(
@@ -110,10 +118,22 @@ fun SettingsScreen(
         onPairCode,
         modifier = Modifier.fillMaxWidth(),
         label = { Text("Pairing code") },
-        supportingText = { Text("In Assistant > Remote Monitor, enable the listener and select Generate pairing code. Enter that code here within two minutes. Saved connections do not need a new code.") },
+        supportingText = { Text("In Assistant > Remote Monitor, enable the listener and select Generate pairing code. Enter it within two minutes. Leave this blank for a saved connection or when the desktop allows pairing without a code.") },
         singleLine = true
       )
-      Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Connect") }
+      if (pairingActive) {
+        Button(onClick = onCancelPairing, modifier = Modifier.fillMaxWidth()) { Text("Cancel connection") }
+      } else if (pairingCertificate.isNotEmpty()) {
+        Text(pairingCertificate)
+        Button(onClick = onConfirmCertificate, modifier = Modifier.fillMaxWidth()) {
+          Text("Trust this certificate and pair")
+        }
+      } else {
+        Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Connect") }
+      }
+      if (pairingFeedback.isNotEmpty()) {
+        Text(pairingFeedback, color = MaterialTheme.colorScheme.error)
+      }
       if (reconnectEnabled) {
         Button(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) { Text("Reconnect") }
         Text(
@@ -122,7 +142,7 @@ fun SettingsScreen(
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
-      if (shownError.isNotEmpty()) {
+      if (!pairingActive && pairingFeedback.isEmpty() && shownError.isNotEmpty()) {
         Text(shownError, color = MaterialTheme.colorScheme.error)
       }
       HorizontalDivider()

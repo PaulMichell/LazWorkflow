@@ -29,7 +29,7 @@ Function MonitorAuthorize(Const Token: String; Out Status: Integer; Out Body: St
 Function MonitorTokenRevoked(Const Token: String): Boolean;
 Function RevokeMonitorPairedClient(Const ClientId: String; Out ErrorText: String): Boolean;
 Function RevokeAllMonitorPairedClients(Out ErrorText: String): Boolean;
-Procedure BeginMonitorPairFixture;
+Procedure BeginMonitorPairFixture(RequireCode: Boolean = True);
 Procedure EndMonitorPairFixture;
 
 Implementation
@@ -245,27 +245,50 @@ Begin
   End;
 End;
 
-Function CodeRejected(Const Code: String; Out MessageText: String): Boolean;
+Function CodeRejected(Const Code: String; Out Reason, MessageText: String): Boolean;
 Var
   NowTick: QWord;
 Begin
-  MessageText := 'The pairing code was not accepted.';
+  Reason := 'pair_wrong';
+  MessageText := 'Check the pairing code displayed on the desktop.';
   Result := True;
   EnterCriticalSection(PairLock);
   Try
     If PairLocked Or (PairFailures >= MonitorPairLockoutAttempts) Then
       Begin
         PairLocked := True;
+        Reason := 'pair_locked';
         MessageText := 'Pairing is locked. Generate a new code.';
         Exit;
       End;
     NowTick := GetTickCount64;
-    If (PairCode = '') Or PairUsed Or (NowTick - PairIssuedAt >= MonitorPairLifetimeMs) Or
-      (Not SameText(Code, PairCode)) Then
+    If PairCode = '' Then
+      Begin
+        Reason := 'pair_required';
+        MessageText := 'Generate a pairing code on the desktop.';
+        Exit;
+      End;
+    If Not SameText(Code, PairCode) Then
       Begin
         Inc(PairFailures);
         If PairFailures >= MonitorPairLockoutAttempts Then
-          PairLocked := True;
+          Begin
+            PairLocked := True;
+            Reason := 'pair_locked';
+            MessageText := 'Pairing is locked. Generate a new code.';
+          End;
+        Exit;
+      End;
+    If PairUsed Then
+      Begin
+        Reason := 'pair_used';
+        MessageText := 'This pairing code was already used. Generate a new code.';
+        Exit;
+      End;
+    If NowTick - PairIssuedAt >= MonitorPairLifetimeMs Then
+      Begin
+        Reason := 'pair_expired';
+        MessageText := 'This pairing code expired. Generate a new code.';
         Exit;
       End;
     PairUsed := True;
@@ -279,7 +302,7 @@ Function ServeMonitorPair(Const RequestBody: String; Out Status: Integer; Out An
 Var
   Data: TJSONData;
   Root: TJSONObject;
-  Code, ClientId, ClientName, Token, TokenHash, ErrorText: String;
+  Code, ClientId, ClientName, Token, TokenHash, ErrorText, Reason: String;
   Clients: TMonitorClientArray;
   RequireCode: Boolean;
   Index, Kept: Integer;
@@ -313,10 +336,10 @@ Begin
     If ClientName = '' Then
       ClientName := ClientId;
     LoadClients(Clients, RequireCode);
-    If RequireCode And CodeRejected(Code, ErrorText) Then
+    If RequireCode And CodeRejected(Code, Reason, ErrorText) Then
       Begin
         Status := 401;
-        Answer := ErrorJson('auth', ErrorText);
+        Answer := ErrorJson(Reason, ErrorText);
         Exit;
       End;
     Token := RandomHex(32);
@@ -427,10 +450,10 @@ Begin
     WakeMonitorPulse;
 End;
 
-Procedure BeginMonitorPairFixture;
+Procedure BeginMonitorPairFixture(RequireCode: Boolean);
 Begin
   FixtureActive := True;
-  FixtureRequireCode := True;
+  FixtureRequireCode := RequireCode;
   SetLength(FixtureClients, 0);
   SetLength(RevokedHashes, 0);
   PairCode := '';

@@ -148,6 +148,9 @@ private fun MonitorShell(model: MonitorViewModel) {
   val address by model.pairAddress.collectAsState()
   val port by model.pairPort.collectAsState()
   val pairCode by model.pairCode.collectAsState()
+  val pairingActive by model.pairingActive.collectAsState()
+  val pairingFeedback by model.pairingFeedback.collectAsState()
+  val pairingCertificate by model.pairingCertificate.collectAsState()
   val conversationCap by model.conversationCapText.collectAsState()
   val imageBudget by model.imageBudgetText.collectAsState()
   val showSettings = ui.settingsOpen
@@ -231,8 +234,8 @@ private fun MonitorShell(model: MonitorViewModel) {
         SettingsScreen(
           address, port, pairCode, ui.banner, link.phase, ui.disconnected, ui.showThinking, ui.showTools,
           conversationCap, imageBudget, true,
-          { model.pairAddress.value = it },
-          { model.pairPort.value = it },
+          model::changePairAddress,
+          model::changePairPort,
           { model.pairCode.value = it },
           model::connectFromPair,
           model::setShowThinking,
@@ -250,7 +253,12 @@ private fun MonitorShell(model: MonitorViewModel) {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             clipboard?.setPrimaryClip(ClipData.newPlainText("Monitor diagnostics", text))
             Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
-          }
+          },
+          pairingActive = pairingActive,
+          pairingFeedback = pairingFeedback,
+          pairingCertificate = pairingCertificate,
+          onCancelPairing = model::cancelPairing,
+          onConfirmCertificate = model::confirmPairCertificate
         )
       }
     } else {

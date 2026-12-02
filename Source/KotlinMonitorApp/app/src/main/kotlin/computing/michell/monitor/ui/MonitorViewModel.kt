@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MonitorViewModel(application: Application) : AndroidViewModel(application) {
   private val preferences = application.getSharedPreferences(DisplayPreferenceFile, Context.MODE_PRIVATE)
@@ -54,8 +55,13 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val link = MutableStateFlow(LinkStatus(phase = linkPhaseOf(MonitorLink.Unpaired), failureReason = "Unpaired"))
   val incidentRingText = MutableStateFlow("")
   val bitmaps = MutableStateFlow(emptyMap<String, android.graphics.Bitmap>())
-  val pairAddress = MutableStateFlow(preferences.getString(AddressKey, "").orEmpty())
-  val pairPort = MutableStateFlow(preferences.getString(PortKey, computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()).orEmpty())
+  private val savedEndpoint = session.savedEndpoint()
+  val pairAddress = MutableStateFlow(savedEndpoint?.host ?: preferences.getString(AddressKey, "").orEmpty())
+  val pairPort = MutableStateFlow(savedEndpoint?.port?.toString() ?:
+    preferences.getString(PortKey, computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()).orEmpty())
+  val pairingActive = session.connecting
+  val pairingFeedback = session.feedback
+  val pairingCertificate = session.certificate
   val pairCode = MutableStateFlow("")
   val conversationCapText = MutableStateFlow(prompts.conversationCapText())
   val imageBudgetText = MutableStateFlow(prompts.imageBudgetText())
@@ -78,7 +84,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       uiState.update { it.copy(saveQuestion = computing.michell.monitor.ui.model.SaveBeforeTurnQuestion) }
     }
     uiState.value = uiState.value.copy(showThinking = prompts.thinking(), showTools = prompts.tools())
-    session.retarget(pairAddress.value, savedMonitorPort(pairPort.value))
+    session.connect(pairAddress.value, savedMonitorPort(pairPort.value))
     viewModelScope.launch(Dispatchers.IO) {
       merge(
         dao.observeTurns(),
@@ -91,10 +97,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
     viewModelScope.launch(Dispatchers.IO) { session.link.collect { publish() } }
     viewModelScope.launch(Dispatchers.IO) {
-      session.pulseJson.collect {
-        publish()
-        if (!appVisible) holdIfNeeded(false)
-      }
+      session.pulseJson.collect { publish(observePulse = true) }
     }
   }
 
@@ -153,6 +156,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun closeSettings() {
+    if (pairingActive.value) cancelPairing()
+    pairCode.value = ""
     uiState.update { it.copy(settingsOpen = false) }
     cacheListOpen.value = false
     cacheBackToList.value = false
@@ -171,9 +176,34 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     cacheBackToList.value = true
   }
 
-  fun connectFromPair() {
-    preferences.edit().putString(AddressKey, pairAddress.value).putString(PortKey, pairPort.value).apply()
-    session.retarget(pairAddress.value, savedMonitorPort(pairPort.value))
+  fun changePairAddress(value: String) {
+    session.clearConnectionInput()
+    pairAddress.value = value
+    pairCode.value = ""
+  }
+
+  fun changePairPort(value: String) {
+    session.clearConnectionInput()
+    pairPort.value = value
+    pairCode.value = ""
+  }
+
+  fun cancelPairing() {
+    session.clearConnectionInput()
+    pairCode.value = ""
+  }
+
+  fun connectFromPair() = connectFromPair("")
+
+  fun confirmPairCertificate() = connectFromPair(pairingCertificate.value)
+
+  private fun connectFromPair(confirmedPin: String) {
+    if (pairingActive.value) return
+    val port = pairPort.value.trim().ifEmpty {
+      computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()
+    }.toIntOrNull() ?: 0
+    session.connect(pairAddress.value, port, pairCode.value.trim(), confirmedPin)
+    pairCode.value = ""
   }
 
   fun setShowThinking(value: Boolean) {
@@ -371,33 +401,39 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  private fun publish() {
-    if (session.link.value is LinkState.Connected) reviewedId = ""
+  private suspend fun publish(observePulse: Boolean = false) {
+    val attempt = session.attempt
+    val connection = session.link.value
     val projected = projectMonitor(
       dao,
       session.pulseJson.value,
-      session.link.value,
+      connection,
       session.seenAtMs.value,
       session.paired,
       uiState.value,
-      reviewedId = reviewedId,
+      reviewedId = if (connection is LinkState.Connected) "" else reviewedId,
       approvalDetail = session.approvalDetail()
     )
-    uiState.update { current ->
-      projected.copy(
-        draft = if (keepDraft) current.draft else "",
-        settingsOpen = current.settingsOpen,
-        showThinking = current.showThinking,
-        showTools = current.showTools
+    withContext(Dispatchers.Main) {
+      if (session.attempt !== attempt || !attempt.isActive) return@withContext
+      if (connection is LinkState.Connected) reviewedId = ""
+      uiState.update { current ->
+        projected.copy(
+          draft = if (keepDraft) current.draft else "",
+          settingsOpen = current.settingsOpen,
+          showThinking = current.showThinking,
+          showTools = current.showTools
+        )
+      }
+      val shown = uiState.value
+      link.value = LinkStatus(
+        phase = linkPhaseOf(shown.linkKind),
+        banner = shown.linkBanner,
+        failureReason = linkFailureOf(shown.linkKind)
       )
+      if (observePulse && !appVisible) holdIfNeeded(false)
     }
     refreshCacheRows()
-    val shown = uiState.value
-    link.value = LinkStatus(
-      phase = linkPhaseOf(shown.linkKind),
-      banner = shown.linkBanner,
-      failureReason = linkFailureOf(shown.linkKind)
-    )
   }
 
   private fun refreshCacheRows() {

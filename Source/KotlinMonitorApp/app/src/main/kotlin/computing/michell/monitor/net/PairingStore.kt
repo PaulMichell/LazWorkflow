@@ -12,6 +12,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import computing.michell.monitor.ui.model.MonitorLimits
 import java.security.KeyStore
+import java.util.UUID
 
 data class EndpointPairing(
   val address: String = "",
@@ -69,6 +70,14 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
   }
 
   @Synchronized
+  fun clientIdentity(existing: String): String {
+    values.get(KeyInstallationId)?.takeIf { it.isNotBlank() }?.let { return it }
+    val identity = existing.ifBlank { UUID.randomUUID().toString() }
+    values.update(mapOf(KeyInstallationId to identity))
+    return identity
+  }
+
+  @Synchronized
   fun save(pairing: EndpointPairing) {
     val record = pairing.copy(address = pairing.address.trim())
     values.update(fields(record) + selection(record))
@@ -96,6 +105,7 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
 
   companion object {
     const val PreferenceFile = "computing.michell.monitor.pairings"
+    private const val KeyInstallationId = "installation_id"
     private const val KeySelectedAddress = "selected_address"
     private const val KeySelectedPort = "selected_port"
     private const val KeyPin = "pin"
@@ -119,13 +129,19 @@ private class EncryptedPairingMap(context: Context) : PairingMap {
   }
 
   override fun update(values: Map<String, String>, remove: Set<String>) {
-    try {
-      val editor = preferences.edit()
-      remove.forEach(editor::remove)
-      for ((key, value) in values) editor.putString(key, value)
-      editor.apply()
-    } catch (error: Exception) {
-      preferences = recover(appContext)
+    val keys = values.keys + remove
+    val previous = keys.associateWith { preferences.getString(it, null) }
+    val editor = preferences.edit()
+    remove.forEach(editor::remove)
+    for ((key, value) in values) editor.putString(key, value)
+    if (!editor.commit()) {
+      // SharedPreferences updates its in-memory snapshot even when the disk write fails.
+      val restore = preferences.edit()
+      for ((key, value) in previous) {
+        if (value == null) restore.remove(key) else restore.putString(key, value)
+      }
+      restore.commit()
+      throw java.io.IOException("Could not save the pairing.")
     }
   }
 }
@@ -140,11 +156,7 @@ private fun encryptedPreferences(context: Context): SharedPreferences {
 
 private fun recover(context: Context): SharedPreferences {
   forgetEncryptedPairings(context)
-  return try {
-    openEncryptedPreferences(context)
-  } catch (error: Exception) {
-    context.getSharedPreferences(PairingStore.PreferenceFile + ".plain", Context.MODE_PRIVATE)
-  }
+  return openEncryptedPreferences(context)
 }
 
 private const val PairingKeyAlias = "computing.michell.monitor.pairings.key"
