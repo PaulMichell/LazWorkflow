@@ -822,6 +822,8 @@ Begin
 End;
 
 Procedure TAssistantService.RebuildSystemPrompt;
+{ Rebuilds from mode, tagged skills, plan path, project rules and image offer.
+  Live editor state stays out of this text so an unchanged configuration keeps the same prefix. }
 Var
   Root, PlanRel: String;
   Names: TStringList;
@@ -1695,6 +1697,8 @@ Begin
   TrimMessagesForBudget;
   SetLength(Result, 0);
   C := 0;
+  { System instructions stay first. Retained messages and tool exchanges follow in stored order.
+    IDE context is not injected here; a turn attaches it only to that turn's user message. }
   If Trim(FSystemPrompt) <> '' Then
     AppendSamplerItem(Result, C, SamplerInputMessage('system', FSystemPrompt));
   For I := 0 To High(FMessages) Do

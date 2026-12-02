@@ -8,8 +8,8 @@ Program AssistantOfferSnapshotTest;
   file is updated on purpose. OpenAI-compatible has no turn, so it has no snapshot.
 
   The fixture project is empty of a saved profile, so image output is off. One skill is tagged for
-  every mode, and AGENTS.md is one fixed line. OS, project root, active file and compiler lines are
-  replaced with placeholders so a machine change is not a prompt change.
+  every mode, and AGENTS.md is one fixed line. OS, project root and compiler lines are replaced
+  with placeholders so a machine change is not a prompt change. Live editor state is not in the prefix.
 
   Claude's catalogue is the running IDE with a project open. lazarus_create_file follows
   CanCreateNewText, so the golden marks that name and both gates are checked on every machine.
@@ -737,6 +737,8 @@ Begin
     AddNamesFromJson(Catalogue, GrokNames);
     RefuseWriteImage('Grok ' + ModeName, GrokNames);
     GrokText := GrokPrompt(Service, Mode);
+    Check('Grok ' + ModeName + ' prompt is stable', GrokText = GrokPrompt(Service, Mode));
+    Check('Grok ' + ModeName + ' tools are stable', Catalogue = AssistantParentToolsJson(Mode));
     CompareOne('Grok', ModeName, 'system', GrokText, GrokNames);
 
     Catalogue := CodexDynamicToolsFromCatalogue(BuildAssistantToolsJsonForMode(Mode));
@@ -809,6 +811,15 @@ Begin
     DeleteDirectory(ExcludeTrailingPathDelimiter(ProjectDir), False, False);
     DeleteDirectory(ExcludeTrailingPathDelimiter(SettingsDir), False, False);
   End;
+  Check('inspect scope is read-only', AssistantWriteScopeForMode(amInspect) = awsReadOnly);
+  Check('plan scope is markdown', AssistantWriteScopeForMode(amPlan) = awsMarkdown);
+  Check('build scope is the project', AssistantWriteScopeForMode(amBuild) = awsProject);
+  Check('chat scope offers nothing', AssistantWriteScopeForMode(amChat) = awsNone);
+  Check('a scope change changes the tool offer',
+    AssistantParentToolsJson(amInspect) <> AssistantParentToolsJson(amBuild));
+  Check('the same scope keeps the same tool offer',
+    AssistantParentToolsJson(amBuild) = AssistantParentToolsJson(amBuild));
+  Check('chat has no tool array', AssistantParentToolsJson(amChat) = '');
   If FailCount = 0 Then
     WriteLn('All offer snapshots matched.')
   Else

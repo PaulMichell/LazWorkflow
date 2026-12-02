@@ -12,7 +12,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, AssistantConversation, AssistantConnections,
-  AssistantSkills, AssistantHarness, AssistantConfig, WorkflowSettings;
+  AssistantSkills, AssistantHarness, AssistantConfig, AssistantPlan, WorkflowSettings;
 
 Var
   FailCount: Integer;
@@ -568,9 +568,44 @@ Begin
   End;
 End;
 
+Procedure TestStablePrefix;
+Var
+  Harness: TAssistantHarness;
+  Names: TStringList;
+  DocumentA, DocumentB, PlanA, PlanB, BuildA, InspectA: String;
+Begin
+  Harness := TAssistantHarness.Create;
+  Names := TStringList.Create;
+  Try
+    SetDocumentRelativePath('Documents/Report-A.md');
+    DocumentA := Harness.BuildSystemPrompt(amDocument, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    SetDocumentRelativePath('Documents/Report-B.md');
+    DocumentB := Harness.BuildSystemPrompt(amDocument, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('document path is not in the stable prefix', DocumentA = DocumentB);
+    Check('a document path is not copied into instructions', Pos('Report-A.md', DocumentA) = 0);
+    Check('the turn directive names the document', Pos('this turn''s directive', DocumentA) > 0);
+    Check('active file is not in the prefix', Pos('Active file:', DocumentA) = 0);
+    Check('IDE context is not in the prefix', Pos('----- begin IDE context', DocumentA) = 0);
+    Check('live editor state stays on the current turn', Pos('only on the current turn', DocumentA) > 0);
+    Check('an attached body is not reloaded', Pos('do not call `read_skill` for that name', DocumentA) > 0);
+    PlanA := Harness.BuildSystemPrompt(amPlan, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    PlanB := Harness.BuildSystemPrompt(amPlan, Names, 'C:\Projects\Sample', 'Documents/Other.md');
+    Check('a plan-path change is a configuration change', PlanA <> PlanB);
+    BuildA := Harness.BuildSystemPrompt(amBuild, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('the same configuration rebuilds the same prefix',
+      BuildA = Harness.BuildSystemPrompt(amBuild, Names, 'C:\Projects\Sample', 'Documents/Plan.md'));
+    InspectA := Harness.BuildSystemPrompt(amInspect, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('a mode change changes the prefix', InspectA <> BuildA);
+  Finally
+    Names.Free;
+    Harness.Free;
+  End;
+End;
+
 Begin
   FailCount := 0;
   TestProjectSkillsAreNotDiscovered;
+  TestStablePrefix;
   TestHarnessPrompt;
   TestImageOutputPrompt;
   TestGuidanceNames;

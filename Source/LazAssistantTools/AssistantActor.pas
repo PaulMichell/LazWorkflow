@@ -2167,6 +2167,7 @@ Begin
       Result := '';
       Exit;
     End;
+  { Export order is the wire order: stable system text, then retained exchanges, then this turn. }
   Items := Svc.ExportSamplerItems(FUseResponses);
   Options := DefaultSamplerRequestOptions;
   If Assigned(ProjectAssistantConversation) And (ProjectAssistantConversation.ProjectRoot <> '') Then

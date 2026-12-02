@@ -429,6 +429,8 @@ Var
   I, Count: Integer;
   Effort, Tools: String;
 Begin
+  { Field order is part of the cache prefix. Keep model, stream, store and input first,
+    then the stable option and tools fields. Do not reshuffle them for an unchanged configuration. }
   SetLength(Parts, Length(Items));
   Count := 0;
   For I := 0 To High(Items) Do
@@ -461,6 +463,7 @@ Function BuildChatCompletionsRequestJson(Const Items: TSamplerInputItemArray;
 Var
   Parts: Array Of String;
   I, Count: Integer;
+  { Messages stay in caller order. Tools follow them. Do not reshuffle that for an unchanged configuration. }
   Effort, Mode: String;
 Begin
   SetLength(Parts, Length(Items));

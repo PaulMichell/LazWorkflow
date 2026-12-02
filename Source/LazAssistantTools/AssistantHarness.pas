@@ -70,7 +70,7 @@ Function ClaudeHarnessPrompt(Mode: TAssistantMode): String;
 Implementation
 
 Uses
-  LazFileUtils, fpjson, jsonparser, WorkflowLog, LazIDEIntf, SrcEditorIntf, LCLVersion, AssistantPlan,
+  LazFileUtils, fpjson, jsonparser, WorkflowLog, LCLVersion, AssistantPlan,
   AssistantConnections, AssistantConfig, AssistantTools;
 
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
@@ -186,7 +186,8 @@ Begin
     'If the remaining work is a Git commit, call run_git; do not open AssistantGit.pas.' + LineEnding +
     '`replace_in_file` needs an exact unique old_text match. Prefer small surgical hunks.' + LineEnding +
     '`run_compile` is a cancellable lazbuild. It does not run the IDE Messages build, because that build cannot be stopped.' + LineEnding +
-    'Use `read_skill` to load a catalogued SKILL.md. Use `todo_write` for the current Build turn''s short checklist.' + LineEnding;
+    'Use `read_skill` to load a catalogued SKILL.md that is not already attached. ' +
+    'Use `todo_write` for the current Build turn''s short checklist.' + LineEnding;
   If OfferSubagents Then
     Result := Result +
       'Use `spawn_subagent` for parallel explore or Pascal review lenses (depth 1, at most 3 live at once; extras wait). ' +
@@ -244,8 +245,8 @@ Begin
         'Images use `write_image`. Other documents (.html, .txt, .svg, and the same family) use `write_file` / `replace_in_file`.' + LineEnding +
         'Do not use the assistant plan format, the plan identity line, or Status lines.' + LineEnding +
         'Do not call `set_active_plan`. Do not edit source (.pas/.lfm). Do not write the active plan.' + LineEnding +
-        'Current document: **' + GetDocumentRelativePath + '**. ' +
-        'If that is empty, the turn directive names a new Documents/Report file.' + LineEnding +
+        'The current document path is named in this turn''s directive, not in these instructions. ' +
+        'If that path is empty, the directive names a new Documents/Report file.' + LineEnding +
         'Chat is a short summary. The Markdown file is the source of truth when you produce or revise a document.';
     amPlan:
       Result := Result +
@@ -360,7 +361,8 @@ Begin
   Bodies := TStringList.Create;
   Try
     Bodies.Add('<skills>');
-    Bodies.Add('Catalog (name + description + when-to-use). Load a body with `read_skill` when you need it.');
+    Bodies.Add('Catalog (name + description + when-to-use). A body already attached in this section is loaded; ' +
+      'do not call `read_skill` for that name. Load any other catalogued body with `read_skill` when you need it.');
     Bodies.Add(SkillCatalogText);
     Tagged := AttachTaggedSkills(SkillNames, ProjectRoot);
     If Tagged <> '' Then
@@ -411,19 +413,19 @@ End;
 
 Function TAssistantHarness.BuildUserInfo(Const ProjectRoot: String): String;
 Var
-  OSName, ActiveFile, Ver: String;
+  OSName, Ver: String;
 Begin
+  { Active editor, cursor and buffer text are turn-specific. They stay on the current user
+    message, not in this prefix, so an editor switch does not invalidate a warm cache. }
   OSName := {$I %FPCTARGETOS%};
-  ActiveFile := '(none)';
   Ver := 'FPC ' + {$I %FPCVERSION%} + '; LCL ' + lcl_version;
-  If Assigned(SourceEditorManagerIntf) And Assigned(SourceEditorManagerIntf.ActiveEditor) Then
-    ActiveFile := SourceEditorManagerIntf.ActiveEditor.FileName;
   Result :=
     '<user_info>' + LineEnding +
     'OS: ' + OSName + LineEnding +
     'Project root: ' + Trim(ProjectRoot) + LineEnding +
-    'Active file: ' + ActiveFile + LineEnding +
     'Compiler: ' + Ver + LineEnding +
+    'Live editor state is not part of these instructions. When IDE context is enabled, it is attached ' +
+    'only on the current turn.' + LineEnding +
     '</user_info>';
 End;
 

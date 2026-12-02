@@ -162,3 +162,28 @@ For item 5.1, a signed-in Lazarus operator runs the protocol above and records t
 Compare short and long runs separately. For long runs retain per-turn continuation measurements before and after any observed compaction. Use `AssistantUsageTest`, `AssistantProviderTest`, `AssistantClaudeClientTest` and `AssistantAcceptanceTest` for fixture-level checks of usage, provider handling and build evidence. Their results are independent of live task measurements.
 
 The Win64 folder compile passed for all five LazWorkflow packages with zero errors and warnings. Direct builds and runs with FPC 3.3.1 passed for `AssistantAcceptanceTest`, `AssistantProviderTest` and `AssistantClaudeClientTest`. The provider fixture build emitted one unreachable-code warning in `AssistantService.pas`. `AssistantUsageTest` did not run. The standalone build failed to link LCL widgetset registration symbols, and both retries with `-FaInterfaces` timed out (60 s and 180 s). No usage fixture result was captured. The broker test command is disabled for the folder target.
+
+## Grok prefix stability (item 3.1)
+
+The instrumented pass in item 1.2 is the pre-change measurement. No further prompts were sent. Wall time and provider cost were not recorded for that pass, so those fields stay unavailable. Cached input is included in input. Uncached input is input minus cached input, and only where both counters were present.
+
+Cold means the first request of a turn whose cache hit was 1,152 tokens. Warm means a later request in the same conversation that reused that prefix. A gap or a mode change returned the hit to 1,152, which is cache expiry or a configuration change, not a reshuffled tool list.
+
+| Script | Round | Cache state | Input | Cached | Uncached | Output |
+| --- | --- | --- | --- | --- | --- | --- |
+| Text, turn 1 | 1 | Cold | 21,537 | 1,152 | 20,385 | 32 |
+| Text, turn 2 | 1 | Warm | 21,746 | 21,504 | 242 | 53 |
+| Read, turn 1 | 1 | Cold | 21,541 | 1,152 | 20,389 | 45 |
+| Read, turn 1 | 2 | Warm | 21,681 | 21,504 | 177 | 19 |
+| Read, turn 2 | 1 | Warm | 21,902 | 21,632 | 270 | 35 |
+| Edit and compile | 1 | Cold | 21,552 | 1,152 | 20,400 | 301 |
+| Edit and compile | 2–6 | Warm | 22,071 to 23,910 | 21,504 to 23,680 | 230 to 844 | 63 to 545 |
+| Long, turn 3 after a gap | 1 | Cold again | 22,156 | 1,152 | 21,004 | 31 |
+| Unsaved buffer after a mode change | 1 | Cold again | 118,774 | 1,152 | 117,622 | 141 |
+| Unsaved buffer | 2 | Warm | 119,019 | 118,656 | 363 | 26 |
+
+The two captured byte rows attribute the repeated wire. Skills are 57,959 bytes, tool schemas 22,968, instructions 8,697, and IDE context 810 on the first text request and 1,620 on the second. The second row's repeated count is 810, the earlier IDE block kept in order. History outside those blocks is 70 then 130 bytes. IDE context does not dominate, so a changed-fields continuation was not trialled. A full snapshot is still sent after trim or compaction, with the existing trim notice standing for the dropped turns.
+
+The cold uncached cost is the stable prefix: the tagged skill body, then the tool schemas, then the instructions. Warm rounds cache that prefix and pay only the new tail. The inline skill is the authoritative tagged copy. `read_skill` remains the path for a catalogued skill that is not attached. It is available on a fresh turn, a continued turn and a recovered turn, because recovery rebuilds the same system prompt. The inline body was not removed. The catalog no longer invites a second load of a body that is already attached.
+
+Live editor state and the current document path were in the system prefix. An editor or document switch could invalidate the cache without a mode, scope, skill or plan change. Those fields now stay on the current turn. The document path remains in that turn's directive. Retained messages, including the IDE snapshot they were sent with, keep their order.

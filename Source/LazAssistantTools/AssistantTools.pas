@@ -508,6 +508,7 @@ Function BuildAssistantToolsJsonForSession(Mode: TAssistantMode; AllowSubagents,
 Var
   Names: TStringList;
 Begin
+  { Name order is the wire order. Keep it stable for a mode so a warm cache can match the tools prefix. }
   Result := '';
   Names := TStringList.Create;
   Try

@@ -804,6 +804,54 @@ Begin
   Finally Parser.Free; End;
 End;
 
+Procedure TestStableRequestPrefix;
+Var
+  Items, Continued: TSamplerInputItemArray;
+  Options: TSamplerRequestOptions;
+  Responses, Chat, Changed, Prefix: String;
+  SystemAt, EarlierAt, CallAt, OutputAt, CurrentAt: Integer;
+Begin
+  SetLength(Items, 5);
+  Items[0] := SamplerInputMessage('system', 'Stable instructions. No IDE context here.');
+  Items[1] := SamplerInputMessage('user', 'First turn' + LineEnding + '----- begin IDE context -----' + LineEnding + 'file A');
+  Items[2] := SamplerInputFunctionCall('call_1', 'read_file', '{"path":"A.pas"}');
+  Items[3] := SamplerInputFunctionOutput('call_1', 'unit A;');
+  Items[4] := SamplerInputMessage('user', 'Current turn' + LineEnding + '----- begin IDE context -----' + LineEnding + 'file B');
+  Options := DefaultSamplerRequestOptions;
+  Options.Model := 'grok-4.5';
+  Options.ReasoningEffort := 'high';
+  Options.ToolsJson := '[{"type":"function","name":"read_file"},{"type":"function","name":"grep"}]';
+  Responses := BuildResponsesRequestJson(Items, Options);
+  Chat := BuildChatCompletionsRequestJson(Items, Options);
+  Check('responses request is stable', Responses = BuildResponsesRequestJson(Items, Options));
+  Check('chat request is stable', Chat = BuildChatCompletionsRequestJson(Items, Options));
+  Check('responses still stores nothing', Pos('"store":false', Responses) > 0);
+  Check('text-only responses fixture still matches', FixtureText('text_only_responses') <> '');
+  SystemAt := Pos('Stable instructions', Responses);
+  EarlierAt := Pos('file A', Responses);
+  CallAt := Pos('"call_id":"call_1"', Responses);
+  OutputAt := Pos('unit A', Responses);
+  CurrentAt := Pos('file B', Responses);
+  Check('responses system precedes retained IDE context', (SystemAt > 0) And (SystemAt < EarlierAt));
+  Check('responses keeps the earlier IDE snapshot', EarlierAt > 0);
+  Check('responses call precedes its output', (CallAt > 0) And (CallAt < OutputAt) And (OutputAt < CurrentAt));
+  Check('responses tools follow input', Pos('"input":', Responses) < Pos('"tools":', Responses));
+  Check('responses tool order is unchanged', Pos('"name":"read_file"', Responses) < Pos('"name":"grep"', Responses));
+  Check('chat tools follow messages', Pos('"messages":', Chat) < Pos('"tools":', Chat));
+  Check('chat call precedes its output', Pos('"id":"call_1"', Chat) < Pos('unit A', Chat));
+  Check('chat keeps both IDE snapshots in order', Pos('file A', Chat) < Pos('file B', Chat));
+  Prefix := Copy(Responses, 1, Pos('Current turn', Responses) - 1);
+  Continued := Copy(Items);
+  Continued[4] := SamplerInputMessage('user', 'Current turn changed');
+  Changed := BuildResponsesRequestJson(Continued, Options);
+  Check('a new current turn keeps the stable prefix', Copy(Changed, 1, Length(Prefix)) = Prefix);
+  Check('a new current turn drops only its own IDE block', (Pos('file A', Changed) > 0) And (Pos('file B', Changed) = 0));
+  Options.ToolsJson := '[{"type":"function","name":"grep"}]';
+  Check('a tool-offer change changes both protocols',
+    (BuildResponsesRequestJson(Items, Options) <> Responses) And
+    (BuildChatCompletionsRequestJson(Items, Options) <> Chat));
+End;
+
 Begin
   FailCount := 0;
   TestResponsesReasoningAndText;
@@ -819,6 +867,7 @@ Begin
   TestResponsesRequestJson;
   TestChatCompletionsRequestDropsReasoning;
   TestGrokModelOptions;
+  TestStableRequestPrefix;
   TestImageWireFixture;
   TestCompletedResponseHasNoImagePart;
   TestFunctionRoundTripItems;
