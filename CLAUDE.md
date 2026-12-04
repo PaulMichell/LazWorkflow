@@ -24,6 +24,13 @@ instantfpc Tests/RunAssistantTests.pas --lazarus-root /home/paul/Projects/FreePa
   --only AssistantClaudeClientTest --output-dir Temporary/<run name>
 ```
 
+On Windows the compiler is `C:\Projects\FreePascalpcin_64-win64pc.exe` and the Lazarus checkout is
+`C:\Projects\FreePascal\Lazarus`. The runner does not work there yet: it passes `--ws=gtk3` and looks for `fpc`
+without `.exe`. Build a single test with `fpc.exe` and a response file that puts `Tests` and each `Source/*` folder on
+the unit path, with the Lazarus `x86_64-win64` unit folders, and output under `Temporary/`. Build the packages with
+`lazbuild.exe --pcp=Temporary/pcp --skip-dependencies`, so the IDE's own configuration and Lazarus are untouched.
+Some tests are Unix-only (they use `cthreads` unconditionally).
+
 `--only` may repeat. `--gui` adds the GUI tests (a display is required). Every run also builds the packages, so a
 passing run means the package compiles. Without `--output-dir` the runner makes `Temporary/Tests-<pid>-<n>`.
 
@@ -56,11 +63,12 @@ A change to a package needs the IDE rebuilt (Tools → Build Lazarus) before it 
 Commit subjects take an area prefix and an imperative summary (`Claude: resume the Claude Code session …`); the
 body explains the cause, the effect, and why the fix is right. Commit only the files you changed.
 
-## Current work: the Claude connector
+## The Claude connector
 
-Branch `claude-connector`. The plan, with progress, is `Documents/Plan-ClaudeConnector.md`; the review it came from,
-with the design detail and the evidence, is `Documents/ClaudeConnectorReview.md`. Fixtures captured from the real
-Claude Code program are in `Tests/Fixtures/Claude/` (see its README).
+The plan, with progress, is `Documents/Plan-20261204-142011.md`. Fixtures captured from the real Claude Code program
+are in `Tests/Fixtures/Claude/` (see its README). On Windows, never put free text on a command line: Claude Code
+receives its system prompt through `--append-system-prompt-file`, and arguments go through
+`ProcessSession.AssignProcessArguments`.
 
 Constraints that hold throughout:
 
