@@ -942,6 +942,14 @@ Begin
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
   TestWindowsArguments;
+  ErrorText := ClaudeStartFailureText('Failed to execute  : 206');
+  Check('a start failure names the system error and its code', (Pos('Claude Code could not start: ', ErrorText) = 1) And
+    (Pos('(error 206).', ErrorText) > 0));
+  ErrorText := ClaudeStartFailureText('The command line is 40000 characters. Windows allows at most 32766.');
+  Check('a refused command line keeps its reason with one full stop', (Pos('40000 characters', ErrorText) > 0) And
+    (Pos('..', ErrorText) = 0));
+  Check('a start failure is not the old retried wording',
+    Pos('could not start claude code', LowerCase(ClaudeStartFailureText('Failed to execute x : 2'))) = 0);
 
   Source := UnitSource;
   Check('client unit is available to scan', Source <> '');

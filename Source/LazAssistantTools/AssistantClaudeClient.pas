@@ -150,6 +150,9 @@ Function ClaudeTurnUsesMCP(Mode: TAssistantMode): Boolean;
 /// Lazarus tools are loaded. An empty MCPConfigFile loads no server.
 Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPromptFile: String;
   Args: TStrings);
+/// The sentence for a Claude Code program that did not start. ProcessMessage is the EProcess text, whose trailing
+/// number is the operating system's error. Recovery does not retry it: the same command fails the same way.
+Function ClaudeStartFailureText(Const ProcessMessage: String): String;
 /// Writes Text to a new owner-only file in the temporary directory. The caller deletes it. Prefix names the file.
 Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 /// True after this session id was given the harness prompt. A resume that returns false started before that.
@@ -688,6 +691,26 @@ Begin
     End;
 End;
 
+Function ClaudeStartFailureText(Const ProcessMessage: String): String;
+Var
+  Detail: String;
+  Code: Integer;
+Begin
+  Detail := Trim(ProcessMessage);
+  { FPC: 'Failed to execute <command> : <code>'. The command can be the whole prompt, so it is not repeated. }
+  Code := 0;
+  If (Pos('Failed to execute', Detail) = 1) And (LastDelimiter(':', Detail) > 0) Then
+    Code := StrToIntDef(Trim(Copy(Detail, LastDelimiter(':', Detail) + 1, MaxInt)), 0);
+  If Code <> 0 Then
+    Detail := Trim(SysErrorMessage(Code)) + ' (error ' + IntToStr(Code) + ')';
+  While (Detail <> '') And (Detail[Length(Detail)] = '.') Do
+    SetLength(Detail, Length(Detail) - 1);
+  If Detail = '' Then
+    Result := 'Claude Code could not start.'
+  Else
+    Result := 'Claude Code could not start: ' + Detail + '.';
+End;
+
 Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 Var
   Identifier: TGUID;
@@ -819,7 +842,7 @@ Begin
     { After Executable: on Windows each argument and the program are quoted by the C runtime rules. }
     If Not AssignProcessArguments(ClaudeProcess, Args, ErrorText) Then
       Begin
-        ErrorText := 'Could not start Claude Code. ' + ErrorText;
+        ErrorText := ClaudeStartFailureText(ErrorText);
         Exit;
       End;
     If Assigned(Environment) Then
@@ -830,9 +853,9 @@ Begin
     Try
       ClaudeProcess.Execute;
     Except
-      On EProcess Do
+      On Error: EProcess Do
         Begin
-          ErrorText := 'Could not start Claude Code.';
+          ErrorText := ClaudeStartFailureText(Error.Message);
           Exit;
         End;
     End;

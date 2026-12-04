@@ -162,8 +162,13 @@ Begin
   Check('Codex stdin close does not replay the turn', Decision.Action = araStop);
   Decision := ClassifyDroppedTransport('Codex exited with a truncated protocol frame.', '', False);
   Check('truncated Codex frame does not replay the turn', Decision.Action = araStop);
+  { The same command fails the same way: a start failure is reported once, not retried every 30 s. }
+  Decision := ClassifyDroppedTransport('Claude Code could not start: The filename or extension is too long (error 206).',
+    '', False);
+  Check('Claude start failure stops instead of retrying', Decision.Action = araStop);
   Decision := ClassifyDroppedTransport('Could not start Claude Code.', '', False);
-  Check('Claude start failure retries the turn', Decision.Action = araRetryLastAction);
+  Check('the old start failure text stops too', Decision.Action = araStop);
+  Check('the reconnect note has one full stop', Pos('..', AssistantReconnectWaitNote('Pipe write failed.')) = 0);
   Check('a tool blocks a whole-turn replay', Not AssistantMayReplayTurn(False));
   Check('no tool still allows a replay', AssistantMayReplayTurn(True));
   Check('the lost retry is explained', Pos('not started again', AssistantTurnNotReplayed) > 0);

@@ -916,6 +916,9 @@ Var
   Detail: String;
 Begin
   Detail := OneLineFault(ErrorText);
+  { The note adds its own full stop. }
+  While (Detail <> '') And (Detail[Length(Detail)] = '.') Do
+    SetLength(Detail, Length(Detail) - 1);
   If Detail = '' Then
     Result := 'Connection lost. ' + AssistantRecoveryWaitReconnect
   Else
@@ -950,9 +953,9 @@ Begin
     (Pos('unable to start the codex runtime', Lowered) > 0) Or
     (Pos('configure its pipes', Lowered) > 0) Or
     (Pos('pipe write', Lowered) > 0) Or
-    (Pos('pipe signal', Lowered) > 0) Or
-    { Nothing ran yet, so a retry cannot repeat work. A Claude turn that started is never replayed. }
-    (Pos('could not start claude code', Lowered) > 0);
+    (Pos('pipe signal', Lowered) > 0);
+  { A Claude Code program that did not start is not a lost connection: the same command fails the same way, so it
+    is reported once and never retried. }
 End;
 
 Function ClassifyDroppedTransport(Const ErrorText, ResponseBody: String; UserStopped: Boolean): TAssistantRecovery;
