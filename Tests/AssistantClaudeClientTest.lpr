@@ -690,6 +690,13 @@ Begin
   ApplyClaudeStreamLine('{"type":"result","subtype":"success","is_error":true,"result":"Limit reached"}', Stream);
   Check('a refused subscription window reads as quota', (Not ClaudeTurnOutcome(Stream, 1, '', ErrorText)) And
     (Pos('quota', ErrorText) > 0));
+  ClearClaudeStream(Stream);
+  ApplyClaudeStreamLine('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning",' +
+    '"rateLimitType":"five_hour"}}', Stream);
+  ApplyClaudeStreamLine('{"type":"result","subtype":"error_during_execution","is_error":true,' +
+    '"errors":["API Error: 500 overloaded"]}', Stream);
+  Check('a failure near the limit keeps its own cause', (Not ClaudeTurnOutcome(Stream, 1, '', ErrorText)) And
+    (Pos('quota', LowerCase(ErrorText)) = 0));
   Check('single json result parses', ParseClaudeTurnResult(FixtureText('plain-result.json'), Turn, ErrorText) And
     (Turn.Text = 'pong'));
   Check('single json result with noise parses', ParseClaudeTurnResult('Warning: config {legacy} ignored' + LineEnding +
@@ -828,6 +835,31 @@ Begin
     Check('environment keeps ordinary variables', (Filtered.IndexOf('PATH=/usr/bin') >= 0) And
       (Filtered.IndexOf('HOME=/home/fixture') >= 0) And (Filtered.IndexOf('ANTHROPIC_MODEL=sonnet') >= 0));
     Check('environment drops every metered billing variable', Filtered.Count = 3);
+    { An IDE started from a Claude Code session inherits the host's markers. }
+    ParentVariables.Clear;
+    ParentVariables.Add('PATH=/usr/bin');
+    ParentVariables.Add('CLAUDECODE=1');
+    ParentVariables.Add('CLAUDE_CODE_SIMPLE=1');
+    ParentVariables.Add('CLAUDE_CODE_ENTRYPOINT=claude-desktop');
+    ParentVariables.Add('CLAUDE_CODE_SESSION_ID=fixture');
+    ParentVariables.Add('CLAUDE_CODE_HOST_SESSION_ID=fixture');
+    ParentVariables.Add('CLAUDE_CODE_MESSAGING_SOCKET=fixture');
+    ParentVariables.Add('CLAUDE_AGENT_SDK_VERSION=1');
+    ParentVariables.Add('CLAUDE_PID=1');
+    ParentVariables.Add('claude_code_child_session=1');
+    ParentVariables.Add('CLAUDE_CODE_GIT_BASH_PATH=C:\Gitinash.exe');
+    ParentVariables.Add('CLAUDE_CONFIG_DIR=/home/fixture/.config/claude-code');
+    FilterClaudeEnvironment(ParentVariables, Filtered);
+    Check('a Claude Code host''s markers are not passed to a turn', (Filtered.IndexOfName('CLAUDECODE') < 0) And
+      (Filtered.IndexOfName('CLAUDE_CODE_SIMPLE') < 0) And (Filtered.IndexOfName('CLAUDE_CODE_SESSION_ID') < 0) And
+      (Filtered.IndexOfName('CLAUDE_AGENT_SDK_VERSION') < 0) And (Filtered.IndexOfName('CLAUDE_PID') < 0));
+    Check('host markers are matched without regard to case', Filtered.IndexOfName('claude_code_child_session') < 0);
+    Check('the user''s own Claude Code settings are kept', (Filtered.Count = 3) And
+      (Filtered.IndexOfName('CLAUDE_CODE_GIT_BASH_PATH') >= 0) And (Filtered.IndexOfName('CLAUDE_CONFIG_DIR') >= 0));
+    ParentVariables.Clear;
+    ParentVariables.Add('PATH=/usr/bin');
+    ParentVariables.Add('ANTHROPIC_API_KEY=sk-ant-fixture');
+    FilterClaudeEnvironment(ParentVariables, Filtered);
     BuildClaudeEnvironment(Filtered);
     Check('this process environment is copied', Filtered.Count > 0);
     Check('this process environment has no API key', Filtered.IndexOfName('ANTHROPIC_API_KEY') < 0);

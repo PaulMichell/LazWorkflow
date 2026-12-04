@@ -185,7 +185,8 @@ Function NewClaudeSessionId: String;
 Function ClaudeSessionMissing(Const ErrorText: String): Boolean;
 /// Starts the program's own subscription sign-in. Its output and account files are not read.
 Function StartClaudeSignIn(Const Executable: String; Out ErrorText: String): Boolean;
-/// Copies NAME=VALUE lines from Source without the variables that move Claude Code onto metered billing.
+/// Copies NAME=VALUE lines from Source without the variables that move Claude Code onto metered billing, and
+/// without those a Claude Code host sets for its own children (CLAUDECODE, CLAUDE_CODE_SIMPLE and session markers).
 Procedure FilterClaudeEnvironment(Source, Environment: TStrings);
 /// Sets MCP_TOOL_TIMEOUT to ClaudeMCPToolTimeoutMs, replacing any value already in Environment.
 Procedure SetClaudeToolTimeout(Environment: TStrings);
@@ -225,6 +226,14 @@ Const
   { Each of these selects an API key, a gateway, or a cloud provider instead of the subscription. }
   ClaudeMeteredVariables: Array[0..5] Of String = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
     'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY');
+  { Set by a Claude Code host for the processes it starts. An IDE launched from a Claude Code session inherits them,
+    and a turn must not: CLAUDE_CODE_SIMPLE is what --bare sets and makes Claude Code ignore the subscription
+    sign-in, and the others tie the turn to the host's session. User settings such as CLAUDE_CODE_GIT_BASH_PATH stay. }
+  ClaudeHostVariables: Array[0..3] Of String = ('CLAUDECODE', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_PID', 'CLAUDE_EFFORT');
+  ClaudeHostVariablePrefixes: Array[0..14] Of String = ('CLAUDE_AGENT_SDK_', 'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CODE_SESSION_', 'CLAUDE_CODE_HOST_', 'CLAUDE_CODE_MESSAGING_', 'CLAUDE_CODE_CHILD_', 'CLAUDE_CODE_SDK_',
+    'CLAUDE_CODE_EMIT_', 'CLAUDE_CODE_STARTUP_', 'CLAUDE_CODE_TERMINAL_', 'CLAUDE_CODE_DESKTOP_',
+    'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_ACCOUNT_', 'CLAUDE_CODE_ORGANIZATION_', 'CLAUDE_CODE_USER_');
   { The desktop app's own folder name. A sibling such as claude-code-vm is a different program and is not entered. }
   ClaudeDesktopCodeDirectory = 'claude-code';
   {$IFDEF WINDOWS}
@@ -961,6 +970,12 @@ Begin
       Metered := False;
       For J := Low(ClaudeMeteredVariables) To High(ClaudeMeteredVariables) Do
         If CompareText(VariableName, ClaudeMeteredVariables[J]) = 0 Then
+          Metered := True;
+      For J := Low(ClaudeHostVariables) To High(ClaudeHostVariables) Do
+        If CompareText(VariableName, ClaudeHostVariables[J]) = 0 Then
+          Metered := True;
+      For J := Low(ClaudeHostVariablePrefixes) To High(ClaudeHostVariablePrefixes) Do
+        If CompareText(Copy(VariableName, 1, Length(ClaudeHostVariablePrefixes[J])), ClaudeHostVariablePrefixes[J]) = 0 Then
           Metered := True;
       If Not Metered Then
         Environment.Add(Source[I]);
