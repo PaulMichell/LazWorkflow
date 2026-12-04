@@ -3104,6 +3104,14 @@ Begin
   Result := ApproveBrokerToolCall(Tool, CallId, Path, OldText, NewText, ErrorText);
 End;
 
+{ Claude Code sessions saved per project, so a conversation resumes after an IDE restart. }
+Function ClaudeSessionStoreFile: String;
+Begin
+  Result := '';
+  If Trim(ProjectAssistantRoot) <> '' Then
+    Result := IncludeTrailingPathDelimiter(ProjectAssistantRoot) + '.assistant' + PathDelim + 'claude-sessions.json';
+End;
+
 Function ClaudeWorkDirectory: String;
 Begin
   Result := ExcludeTrailingPathDelimiter(ProjectRootPath);
@@ -3582,6 +3590,18 @@ Begin
   FClaudeLaunchImages := RefsJson;
   FClaudeSubmitText := SubmitText;
   FClaudeFreshRetried := False;
+  { After an IDE restart nothing is in memory. The session this conversation last used is resumed, and a session
+    Claude Code no longer has starts once from the recap (AssistantRecoverLostRuntime). }
+  If FClaudeSessionId = '' Then
+    Begin
+      FClaudeSessionId := LoadClaudeSession(ClaudeSessionStoreFile, ClaudeSessionKey);
+      If FClaudeSessionId <> '' Then
+        Begin
+          FClaudeSessionKey := ClaudeSessionKey;
+          { Saved sessions were all started with the harness prompt. }
+          NoteClaudeHarnessDelivered(FClaudeSessionId);
+        End;
+    End;
   If Not ApplyClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey, FClaudeResume,
     FPlanAgentRunning, SubmitText, Prompt) Then
     If AssistantContinuityReusesRuntime('claude', (FClaudeSessionId <> '') And (FClaudeSessionKey = ClaudeSessionKey)) Then
@@ -3935,7 +3955,12 @@ Begin
           End;
         FinishAssistantReply(Turn.ErrorText);
         If Turn.ErrorText = '' Then
-          FClaudeSessionKey := ClaudeSessionKey
+          Begin
+            FClaudeSessionKey := ClaudeSessionKey;
+            { A plan item's own session is set aside; only the conversation's session is resumed later. }
+            If Not FClaudePlanItem.Holding Then
+              SaveClaudeSession(ClaudeSessionStoreFile, FClaudeSessionKey, FClaudeSessionId);
+          End
         Else If (Not FClaudeResume) And (Not (FClaudePlanItem.Active And (Not Turn.ReplaySafe))) Then
           FClaudeSessionId := '';
         ReleaseClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey);

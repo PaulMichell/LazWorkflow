@@ -185,6 +185,12 @@ Function ApplyClaudePlanItemSession(Var Item: TClaudePlanItemSession; Var Sessio
 Procedure ReleaseClaudePlanItemSession(Var Item: TClaudePlanItemSession; Var SessionId, SessionKey: String);
 /// The models this sign-in offers, as Claude Code's own model picker lists them. No model call is made.
 Function ReadClaudeModels(Const Executable: String; Out ModelsJson, ErrorText: String): Boolean;
+/// The Claude Code session saved for Key in StoreFile, or empty. Key is the form's session key (connection, working
+/// directory and the conversation's first turn), so a conversation reopened after an IDE restart resumes its session.
+Function LoadClaudeSession(Const StoreFile, Key: String): String;
+/// Saves SessionId for Key, newest first, keeping at most ClaudeSessionStoreLimit entries. False when the file
+/// cannot be written; the turn is unaffected and the next one starts from the recap.
+Function SaveClaudeSession(Const StoreFile, Key, SessionId: String): Boolean;
 /// A new lower-case UUID without braces, as --session-id requires. Empty on failure.
 Function NewClaudeSessionId: String;
 /// True when a resumed session no longer exists in Claude Code's history.
@@ -228,6 +234,8 @@ Type
 
 Const
   ClaudeTurnTimeoutMs = 120000;
+  { Saved Claude sessions kept per project. An older conversation starts from its recap. }
+  ClaudeSessionStoreLimit = 200;
   ClaudeStatusTimeoutMs = 15000;
   { Each of these selects an API key, a gateway, or a cloud provider instead of the subscription. }
   ClaudeMeteredVariables: Array[0..5] Of String = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
@@ -583,6 +591,96 @@ Begin
   Separator := Pos('__', Rest);
   If (Separator > 1) And (Separator + 2 <= Length(Rest)) Then
     Result := Copy(Rest, Separator + 2, MaxInt);
+End;
+
+{ The sessions array of StoreFile, or a new empty one. The caller frees it. }
+Function ReadClaudeSessions(Const StoreFile: String): TJSONArray;
+Var
+  Lines: TStringList;
+  Data: TJSONData;
+Begin
+  Result := Nil;
+  If FileExists(StoreFile) Then
+    Begin
+      Lines := TStringList.Create;
+      Try
+        Try
+          Lines.LoadFromFile(StoreFile);
+          Data := GetJSON(Lines.Text);
+          If (Data Is TJSONObject) And (TJSONObject(Data).Find('sessions') Is TJSONArray) Then
+            Result := TJSONArray(TJSONObject(Data).Extract('sessions'));
+          Data.Free;
+        Except
+          { An unreadable store is an empty one: the turn starts from the recap. }
+          FreeAndNil(Result);
+        End;
+      Finally
+        Lines.Free;
+      End;
+    End;
+  If Not Assigned(Result) Then
+    Result := TJSONArray.Create;
+End;
+
+Function LoadClaudeSession(Const StoreFile, Key: String): String;
+Var
+  Sessions: TJSONArray;
+  I: Integer;
+Begin
+  Result := '';
+  If (StoreFile = '') Or (Key = '') Then
+    Exit;
+  Sessions := ReadClaudeSessions(StoreFile);
+  Try
+    For I := 0 To Sessions.Count - 1 Do
+      If (Sessions[I] Is TJSONObject) And (TJSONObject(Sessions[I]).Get('key', '') = Key) Then
+        Exit(TJSONObject(Sessions[I]).Get('session_id', ''));
+  Finally
+    Sessions.Free;
+  End;
+End;
+
+Function SaveClaudeSession(Const StoreFile, Key, SessionId: String): Boolean;
+Var
+  Sessions: TJSONArray;
+  Root: TJSONObject;
+  Lines: TStringList;
+  I: Integer;
+  TempFile: String;
+Begin
+  Result := False;
+  If (StoreFile = '') Or (Key = '') Or (SessionId = '') Then
+    Exit;
+  Sessions := ReadClaudeSessions(StoreFile);
+  Root := TJSONObject.Create;
+  Lines := TStringList.Create;
+  Try
+    For I := Sessions.Count - 1 DownTo 0 Do
+      If (Not (Sessions[I] Is TJSONObject)) Or (TJSONObject(Sessions[I]).Get('key', '') = Key) Then
+        Sessions.Delete(I);
+    Sessions.Insert(0, TJSONObject.Create(['key', Key, 'session_id', SessionId]));
+    While Sessions.Count > ClaudeSessionStoreLimit Do
+      Sessions.Delete(Sessions.Count - 1);
+    Root.Add('sessions', Sessions);
+    Sessions := Nil;
+    Lines.Text := Root.FormatJSON;
+    { Whole-file replace, so a crash leaves the old store or the new one, never half of one. }
+    TempFile := StoreFile + '.tmp';
+    Try
+      If Not ForceDirectories(ExtractFileDir(StoreFile)) Then
+        Exit;
+      Lines.SaveToFile(TempFile);
+      If FileExists(StoreFile) And (Not DeleteFile(StoreFile)) Then
+        Exit;
+      Result := RenameFile(TempFile, StoreFile);
+    Except
+      Result := False;
+    End;
+  Finally
+    Lines.Free;
+    Root.Free;
+    Sessions.Free;
+  End;
 End;
 
 Function NewClaudeSessionId: String;

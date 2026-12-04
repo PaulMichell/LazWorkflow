@@ -461,6 +461,39 @@ Begin
   End;
 End;
 
+{ A conversation reopened after an IDE restart finds its Claude Code session again. }
+Procedure TestClaudeSessionStore;
+Var
+  Store: String;
+  I: Integer;
+Begin
+  Store := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-claude-store-' + IntToStr(GetProcessID) + '.json';
+  DeleteFile(Store);
+  Check('a missing store has no session', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('a session is saved', SaveClaudeSession(Store, 'conn|/work|t1', 'aaaa-1'));
+  Check('the saved session is found by its key', LoadClaudeSession(Store, 'conn|/work|t1') = 'aaaa-1');
+  Check('another conversation has none', LoadClaudeSession(Store, 'conn|/work|t2') = '');
+  SaveClaudeSession(Store, 'conn|/work|t1', 'aaaa-2');
+  Check('a later session replaces the earlier one', LoadClaudeSession(Store, 'conn|/work|t1') = 'aaaa-2');
+  For I := 1 To 205 Do
+    SaveClaudeSession(Store, 'conn|/work|x' + IntToStr(I), 'id-' + IntToStr(I));
+  Check('the store keeps the newest sessions', LoadClaudeSession(Store, 'conn|/work|x205') = 'id-205');
+  Check('the store is bounded', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('no temporary file is left', Not FileExists(Store + '.tmp'));
+  DeleteFile(Store);
+  With TStringList.Create Do
+    Try
+      Text := '{not json';
+      SaveToFile(Store);
+    Finally
+      Free;
+    End;
+  Check('an unreadable store has no session', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('an unreadable store is replaced on save', SaveClaudeSession(Store, 'conn|/work|t1', 'b') And
+    (LoadClaudeSession(Store, 'conn|/work|t1') = 'b'));
+  DeleteFile(Store);
+End;
+
 { The harness prompt with a skill body is longer than a Windows command line, so it goes in a file. }
 Procedure TestSystemPromptFile;
 Var
@@ -1056,6 +1089,7 @@ Begin
 
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
+  TestClaudeSessionStore;
   TestWindowsArguments;
   {$IFDEF WINDOWS}
   TestTerminateSessionTree;
