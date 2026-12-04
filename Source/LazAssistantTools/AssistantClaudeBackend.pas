@@ -2,7 +2,10 @@ Unit AssistantClaudeBackend;
 
 { Claude turn-backend registration (c) 2026 Michell Computing.
 
-  Reports the section 5 matrix. Does not start Claude Code and does not append a system prompt.
+  Reports the section 5 matrix. Does not start Claude Code. A new Claude Code session receives the harness prompt,
+  with the mode's skills, through --append-system-prompt-file (AssistantClaudeClient), as Codex receives it as
+  developer instructions. Context compaction stays Absent: that row is the IDE's own history compactor, and Claude
+  Code compacts its session itself.
   Effort is sent on the turn and is not shown in the footer yet; the row is still Native because the wire
   delivers it. Image output is withheld. Account usage stays unregistered on purpose. }
 
@@ -37,6 +40,8 @@ End;
 Function ClaudeCapabilitySet: TAssistantCapabilitySet;
 Begin
   Result := AbsentCapabilitySet;
+  Result[acHarnessPrompt] := asNative;
+  Result[acSkillsAndAgents] := asNative;
   Result[acTodoWrite] := asNative;
   Result[acImageInput] := asNative;
   Result[acRevisionEdits] := asNative;

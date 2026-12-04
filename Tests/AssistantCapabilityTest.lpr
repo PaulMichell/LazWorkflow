@@ -64,6 +64,8 @@ Begin
     End
   Else If BackendId = 'claude' Then
     Begin
+      Result[acHarnessPrompt] := asNative;
+      Result[acSkillsAndAgents] := asNative;
       Result[acTodoWrite] := asNative;
       Result[acImageInput] := asNative;
       Result[acRevisionEdits] := asNative;
