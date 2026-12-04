@@ -118,8 +118,10 @@ Var
 Begin
   Result := False;
   If Not Assigned(Editor) Then Exit;
-  If AssistantTarget.Kind = atkProject Then Exit(True);
   Ed := TSourceEditorInterface(Editor);
+  { An open log, plan or note is not read by the compiler, even inside the target's folder. }
+  If Not IsCompilerInputFile(Ed.FileName) Then Exit;
+  If AssistantTarget.Kind = atkProject Then Exit(True);
   If AssistantTarget.ContainsFile(Ed.FileName) Then Exit(True);
   For I := 0 To High(FBuildInputs) Do
     If CompareFilenames(Ed.FileName, FBuildInputs[I].Path) = 0 Then Exit(True);
@@ -1070,6 +1072,9 @@ Begin
     Begin
       Editor := SourceEditorManagerIntf.SourceEditors[I];
       If Not Assigned(Editor) Then Continue;
+      { Only files the compiler reads. An open .assistant events log changes on disk under its tab while the
+        assistant writes it, and used to stop every build with "Editor text differs from saved build input". }
+      If Not IsCompilerInputFile(Editor.FileName) Then Continue;
       If (AssistantTarget.Kind <> atkProject) And Not AssistantTarget.ContainsFile(Editor.FileName) Then Continue;
       If Editor.Modified Or Editor.ModifiedDesign Then
         Begin

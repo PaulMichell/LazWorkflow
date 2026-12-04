@@ -1,7 +1,7 @@
 Program AssistantBuildJobTest;
 {$mode objfpc}{$H+}
-Uses cthreads, Classes, SysUtils, fpjson, jsonparser, AssistantBuildDiagnostics, AssistantBuildJob, AssistantProtocol,
-  AssistantAcceptance, BaseUnix;
+Uses {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF} Classes, SysUtils, fpjson, jsonparser, AssistantBuildDiagnostics,
+  AssistantBuildJob, AssistantProtocol, AssistantAcceptance;
 Procedure Check(Const Name: String; OK: Boolean);
 Begin If Not OK Then Begin WriteLn('FAIL ', Name); Halt(1); End; WriteLn('ok ', Name); End;
 Procedure WriteFile(Const Path, Text: String);
@@ -135,8 +135,21 @@ Begin
       DeleteFile(IncludeTrailingPathDelimiter(EmptyDir) + 'Only.lpi');
       RemoveDir(ExcludeTrailingPathDelimiter(EmptyDir));
     End;
+    Check('a Pascal unit is a build input', IsCompilerInputFile('C:\Work\Source\Unit1.pas') And
+      IsCompilerInputFile('/work/src/form.LFM') And IsCompilerInputFile('/work/Packages/Pkg.lpk'));
+    Check('an include and a project are build inputs', IsCompilerInputFile('/work/a.inc') And
+      IsCompilerInputFile('/work/App.lpi'));
+    Check('an open events log is not a build input',
+      Not IsCompilerInputFile('C:\Work\.assistant\events\20261201T171258959.jsonl'));
+    Check('nothing under .assistant or .git is a build input', (Not IsCompilerInputFile('/work/.assistant/x.pas')) And
+      (Not IsCompilerInputFile('C:\Work\.git\hooks\a.inc')));
+    Check('a plan or note is not a build input', (Not IsCompilerInputFile('/work/Documents/Plan.md')) And
+      (Not IsCompilerInputFile('/work/notes.txt')));
+    {$IFDEF UNIX}
+    { A FIFO is Unix only. }
     DeleteFile(Path); fpMkFifo(PChar(Path), &600);
     Check('special input is rejected without blocking', Not ReadBuildInput(Path, Note, ID));
+    {$ENDIF}
     Value := Default(TBuildJobSnapshot);
     Value.JobId := 'job-summary';
     Value.Done := True;
