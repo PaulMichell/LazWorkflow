@@ -321,6 +321,68 @@ Begin
 End;
 {$ENDIF}
 
+{$IFDEF WINDOWS}
+{ Child half of the tree check: start a grandchild, report its id, then wait to be ended. }
+Procedure SpawnGrandchildAndWait;
+Var
+  Grandchild: TProcess;
+Begin
+  Grandchild := TProcess.Create(Nil);
+  Grandchild.Executable := ParamStr(0);
+  Grandchild.Parameters.Add('--sleep');
+  Grandchild.Options := [poNoConsole];
+  Grandchild.Execute;
+  WriteLn('grandchild:', Grandchild.ProcessID);
+  Flush(Output);
+  Sleep(60000);
+  Halt(0);
+End;
+
+{ Stop ends what the program started, not only the program: a stopped turn must not leave ripgrep running. }
+Procedure TestTerminateSessionTree;
+Var
+  Child: TProcess;
+  Line: String;
+  Chunk: Array[0..255] Of Char;
+  Count: Integer;
+  Started: QWord;
+  GrandchildId: DWORD;
+  Handle: THandle;
+Begin
+  Child := TProcess.Create(Nil);
+  Try
+    Child.Executable := ParamStr(0);
+    Child.Parameters.Add('--spawn-grandchild');
+    Child.Options := [poUsePipes, poNoConsole];
+    StartInOwnSession(Child);
+    Child.Execute;
+    Line := '';
+    Started := GetTickCount64;
+    While (Pos(#10, Line) = 0) And (GetTickCount64 - Started < 10000) Do
+      Begin
+        If Child.Output.NumBytesAvailable > 0 Then
+          Begin
+            Count := Child.Output.Read(Chunk, SizeOf(Chunk));
+            Line := Line + Copy(Chunk, 0, Count);
+          End
+        Else
+          Sleep(10);
+      End;
+    GrandchildId := StrToIntDef(Trim(Copy(Line, Pos(':', Line) + 1, Pos(#10, Line) - Pos(':', Line) - 1)), 0);
+    Check('the child reports its grandchild', GrandchildId <> 0);
+    Handle := OpenProcess(SYNCHRONIZE, False, GrandchildId);
+    Check('the grandchild is running', (Handle <> 0) And (WaitForSingleObject(Handle, 0) = WAIT_TIMEOUT));
+    TerminateSession(Child);
+    Check('stopping the child ends it', Not Child.Running);
+    Check('stopping the child ends the grandchild too', (Handle <> 0) And (WaitForSingleObject(Handle, 3000) = WAIT_OBJECT_0));
+    If Handle <> 0 Then
+      CloseHandle(Handle);
+  Finally
+    Child.Free;
+  End;
+End;
+{$ENDIF}
+
 { An argument that has quotes, backslashes or newlines reaches the program unchanged. FPC's own quoting does not
   escape a quote, so a harness prompt or a path ending in a backslash used to split. }
 Procedure TestWindowsArguments;
@@ -589,6 +651,13 @@ Begin
   {$IFDEF WINDOWS}
   If ParamStr(1) = '--echo-arguments' Then
     EchoArgumentsAndHalt;
+  If ParamStr(1) = '--spawn-grandchild' Then
+    SpawnGrandchildAndWait;
+  If ParamStr(1) = '--sleep' Then
+    Begin
+      Sleep(60000);
+      Halt(0);
+    End;
   {$ENDIF}
   Check('usage fixture records input tokens', ParseClaudeTurnResult(UsageFixture, Turn, ErrorText) And
     (Turn.InputTokens = 9));
@@ -974,6 +1043,9 @@ Begin
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
   TestWindowsArguments;
+  {$IFDEF WINDOWS}
+  TestTerminateSessionTree;
+  {$ENDIF}
   ErrorText := ClaudeStartFailureText('Failed to execute  : 206');
   Check('a start failure names the system error and its code', (Pos('Claude Code could not start: ', ErrorText) = 1) And
     (Pos('(error 206).', ErrorText) > 0));

@@ -26,7 +26,9 @@ Procedure PreferBackgroundPriority(Process: TProcess);
 Procedure RequestProcessStop;
 Procedure ClearProcessStop;
 Function ProcessStopRequested: Boolean;
-/// Term, a short wait, then kill. Unix signals the process group. Callers do not kill again.
+/// Term, a short wait, then kill. Unix signals the process group. Windows ends the process and every process it
+/// started, found by parent id and started after it, so a stopped turn leaves no ripgrep or build child behind.
+/// Callers do not kill again.
 Procedure TerminateSession(Process: TProcess);
 /// True when the child died by signal. ExitCode is then 0 and is not a status.
 Function ProcessWasSignalled(Process: TProcess): Boolean;
@@ -168,11 +170,118 @@ Begin
   {$ENDIF}
 End;
 
+{$IFDEF WINDOWS}
+Type
+  {$PACKRECORDS C}
+  { PROCESSENTRY32W. Declared here so the Windows unit's own copy, if any, cannot differ. }
+  TSessionProcessEntry = Record
+    Size, Usage, ProcessId: DWORD;
+    DefaultHeapId: PtrUInt;
+    ModuleId, Threads, ParentProcessId: DWORD;
+    PriorityClassBase: LongInt;
+    Flags: DWORD;
+    ExeFile: Array[0..MAX_PATH - 1] Of WideChar;
+  End;
+  {$PACKRECORDS DEFAULT}
+
+Const
+  SessionSnapProcess = 2;
+  SessionQueryLimited = $1000;
+
+Function SessionSnapshot(Flags, ProcessId: DWORD): THandle; StdCall; External 'kernel32' Name 'CreateToolhelp32Snapshot';
+Function SessionFirstProcess(Snapshot: THandle; Var Entry: TSessionProcessEntry): BOOL; StdCall;
+  External 'kernel32' Name 'Process32FirstW';
+Function SessionNextProcess(Snapshot: THandle; Var Entry: TSessionProcessEntry): BOOL; StdCall;
+  External 'kernel32' Name 'Process32NextW';
+
+{ Creation time as a FILETIME count, or 0 when it cannot be read. }
+Function SessionProcessStarted(Handle: THandle): QWord;
+Var
+  Created, Exited, KernelTime, UserTime: TFileTime;
+Begin
+  Result := 0;
+  If (Handle <> 0) And GetProcessTimes(Handle, Created, Exited, KernelTime, UserTime) Then
+    Result := (QWord(Created.dwHighDateTime) Shl 32) Or Created.dwLowDateTime;
+End;
+
+{ Every process under RootPid, collected before anything is ended so the parent links are still there. A process
+  started before the root has a reused parent id and is not the root's child. The handles are opened for ending. }
+Function CollectSessionDescendants(RootPid: DWORD; RootStarted: QWord): TList;
+Var
+  Snapshot, Handle: THandle;
+  Entry: TSessionProcessEntry;
+  Pids, Parents: Array Of DWORD;
+  Tree: Array Of DWORD;
+  Count, I, J: Integer;
+  Grew, InTree, ParentInTree: Boolean;
+Begin
+  Result := TList.Create;
+  Snapshot := SessionSnapshot(SessionSnapProcess, 0);
+  If Snapshot = INVALID_HANDLE_VALUE Then
+    Exit;
+  Count := 0;
+  Pids := Nil;
+  Parents := Nil;
+  Try
+    Entry := Default(TSessionProcessEntry);
+    Entry.Size := SizeOf(Entry);
+    If SessionFirstProcess(Snapshot, Entry) Then
+      Repeat
+        SetLength(Pids, Count + 1);
+        SetLength(Parents, Count + 1);
+        Pids[Count] := Entry.ProcessId;
+        Parents[Count] := Entry.ParentProcessId;
+        Inc(Count);
+        Entry.Size := SizeOf(Entry);
+      Until Not SessionNextProcess(Snapshot, Entry);
+  Finally
+    CloseHandle(Snapshot);
+  End;
+  SetLength(Tree, 1);
+  Tree[0] := RootPid;
+  Repeat
+    Grew := False;
+    For I := 0 To Count - 1 Do
+      Begin
+        InTree := False;
+        ParentInTree := False;
+        For J := 0 To High(Tree) Do
+          Begin
+            If Tree[J] = Pids[I] Then
+              InTree := True;
+            If Tree[J] = Parents[I] Then
+              ParentInTree := True;
+          End;
+        If InTree Or (Not ParentInTree) Or (Pids[I] = 0) Then
+          Continue;
+        Handle := OpenProcess(PROCESS_TERMINATE Or SessionQueryLimited, False, Pids[I]);
+        If Handle = 0 Then
+          Continue;
+        If (RootStarted <> 0) And (SessionProcessStarted(Handle) < RootStarted) Then
+          Begin
+            CloseHandle(Handle);
+            Continue;
+          End;
+        SetLength(Tree, Length(Tree) + 1);
+        Tree[High(Tree)] := Pids[I];
+        Result.Add(Pointer(Handle));
+        Grew := True;
+      End;
+  Until Not Grew;
+End;
+{$ENDIF}
+
 Procedure TerminateSession(Process: TProcess);
 {$IFDEF UNIX}
 Var
   Deadline: QWord;
   Pid: Integer;
+{$ENDIF}
+{$IFDEF WINDOWS}
+Var
+  Descendants: TList;
+  I: Integer;
+  Handle: THandle;
 {$ENDIF}
 Begin
   If Not Assigned(Process) Then
@@ -197,8 +306,22 @@ Begin
   fpKill(-Pid, SIGKILL);
   {$ELSE}
     {$IFDEF WINDOWS}
-    If Process.Running Then
-      Process.Terminate(1);
+    { Children outlive a parent that has already exited, so they are collected whether or not it still runs. }
+    If Process.ProcessID = 0 Then
+      Exit;
+    Descendants := CollectSessionDescendants(Process.ProcessID, SessionProcessStarted(Process.ProcessHandle));
+    Try
+      If Process.Running Then
+        Process.Terminate(1);
+      For I := 0 To Descendants.Count - 1 Do
+        Begin
+          Handle := THandle(Descendants[I]);
+          TerminateProcess(Handle, 1);
+          CloseHandle(Handle);
+        End;
+    Finally
+      Descendants.Free;
+    End;
     {$ENDIF}
   {$ENDIF}
 End;

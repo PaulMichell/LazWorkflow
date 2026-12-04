@@ -846,7 +846,8 @@ Begin
       End;
     If Assigned(Environment) Then
       ClaudeProcess.Environment.Assign(Environment);
-    { Own process group, so a stop also ends the commands and servers Claude Code started. }
+    { Own process group on Unix; on Windows TerminateSession ends the descendants. Either way a stop also ends the
+      commands and servers Claude Code started. }
     StartInOwnSession(ClaudeProcess);
     PreferBackgroundPriority(ClaudeProcess);
     {$IF FPC_FULLVERSION >= 30301}
