@@ -34,8 +34,10 @@ Type
     Function BuildCommunication: String;
     Function BuildFormatting: String;
     Function BuildModeOverlay(Mode: TAssistantMode; Const ActivePlanRel: String; OfferSubagents: Boolean): String;
-    Function AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String): String;
-    Function BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings): String;
+    { BodyBudget is the most body text to attach, in bytes; 0 attaches every tagged body. A body over the budget is
+      named instead, with a call to load it through read_skill. }
+    Function AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String; BodyBudget: Integer = 0): String;
+    Function BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings; BodyBudget: Integer = 0): String;
     Function BuildProjectRules(Const ProjectRoot: String): String;
     Function BuildUserInfo(Const ProjectRoot: String): String;
     Function AttachSkillBody(Const SkillName, ProjectRoot, Reason: String): String;
@@ -44,8 +46,10 @@ Type
   Public
     Constructor Create;
     Destructor Destroy; Override;
+    { SkillBodyBudget limits the tagged skill bodies attached outside Chat (see AttachTaggedSkills). Chat has no
+      read_skill, so its tagged bodies are always attached. }
     Function BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot, ActivePlanRel: String;
-      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True): String;
+      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True; SkillBodyBudget: Integer = 0): String;
     Procedure ClearTurnTodos;
     Function TodoCount: Integer;
     Function TodoItem(Index: Integer): TAssistantTodoItem;
@@ -63,6 +67,11 @@ Function AssistantImageOutputPromptSection: String;
 Function AssistantCannotWriteImagesLine: String;
 /// The developerInstructions a ChatGPT turn attaches: the harness prompt, without the image sentence Grok appends.
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
+Const
+  { Tagged skill bodies a new Claude session receives in full. A larger body is loaded with read_skill when needed:
+    each plan item starts a new session, and a 59 KB skill is about 15,000 tokens every time. }
+  ClaudeSkillBodyBudgetBytes = 16384;
+
 /// The harness prompt a new Claude session receives. Same builder as Grok: policy, mode overlay, skills and
 /// AGENTS.md. Claude cannot run a child or write an image, so those two offers stay out.
 Function ClaudeHarnessPrompt(Mode: TAssistantMode): String;
@@ -115,7 +124,8 @@ Begin
       Root := ProjectAssistantConversation.ProjectRoot;
     PlanRel := GetActivePlanRelativePath;
     If Assigned(WorkflowAssistantHarness) Then
-      Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, False, False);
+      Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, False, False,
+        ClaudeSkillBodyBudgetBytes);
   Finally
     Names.Free;
   End;
@@ -316,10 +326,11 @@ Begin
     '----- end skill: ' + SkillName + ' -----';
 End;
 
-Function TAssistantHarness.AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String): String;
+Function TAssistantHarness.AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String;
+  BodyBudget: Integer): String;
 Var
   Bodies, Seen, Names: TStringList;
-  I: Integer;
+  I, Used: Integer;
   Name, Body: String;
 Begin
   Result := '';
@@ -334,6 +345,7 @@ Begin
     Names.AddStrings(SkillNames);
     { Leave a user-level BEHAVE copy on disk. Do not attach it beside the replacement. }
     OmitRetiredBehaviourGuide(Names);
+    Used := 0;
     For I := 0 To Names.Count - 1 Do
       Begin
         Name := Trim(Names[I]);
@@ -342,8 +354,19 @@ Begin
         Seen.Add(Name);
         Body := AttachSkillBody(Name, ProjectRoot,
           'Tagged for this mode. Follow it when the work matches this skill.');
-        If Body <> '' Then
-          Bodies.Add(Body);
+        If Body = '' Then
+          Continue;
+        If (BodyBudget > 0) And (Used + Length(Body) > BodyBudget) Then
+          Begin
+            { Named, not dropped: the model still knows the skill applies and loads it before that work. }
+            Bodies.Add('----- skill not attached: ' + Name + ' -----' + LineEnding +
+              'Tagged for this mode. Its body (' + IntToStr((Length(Body) + 1023) Div 1024) +
+              ' KB) is not attached, to keep this prompt small. Before work this skill covers, call `read_skill` ' +
+              'with name "' + Name + '" and follow it.');
+            Continue;
+          End;
+        Inc(Used, Length(Body));
+        Bodies.Add(Body);
       End;
     Result := Trim(Bodies.Text);
   Finally
@@ -353,7 +376,8 @@ Begin
   End;
 End;
 
-Function TAssistantHarness.BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings): String;
+Function TAssistantHarness.BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings;
+  BodyBudget: Integer): String;
 Var
   Bodies: TStringList;
   Tagged: String;
@@ -364,7 +388,7 @@ Begin
     Bodies.Add('Catalog (name + description + when-to-use). A body already attached in this section is loaded; ' +
       'do not call `read_skill` for that name. Load any other catalogued body with `read_skill` when you need it.');
     Bodies.Add(SkillCatalogText);
-    Tagged := AttachTaggedSkills(SkillNames, ProjectRoot);
+    Tagged := AttachTaggedSkills(SkillNames, ProjectRoot, BodyBudget);
     If Tagged <> '' Then
       Bodies.Add(Tagged);
     Bodies.Add('</skills>');
@@ -451,7 +475,7 @@ Begin
 End;
 
 Function TAssistantHarness.BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot,
-  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean): String;
+  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean; SkillBodyBudget: Integer): String;
 Var
   Parts, Names: TStringList;
   Tagged: String;
@@ -497,7 +521,7 @@ Begin
         Parts.Add(AssistantImageOutputPromptSection)
       Else If Not ActiveProfileImageOutput Then
         Parts.Add(AssistantCannotWriteImagesLine);
-      Parts.Add(BuildSkillsSection(ProjectRoot, Names));
+      Parts.Add(BuildSkillsSection(ProjectRoot, Names, SkillBodyBudget));
       Parts.Add(BuildProjectRules(ProjectRoot));
       Parts.Add(BuildUserInfo(ProjectRoot));
       Result := Trim(Parts.Text);

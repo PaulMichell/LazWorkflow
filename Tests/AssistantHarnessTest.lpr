@@ -167,6 +167,19 @@ Begin
     Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md');
     Check('two tagged skills both attach', (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0) And
       (Pos('IMAGINE BODY', Prompt) > 0));
+    { Claude's budget: a body that does not fit is named with a read_skill call, not dropped. }
+    Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md', False, False, 200);
+    Check('a budget attaches the bodies that fit', Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0);
+    Check('a body over the budget is not attached', Pos('IMAGINE BODY', Prompt) = 0);
+    Check('a body over the budget is named with read_skill', (Pos('skill not attached: imagine', Prompt) > 0) And
+      (Pos('call `read_skill` with name "imagine"', Prompt) > 0));
+    Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md', False, False, 10);
+    Check('a tiny budget names every tagged skill', (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) = 0) And
+      (Pos('skill not attached: free-pascal-engineer', Prompt) > 0) And (Pos('skill not attached: imagine', Prompt) > 0));
+    Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '', False, False, 10);
+    Check('chat has no read_skill, so the budget does not apply there',
+      (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0) And (Pos('skill not attached', Prompt) = 0));
+    Check('Claude''s budget keeps a 59 KB skill out of the prompt', ClaudeSkillBodyBudgetBytes < 59000);
     Names.Clear;
     Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '');
     Check('chat names general chat', Pos('general chat', Prompt) > 0);
