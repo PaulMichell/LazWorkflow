@@ -264,6 +264,8 @@ Type
     Function CodexIdentityBinding: TCodexThreadBinding;
     Function CurrentCodexBinding: TCodexThreadBinding;
     Procedure ReleaseClaudeProcess;
+    { Adds a message, with any pictures, to the running Claude turn. False when there is none to add it to. }
+    Function ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
     Function StartClaudeTools(Scope: TAssistantWriteScope; Out ConfigFile, ErrorText: String): Boolean;
     Procedure ReleaseClaudeTools;
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
@@ -6144,7 +6146,13 @@ Begin
       Else InputMemo.Text := UserText;
       Exit;
     End;
-  If (Not AssistantCanSteer(FActiveBackend)) Or Assigned(FClaudeRun) Or FTransportWait Then
+  If Assigned(FClaudeRun) Then
+    Begin
+      If ClaudeSteer(UserText, Nil) Then SetStreamPhase(AssistantPhaseSteering)
+      Else If Assigned(InputMemo) Then InputMemo.Text := UserText;
+      Exit;
+    End;
+  If (Not AssistantCanSteer(FActiveBackend)) Or FTransportWait Then
     Begin
       If Assigned(InputMemo) Then
         InputMemo.Text := UserText;
@@ -6154,6 +6162,25 @@ Begin
     AssistantClient.EnqueueSteer(UserText);
   SetStreamPhase(AssistantPhaseSteering);
   WorkflowLogger.Info('ProjectAssistant', 'Steer queued (' + IntToStr(Length(Trim(UserText))) + ' chars)');
+End;
+
+{ The kept Claude Code program reads the message before its next model call, or answers it after the current
+  answer with a result of its own; the turn ends once it is answered either way. }
+Function TProjectAssistantForm.ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
+Var
+  Images: TClaudeImageArray;
+  ImageError: String;
+Begin
+  Result := False;
+  If (Not FSending) Or (Not Assigned(FClaudeRun)) Or FTransportWait Then
+    Exit;
+  SetLength(Images, 0);
+  If (Length(Refs) > 0) And
+    (Not ClaudeImagesFromRefs(ProjectAssistantRoot, AssistantImageRefsToJson(Refs), Images, ImageError)) Then
+    Exit;
+  Result := FClaudeRun.Steer(ClaudeUserMessageLine(AssistantImageModelText(SteerText, Length(Refs)), Images));
+  If Result Then
+    WorkflowLogger.Info('ProjectAssistant', 'Claude steer added (' + IntToStr(Length(Trim(SteerText))) + ' chars)');
 End;
 
 Procedure TProjectAssistantForm.PopupAboveControl(Host: TControl; Popup: TPopupMenu);
@@ -6988,6 +7015,14 @@ Begin
                     End
                   Else
                     PicturesStay;
+                  Exit;
+                End;
+            End
+          Else If FActiveBackend = 'claude' Then
+            Begin
+              If Not ClaudeSteer(UserText, Refs) Then
+                Begin
+                  PicturesStay;
                   Exit;
                 End;
             End
@@ -8970,6 +9005,14 @@ Begin
             ErrorText := FCodexRun.LastSteerError
           Else
             ErrorText := 'This connection cannot steer.';
+          Exit;
+        End;
+    End
+  Else If FActiveBackend = 'claude' Then
+    Begin
+      If Not ClaudeSteer(Trim(MessageText), Refs) Then
+        Begin
+          ErrorText := 'This connection cannot steer.';
           Exit;
         End;
     End

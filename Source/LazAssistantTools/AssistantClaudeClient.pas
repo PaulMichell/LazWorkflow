@@ -1752,11 +1752,13 @@ Var
   ErrorText, SystemPromptFile, Frame, NextLine, NextEvents, Detail: String;
   TurnStarted: QWord;
   Busy, Got: Boolean;
-  I: Integer;
+  I, Sent, SeenResults: Integer;
 Begin
   ErrorText := '';
   SystemPromptFile := '';
   Busy := True;
+  Sent := 1;
+  SeenResults := 0;
   Transport := Nil;
   Args := TStringList.Create;
   Environment := TStringList.Create;
@@ -1774,6 +1776,8 @@ Begin
           AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, SystemPromptFile, Args);
           Args.Add('--input-format');
           Args.Add('stream-json');
+          { Each message is echoed when Claude Code takes it in, so a turn knows when an added message is answered. }
+          Args.Add('--replay-user-messages');
           BuildClaudeEnvironment(Environment);
           Transport := TAssistantCodexTransport.Create(ClaudeSessionWriteTimeoutMs, 'Claude Code',
             ClaudeSessionMaxFrameBytes, ClaudeSessionMaxQueueBytes);
@@ -1797,12 +1801,24 @@ Begin
                     Begin
                       Got := True;
                       ReceiveLine(Frame);
-                      If Busy And Stream.Finished Then
+                      { A result ends the turn once every message sent in it has been taken in. Claude Code answers a
+                        message added after the model finished with a further result (seen with 2.1.330). }
+                      If Busy And (Stream.Results <> SeenResults) And (Stream.Replayed >= Sent) Then
                         Begin
+                          SeenResults := Stream.Results;
                           If ClaudeTurnOutcome(Stream, 0, '', Detail) Then
                             Detail := '';
-                          PublishTurnEnd(Detail);
-                          Busy := False;
+                          { Done only if no message is waiting to be added; Steer is refused once Done is set. }
+                          EnterCriticalSection(Lock);
+                          Try
+                            If SteerLines.Count = 0 Then
+                              Begin
+                                PublishTurnEnd(Detail);
+                                Busy := False;
+                              End;
+                          Finally
+                            LeaveCriticalSection(Lock);
+                          End;
                         End;
                     End;
                   If Transport.LastError <> '' Then
@@ -1840,13 +1856,16 @@ Begin
                     LeaveCriticalSection(Lock);
                   End;
                   For I := 0 To Steers.Count - 1 Do
-                    Transport.Queue(MessageFrame(Steers[I]));
+                    If Transport.Queue(MessageFrame(Steers[I])) Then
+                      Inc(Sent);
                   If NextLine <> '' Then
                     Begin
                       StartNextTurn(NextEvents);
                       Transport.Queue(MessageFrame(NextLine));
                       TurnStarted := GetTickCount64;
                       Busy := True;
+                      Sent := 1;
+                      SeenResults := 0;
                     End;
                   If Not Got Then
                     Sleep(5);

@@ -363,6 +363,14 @@ Begin
   Flush(Output);
 End;
 
+{ --replay-user-messages: Claude Code echoes each message when it takes it in. }
+Procedure FakeReplay(Const Text: String);
+Begin
+  WriteLn('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"' +
+    StringToJSONString(Text) + '"}]},"session_id":"fake-session"}');
+  Flush(Output);
+End;
+
 Procedure FakeClaudeAndHalt;
 Var
   Line, Text, Steer: String;
@@ -380,13 +388,25 @@ Begin
       If Trim(Line) = '' Then
         Continue;
       Text := FakeMessageText(Line);
+      FakeReplay(Text);
       If Text = 'DIE' Then
         Halt(3);
       If Pos('SLOW', Text) = 1 Then
         Begin
+          { Taken in before the answer, as at a tool boundary: one result for both. }
           Sleep(1500);
           ReadLn(Input, Steer);
+          FakeReplay(FakeMessageText(Steer));
           FakeAnswer('steered by ' + FakeMessageText(Steer));
+        End
+      Else If Pos('LATE', Text) = 1 Then
+        Begin
+          { As Claude Code 2.1.330 did with no tool call: the answer and its result, then the added message. }
+          Sleep(1500);
+          FakeAnswer('first answer');
+          ReadLn(Input, Steer);
+          FakeReplay(FakeMessageText(Steer));
+          FakeAnswer('then ' + FakeMessageText(Steer));
         End
       Else
         FakeAnswer('echo: ' + Text);
@@ -447,6 +467,14 @@ Begin
     Snap := WaitDone;
     Check('the running turn takes the added message', Snap.Done And (Snap.Content = 'steered by turn left'));
     Check('a message cannot be added between turns', Not Run.Steer(ClaudeUserMessageLine('late', None)));
+    Check('a turn answered before the added message starts', Run.BeginNextTurn(ClaudeUserMessageLine('LATE list', None), ''));
+    Check('a message is added before the answer ends', Run.Steer(ClaudeUserMessageLine('PINEAPPLE', None)));
+    Snap := WaitDone;
+    Check('the turn waits for the added message''s own result', Snap.Done And (Snap.ErrorText = '') And
+      (Pos('first answer', Snap.Content) > 0) And (Pos('then PINEAPPLE', Snap.Content) > 0));
+    Check('the next turn after a steered one is clean', Run.BeginNextTurn(ClaudeUserMessageLine('after', None), ''));
+    Snap := WaitDone;
+    Check('the next turn has only its own answer', Snap.Done And (Snap.Content = 'echo: after'));
     Check('a turn whose program ends starts', Run.BeginNextTurn(ClaudeUserMessageLine('DIE', None), ''));
     Snap := WaitDone;
     Check('a program that ends during a turn fails the turn', Snap.Done And (Snap.ErrorText <> ''));

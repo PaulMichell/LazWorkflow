@@ -44,6 +44,8 @@ Begin
   Result[acSkillsAndAgents] := asNative;
   Result[acTodoWrite] := asNative;
   Result[acImageInput] := asNative;
+  { A message, with pictures, is added to the kept program's running turn. }
+  Result[acSteer] := asNative;
   Result[acRevisionEdits] := asNative;
   Result[acAsyncWork] := asNative;
   Result[acEffortControl] := asNative;

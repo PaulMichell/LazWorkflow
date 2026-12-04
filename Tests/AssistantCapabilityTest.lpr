@@ -68,6 +68,7 @@ Begin
       Result[acSkillsAndAgents] := asNative;
       Result[acTodoWrite] := asNative;
       Result[acImageInput] := asNative;
+      Result[acSteer] := asNative;
       Result[acRevisionEdits] := asNative;
       Result[acAsyncWork] := asNative;
       Result[acEffortControl] := asNative;
@@ -154,7 +155,7 @@ Begin
   Check('no selection sentence', AssistantTurnUnavailableSentence('') = 'Not available with this connection.');
   Check('openai-compatible still draws', AssistantCapabilityDelivered('openai-compatible', acImageOutput));
   Check('openai-compatible cannot steer', Not AssistantCanSteer('openai-compatible'));
-  Check('claude cannot steer', Not AssistantCanSteer('claude'));
+  Check('claude can steer its kept program', AssistantCanSteer('claude'));
   Check('grok can steer', AssistantCanSteer('grok'));
   Check('codex can steer', AssistantCanSteer('codex'));
   Check('claude steer sentence', AssistantCapabilitySentence('claude', acSteer) =

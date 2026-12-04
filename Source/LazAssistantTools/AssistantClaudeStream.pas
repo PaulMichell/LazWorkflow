@@ -58,6 +58,10 @@ Type
     Tools: TClaudeToolSteps;
     { Counts each call added and each call finished, so a reader copies Tools only when it changed. }
     ToolRevision: Integer;
+    { With --replay-user-messages: user messages Claude Code has taken in, and result events. A message added to a
+      running turn may be answered after a result, with a result of its own. }
+    Replayed: Integer;
+    Results: Integer;
     { What can be shown of Claude's thinking: Claude Code sends no reasoning text in print mode, only that a
       model call is thinking and an estimate of its size. Finished notes stay; the live note is rewritten. }
     Thinking: String;
@@ -366,6 +370,7 @@ Var
   I: Integer;
 Begin
   State.Finished := True;
+  Inc(State.Results);
   State.ResultSubtype := Event.Get('subtype', '');
   State.IsError := (Event.Find('is_error') Is TJSONBoolean) And Event.Get('is_error', False);
   If Event.Find('result') Is TJSONString Then
@@ -440,6 +445,8 @@ Begin
       ReadStreamEvent(Event, State)
     Else If EventType = 'assistant' Then
       ReadAssistantMessage(Event, State)
+    Else If (EventType = 'user') And (Event.Find('isReplay') Is TJSONBoolean) And Event.Get('isReplay', False) Then
+      Inc(State.Replayed)
     Else If EventType = 'user' Then
       ReadToolResults(Event, State)
     Else If (EventType = 'rate_limit_event') And (Event.Find('rate_limit_info') Is TJSONObject) Then
