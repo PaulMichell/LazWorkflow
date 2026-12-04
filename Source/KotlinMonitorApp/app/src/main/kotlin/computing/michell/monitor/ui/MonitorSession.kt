@@ -70,6 +70,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private var target: HttpUrl? = null
   private var loop: PulseLoop? = null
   private var wifiObserver: AutoCloseable? = null
+  private val publication = Any()
+  private var publicationId = 0L
   private var transport: MonitorHttp? = null
   private var sync: SyncEngine? = null
   private var commands: CommandSender? = null
@@ -262,55 +264,75 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     sync = engine
     commands = sender
     paired = true
+    val attempt = synchronized(publication) { publicationId }
     val commandPulses = Channel<PulseMessage>(Channel.CONFLATED)
     scope.launch {
       created.state.collect { state ->
-        sender.linkUp = state is LinkState.Connected
-        linkState.value = state
-        when (state) {
-          LinkState.Unpaired -> {
-            connectingState.value = false
-            needsPairing.add(url)
-            feedbackState.value = "The saved pairing was revoked or rejected. Pair again from Settings."
+        if (!owned(attempt) {
+          sender.linkUp = state is LinkState.Connected
+          linkState.value = state
+          when (state) {
+            LinkState.Unpaired -> {
+              connectingState.value = false
+              needsPairing.add(url)
+              feedbackState.value = "The saved pairing was revoked or rejected. Pair again from Settings."
+            }
+            LinkState.PinMismatch -> {
+              connectingState.value = false
+              offerCertificate(url, presented.get())
+            }
+            else -> Unit
           }
-          LinkState.PinMismatch -> {
-            connectingState.value = false
-            offerCertificate(url, presented.get())
-          }
-          else -> Unit
-        }
+        }) return@collect
       }
     }
     scope.launch {
       created.pulses.collect { message ->
-        seenState.value = message.receivedAtMs
-        pulseState.value = message.json
-        connectingState.value = false
-        commandPulses.trySend(message)
-        WatchBridge.publish(message.json)
-        engine.onPulse(message.json)
+        if (!owned(attempt) {
+          seenState.value = message.receivedAtMs
+          pulseState.value = message.json
+          connectingState.value = false
+          commandPulses.trySend(message)
+          WatchBridge.publish(message.json)
+          engine.onPulse(message.json)
+        }) return@collect
       }
     }
     scope.launch(Dispatchers.IO) {
       for (message in commandPulses) {
+        if (!owned(attempt) {}) break
         if (created.state.value is LinkState.Connected) sender.onPulse(message.json)
       }
     }
     created.start()
   }
 
+  /** False when [detach] has retired this attempt. The check and [body] share that lock. */
+  private fun owned(id: Long, body: () -> Unit): Boolean {
+    synchronized(publication) {
+      if (id != publicationId) return false
+      body()
+      return true
+    }
+  }
+
   private fun detach() {
+    synchronized(publication) {
+      publicationId += 1
+      connectingState.value = false
+      pulseState.value = ""
+      seenState.value = 0L
+    }
     generation.cancel()
     generation = SupervisorJob(lifetime)
-    connectingState.value = false
-    pulseState.value = ""
-    seenState.value = 0L
     val current = loop
     current?.close()
     runCatching { wifiObserver?.close() }
     wifiObserver = null
     commands?.linkUp = false
-    WatchBridge.detach(current)
+    synchronized(publication) {
+      WatchBridge.detach(current)
+    }
     val oldTransport = transport
     transport = null
     if (oldTransport != null) {

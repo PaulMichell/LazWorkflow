@@ -20,6 +20,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -125,6 +126,40 @@ class MonitorHttpTest {
       response.use { assertEquals(200, it.code) }
       assertTrue("command took ${elapsedMs}ms", elapsedMs < 200)
       images.dispatcher.executorService.shutdownNow()
+    }
+  }
+
+  @Test(timeout = 20_000)
+  fun aCommandCompletesWhileAPulseReadIsStalled() {
+    withHttps { server, pin, http ->
+      http.pins.set(server.hostName, server.port, pin)
+      val pulseSeen = CountDownLatch(1)
+      server.dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+          if (request.path?.startsWith("/v4/pulse") == true) {
+            pulseSeen.countDown()
+            return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+          }
+          return MockResponse().setBody("stopped")
+        }
+      }
+      val pulseCall = Thread {
+        try {
+          http.client.pulse.newCall(get(server, "/v4/pulse?after=0&epoch=&interval=250")).execute().close()
+        } catch (ignored: Exception) {
+        }
+      }
+      pulseCall.isDaemon = true
+      pulseCall.start()
+      assertTrue(pulseSeen.await(2, TimeUnit.SECONDS))
+      val startedAt = System.nanoTime()
+      val body = "{}".toRequestBody("application/json".toMediaType())
+      val request = Request.Builder().url(server.url("/v4/commands")).post(body).build()
+      val response = http.client.commands.newCall(request).execute()
+      val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+      response.use { assertEquals(200, it.code) }
+      assertTrue("command took ${elapsedMs}ms", elapsedMs < 200)
+      http.client.pulse.dispatcher.cancelAll()
     }
   }
 

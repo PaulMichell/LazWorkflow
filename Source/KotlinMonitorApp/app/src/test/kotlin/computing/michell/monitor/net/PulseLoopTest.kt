@@ -5,7 +5,9 @@ package computing.michell.monitor.net
 
 import java.util.ArrayDeque
 import java.util.Random
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -245,6 +247,87 @@ class PulseLoopTest {
     } finally {
       loop.close()
       server.shutdown()
+    }
+  }
+
+  @Test
+  fun aResultThatArrivesAfterDisconnectIsNotConnected() {
+    val release = AtomicBoolean(false)
+    val started = CountDownLatch(1)
+    val source = object : PulseSource {
+      override fun fetch(query: PulseQuery): PulseFetch {
+        started.countDown()
+        while (!release.get()) Thread.sleep(1)
+        return PulseFetch.Ok("e", 1, "{}")
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.disconnect()
+      release.set(true)
+      Thread.sleep(50)
+      assertEquals(LinkState.Stopped, loop.state.value)
+      assertTrue(loop.pulses.replayCache.isEmpty())
+    } finally {
+      release.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aWifiChangeDiscardsTheInFlightPulse() {
+    val release = AtomicBoolean(false)
+    val started = CountDownLatch(1)
+    val source = object : PulseSource {
+      var calls = 0
+      override fun fetch(query: PulseQuery): PulseFetch {
+        val call = synchronized(this) { calls += 1; calls }
+        if (call == 1) {
+          started.countDown()
+          while (!release.get()) Thread.sleep(1)
+          return PulseFetch.Ok("old", 1, "{}")
+        }
+        return PulseFetch.Ok("new", 2, "{}")
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.wifiChanged()
+      release.set(true)
+      await("replacement") { loop.pulses.replayCache.lastOrNull()?.epoch == "new" }
+      assertTrue(loop.pulses.replayCache.none { it.epoch == "old" })
+      assertTrue(loop.state.value is LinkState.Connected)
+    } finally {
+      release.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun anOlderEpochIsRejectedAndTheAcceptedPulseRemains() {
+    val source = script(
+      PulseFetch.Ok("old", 1, "{}"),
+      PulseFetch.Ok("new", 1, "{}"),
+      PulseFetch.Ok("old", 99, "{}"),
+      PulseFetch.Ok("new", 2, "{}")
+    )
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("moved on") { source.calls >= 2 && loop.pulses.replayCache.lastOrNull()?.epoch == "new" }
+      await("rejected") { source.calls >= 3 && loop.state.value is LinkState.Retrying }
+      assertEquals("new", loop.pulses.replayCache.last().epoch)
+      assertEquals(1L, loop.pulses.replayCache.last().rev)
+      clock.advanceTo((loop.state.value as LinkState.Retrying).nextAttemptAt)
+      await("resumed") { loop.pulses.replayCache.lastOrNull()?.rev == 2L }
+      assertEquals("new", loop.pulses.replayCache.last().epoch)
+    } finally {
+      loop.close()
     }
   }
 
