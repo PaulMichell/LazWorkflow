@@ -40,6 +40,10 @@ Const
 Function QuoteWindowsArgument(Const Argument: String): String;
 /// Executable and arguments as one Windows command line, each quoted by QuoteWindowsArgument.
 Function WindowsCommandLine(Const Executable: String; Args: TStrings): String;
+/// Standard input read from FileName. Call after Options, which resets every descriptor. On Windows the file is
+/// opened here as an inheritable handle that Process closes after Execute: a child given FPC 3.3.1's iotFile
+/// descriptor on Windows reads no input. Other hosts use iotFile.
+Function UseFileAsChildInput(Process: TProcess; Const FileName: String; Out ErrorText: String): Boolean;
 /// Gives Process its arguments. On Windows they are quoted here and TProcess's own quoting, which does not escape
 /// quotes, is switched off; a command line over WindowsCommandLineMaxChars is refused. Other hosts copy Args.
 Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;
@@ -250,6 +254,39 @@ Begin
   If Assigned(Args) Then
     For I := 0 To Args.Count - 1 Do
       Result := Result + ' ' + QuoteWindowsArgument(Args[I]);
+End;
+
+Function UseFileAsChildInput(Process: TProcess; Const FileName: String; Out ErrorText: String): Boolean;
+{$IFDEF WINDOWS}
+Var
+  Inherit: TSecurityAttributes;
+  Handle: THandle;
+{$ENDIF}
+Begin
+  Result := False;
+  ErrorText := '';
+  If Not Assigned(Process) Then
+    Exit;
+  {$IFDEF WINDOWS}
+  Inherit := Default(TSecurityAttributes);
+  Inherit.nLength := SizeOf(Inherit);
+  Inherit.bInheritHandle := True;
+  Handle := CreateFileW(PWideChar(UnicodeString(FileName)), GENERIC_READ, FILE_SHARE_READ Or FILE_SHARE_DELETE,
+    @Inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  If Handle = INVALID_HANDLE_VALUE Then
+    Begin
+      ErrorText := 'Could not open ' + FileName + ' for the program''s input (error ' + IntToStr(GetLastError) + ').';
+      Exit;
+    End;
+  Process.InputDescriptor.IOType := iotHandle;
+  Process.InputDescriptor.CustomHandle := Handle;
+  Process.InputDescriptor.CustomHandleIsInheritable := True;
+  Process.InputDescriptor.AutoCloseCustomHandle := True;
+  {$ELSE}
+  Process.InputDescriptor.IOType := iotFile;
+  Process.InputDescriptor.FileName := FileName;
+  {$ENDIF}
+  Result := True;
 End;
 
 Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;

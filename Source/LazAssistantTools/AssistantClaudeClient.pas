@@ -838,16 +838,6 @@ Begin
     If WorkingDirectory <> '' Then
       ClaudeProcess.CurrentDirectory := WorkingDirectory;
     ClaudeProcess.Options := [poUsePipes, poNoConsole];
-    {$IF FPC_FULLVERSION >= 30301}
-    { After Options: poUsePipes resets every descriptor to a pipe. }
-    If PromptFile <> '' Then
-      Begin
-        ClaudeProcess.InputDescriptor.IOType := iotFile;
-        ClaudeProcess.InputDescriptor.FileName := PromptFile;
-      End
-    Else
-      ClaudeProcess.InputDescriptor.IOType := iotNull;
-    {$ENDIF}
     { After Executable: on Windows each argument and the program are quoted by the C runtime rules. }
     If Not AssignProcessArguments(ClaudeProcess, Args, ErrorText) Then
       Begin
@@ -859,6 +849,20 @@ Begin
     { Own process group, so a stop also ends the commands and servers Claude Code started. }
     StartInOwnSession(ClaudeProcess);
     PreferBackgroundPriority(ClaudeProcess);
+    {$IF FPC_FULLVERSION >= 30301}
+    { Last before Execute. Assigning Options resets every descriptor to a pipe, and on Windows StartInOwnSession
+      adds poNewProcessGroup to Options: a prompt file set earlier became an empty pipe that never closed. }
+    If PromptFile <> '' Then
+      Begin
+        If Not UseFileAsChildInput(ClaudeProcess, PromptFile, ErrorText) Then
+          Begin
+            ErrorText := ClaudeStartFailureText(ErrorText);
+            Exit;
+          End;
+      End
+    Else
+      ClaudeProcess.InputDescriptor.IOType := iotNull;
+    {$ENDIF}
     Try
       ClaudeProcess.Execute;
     Except
