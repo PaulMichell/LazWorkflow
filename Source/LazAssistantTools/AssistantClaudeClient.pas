@@ -99,6 +99,8 @@ Type
     Events: TAssistantEventLog;
     NotedStarts: Integer;
     NotedDone: TStringList;
+    { Stream.ToolRevision when Latest.Tools was last copied. }
+    PublishedToolRevision: Integer;
     CancelFlag: LongInt;
     Function IsCancelled: Boolean;
     Procedure ProcessStarted;
@@ -819,6 +821,21 @@ Begin
   SetString(Result, PAnsiChar(Buffer.Memory), Buffer.Size);
 End;
 
+{ Drops delivered lines once they pass 64 KB, so a long turn's output is not all held. LineStart moves with them. }
+Procedure CompactDelivered(Buffer: TMemoryStream; Var LineStart: Int64);
+Var
+  Remaining: Int64;
+Begin
+  If LineStart < 65536 Then
+    Exit;
+  Remaining := Buffer.Size - LineStart;
+  If Remaining > 0 Then
+    Move((PAnsiChar(Buffer.Memory) + LineStart)^, Buffer.Memory^, Remaining);
+  Buffer.Size := Remaining;
+  Buffer.Position := Remaining;
+  LineStart := 0;
+End;
+
 { Hands each complete line after LineStart to OnLine. Stream-json puts one event on each line. }
 Procedure DeliverLines(Buffer: TMemoryStream; Var LineStart: Int64; OnLine: TClaudeLineEvent);
 Var
@@ -1044,7 +1061,11 @@ Begin
         DrainPipe(ClaudeProcess.Output, StdoutBuffer);
         DrainPipe(ClaudeProcess.Stderr, StderrBuffer);
         If Assigned(OnLine) Then
-          DeliverLines(StdoutBuffer, LineStart, OnLine);
+          Begin
+            DeliverLines(StdoutBuffer, LineStart, OnLine);
+            { With OnLine, StdoutText is only the undelivered tail; every line has gone to OnLine. }
+            CompactDelivered(StdoutBuffer, LineStart);
+          End;
         If Assigned(StopQuery) And StopQuery() Then
           Begin
             TerminateSession(ClaudeProcess);
@@ -1403,15 +1424,24 @@ Begin
 End;
 
 Procedure TAssistantClaudeRun.ReceiveLine(Const Line: String);
+Var
+  ToolsChanged: Boolean;
 Begin
   If Not ApplyClaudeStreamLine(Line, Stream) Then
     Exit;
+  ToolsChanged := False;
   EnterCriticalSection(Lock);
   Try
     Latest.Content := ClaudeStreamShownText(Stream);
     Latest.ToolCalls := Stream.ToolCalls;
-    { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock. }
-    Latest.Tools := Copy(Stream.Tools);
+    { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock.
+      Copied only when a call was added or finished: most lines are text, and the copy grows with the turn. }
+    If Stream.ToolRevision <> PublishedToolRevision Then
+      Begin
+        Latest.Tools := Copy(Stream.Tools);
+        PublishedToolRevision := Stream.ToolRevision;
+        ToolsChanged := True;
+      End;
     Latest.Thinking := Stream.Thinking;
     Latest.Denials := Stream.Denials;
     Latest.SessionId := Stream.SessionId;
@@ -1424,7 +1454,8 @@ Begin
     Latest.OutputTokens := Stream.Turn.OutputTokens;
     Latest.CachedInputTokens := Stream.Turn.CachedInputTokens;
     Latest.HasCached := Stream.Turn.HasCached;
-    NoteStreamTools;
+    If ToolsChanged Then
+      NoteStreamTools;
   Finally
     LeaveCriticalSection(Lock);
   End;

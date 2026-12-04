@@ -500,6 +500,32 @@ Begin
     'First block.' + LineEnding + LineEnding + 'Second');
 End;
 
+{ The worker copies the call list only when ToolRevision moves; text lines must not move it. }
+Procedure TestToolRevision;
+Var
+  State: TClaudeStreamState;
+  I, Before: Integer;
+  Started: QWord;
+Begin
+  ClearClaudeStream(State);
+  Started := GetTickCount64;
+  For I := 1 To 200 Do
+    Begin
+      ApplyClaudeStreamLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t' + IntToStr(I) +
+        '","name":"Read","input":{"file_path":"a.pas"}}]}}', State);
+      ApplyClaudeStreamLine('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t' +
+        IntToStr(I) + '","content":"text"}]}}', State);
+    End;
+  Check('each call added and finished moves the revision once', (State.ToolRevision = 400) And
+    (Length(State.Tools) = 200) And State.Tools[199].Done);
+  Before := State.ToolRevision;
+  ApplyClaudeStreamLine('{"type":"stream_event","event":{"type":"content_block_delta","index":0,' +
+    '"delta":{"type":"text_delta","text":"more"}}}', State);
+  ApplyClaudeStreamLine('{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}', State);
+  Check('text lines do not move the revision', State.ToolRevision = Before);
+  Check('a 200-call turn folds quickly', GetTickCount64 - Started < 2000);
+End;
+
 { A conversation reopened after an IDE restart finds its Claude Code session again. }
 Procedure TestClaudeSessionStore;
 Var
@@ -1130,6 +1156,7 @@ Begin
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
   TestPartialMessages;
+  TestToolRevision;
   TestClaudeSessionStore;
   TestWindowsArguments;
   {$IFDEF WINDOWS}

@@ -56,6 +56,8 @@ Type
     Partial: String;
     ToolCalls: Integer;
     Tools: TClaudeToolSteps;
+    { Counts each call added and each call finished, so a reader copies Tools only when it changed. }
+    ToolRevision: Integer;
     { What can be shown of Claude's thinking: Claude Code sends no reasoning text in print mode, only that a
       model call is thinking and an estimate of its size. Finished notes stay; the live note is rewritten. }
     Thinking: String;
@@ -239,6 +241,7 @@ Begin
   Step.ThinkingBefore := Length(State.Thinking);
   SetLength(State.Tools, Length(State.Tools) + 1);
   State.Tools[High(State.Tools)] := Step;
+  Inc(State.ToolRevision);
 End;
 
 Function ClaudeStreamShownText(Const State: TClaudeStreamState): String;
@@ -350,6 +353,7 @@ Begin
               State.Tools[J].Output := BoundedText(ToolResultText(Block), ToolOutputLimit);
               State.Tools[J].IsError := (Block.Find('is_error') Is TJSONBoolean) And Block.Get('is_error', False);
               State.Tools[J].Done := True;
+              Inc(State.ToolRevision);
               Break;
             End;
       End;
