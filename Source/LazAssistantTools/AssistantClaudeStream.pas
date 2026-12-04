@@ -425,8 +425,9 @@ Begin
     Exit(True);
   If State.Finished Then
     Begin
-      { The wording 'quota' lets recovery wait for the subscription window to reset. }
-      If (State.RateLimitStatus <> '') And (State.RateLimitStatus <> 'allowed') Then
+      { The wording 'quota' lets recovery wait for the subscription window to reset. Only a refused window is quota:
+        allowed_warning is sent near the limit, and a failure then has its own cause. }
+      If State.RateLimitStatus = 'rejected' Then
         ErrorText := 'Claude subscription quota reached. ' + BoundText(State.ErrorText + ' ' + State.Turn.Text)
       Else If State.ResultSubtype = 'error_max_turns' Then
         ErrorText := 'Claude Code stopped at its turn limit.'
