@@ -51,6 +51,9 @@ Type
     Model: String;
     { Every assistant text block so far, in order. }
     Text: String;
+    { Text of the block being written, from --include-partial-messages deltas. The complete assistant message
+      replaces it, so Text alone is the answer and Partial is only for the live view. }
+    Partial: String;
     ToolCalls: Integer;
     Tools: TClaudeToolSteps;
     { What can be shown of Claude's thinking: Claude Code sends no reasoning text in print mode, only that a
@@ -79,6 +82,8 @@ Const
   { The documented aliases, offered before the program has been asked for its list. }
   ClaudeModelAliases: Array[0..4] Of String = ('default', 'opus', 'sonnet', 'fable', 'haiku');
 
+/// What to show while the turn runs: the finished text blocks and the block still being written.
+Function ClaudeStreamShownText(Const State: TClaudeStreamState): String;
 /// An empty stream with usage marked unavailable.
 Procedure ClearClaudeStream(Out State: TClaudeStreamState);
 /// The text from the first opening brace to the last closing brace, for output with stray lines around one object.
@@ -236,6 +241,33 @@ Begin
   State.Tools[High(State.Tools)] := Step;
 End;
 
+Function ClaudeStreamShownText(Const State: TClaudeStreamState): String;
+Begin
+  Result := State.Text;
+  If State.Partial = '' Then
+    Exit;
+  { The same separator ReadAssistantMessage puts between blocks, so the text does not jump when the block ends. }
+  If Result <> '' Then
+    Result := Result + LineEnding + LineEnding;
+  Result := Result + State.Partial;
+End;
+
+{ A partial-message event. Only text deltas are shown; print mode sends no reasoning text, and tool input arrives
+  complete with the assistant message. }
+Procedure ReadStreamEvent(Event: TJSONObject; Var State: TClaudeStreamState);
+Var
+  Inner, Delta: TJSONObject;
+Begin
+  If Not (Event.Find('event') Is TJSONObject) Then
+    Exit;
+  Inner := TJSONObject(Event.Find('event'));
+  If (Inner.Get('type', '') <> 'content_block_delta') Or Not (Inner.Find('delta') Is TJSONObject) Then
+    Exit;
+  Delta := TJSONObject(Inner.Find('delta'));
+  If (Delta.Get('type', '') = 'text_delta') And (Delta.Find('text') Is TJSONString) Then
+    State.Partial := State.Partial + Delta.Get('text', '');
+End;
+
 Procedure ReadAssistantMessage(Event: TJSONObject; Var State: TClaudeStreamState);
 Var
   MessageNode, Block: TJSONObject;
@@ -245,6 +277,8 @@ Var
 Begin
   If Not (Event.Find('message') Is TJSONObject) Then
     Exit;
+  { The finished block is in this message. Its deltas are dropped, not added a second time. }
+  State.Partial := '';
   MessageNode := TJSONObject(Event.Find('message'));
   If MessageNode.Find('usage') Is TJSONObject Then
     State.ContextTokens := PromptTokens(TJSONObject(MessageNode.Find('usage')));
@@ -398,6 +432,8 @@ Begin
         State.ThinkingTokens := JsonNumber(Event.Find('estimated_tokens'));
         UpdateThinking(State);
       End
+    Else If EventType = 'stream_event' Then
+      ReadStreamEvent(Event, State)
     Else If EventType = 'assistant' Then
       ReadAssistantMessage(Event, State)
     Else If EventType = 'user' Then

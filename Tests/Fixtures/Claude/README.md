@@ -17,6 +17,7 @@ signatures and `commands_changed` events are removed. Session IDs, message IDs a
 | `resume.jsonl` | as above, `--resume <same uuid>` | The resumed session remembers the earlier read. |
 | `denied.jsonl` | as above, `--tools Read,Write` | A denied `Write`: the turn still ends `success`, with `permission_denials`. |
 | `maxturns.jsonl` | as above, `--max-turns 1` | `error_max_turns`: `is_error`, no `result`, reason in `errors`. |
+| `partial.jsonl` | `-p --model haiku --output-format stream-json --verbose --include-partial-messages --tools=` (Claude Code 2.1.330, Windows, 4 December 2026) | `stream_event` text deltas, then the complete `assistant` message with the same text. `init` keeps only the fields the client reads. |
 | `badresume.jsonl` | `--resume` with an unknown session | `error_during_execution`, `errors: ["No conversation found …"]`. |
 | `image-input.jsonl` | `-p --input-format stream-json --output-format stream-json --verbose --session-id <uuid> --tools=`; stdin is one user message with a text block and a base64 PNG `image` block | The plain user-message shape is accepted and the turn describes the picture (a red circle on yellow). |
 | `image-resume.jsonl` | as above, `--resume <same uuid>`; stdin is one text-only user message | The resumed session still knows the earlier picture without it being sent again. |

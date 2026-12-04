@@ -707,6 +707,8 @@ Begin
   Args.Add('stream-json');
   { Required with stream-json in print mode. }
   Args.Add('--verbose');
+  { Text deltas, so an answer appears as it is written rather than one whole message at a time. }
+  Args.Add('--include-partial-messages');
   If (Model <> '') And (Model <> ClaudeDefaultModel) Then
     Begin
       Args.Add('--model');
@@ -1406,7 +1408,7 @@ Begin
     Exit;
   EnterCriticalSection(Lock);
   Try
-    Latest.Content := Stream.Text;
+    Latest.Content := ClaudeStreamShownText(Stream);
     Latest.ToolCalls := Stream.ToolCalls;
     { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock. }
     Latest.Tools := Copy(Stream.Tools);

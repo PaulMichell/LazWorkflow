@@ -461,6 +461,45 @@ Begin
   End;
 End;
 
+{ Captured from Claude Code 2.1.330 with --include-partial-messages: text deltas, then the complete message. }
+Procedure TestPartialMessages;
+Var
+  Lines: TStringList;
+  State: TClaudeStreamState;
+  I, Grew: Integer;
+  Shown, Previous: String;
+Begin
+  Lines := TStringList.Create;
+  Try
+    Lines.Text := FixtureText('partial.jsonl');
+    ClearClaudeStream(State);
+    Previous := '';
+    Grew := 0;
+    For I := 0 To Lines.Count - 1 Do
+      Begin
+        ApplyClaudeStreamLine(Lines[I], State);
+        Shown := ClaudeStreamShownText(State);
+        Check('the shown text only grows', (Previous = '') Or (Pos(Previous, Shown) = 1));
+        If Length(Shown) > Length(Previous) Then
+          Inc(Grew);
+        Previous := Shown;
+      End;
+    Check('the answer appears in many steps, not one', Grew > 10);
+    Check('the finished answer is the complete message, once', (State.Text <> '') And (State.Partial = '') And
+      (ClaudeStreamShownText(State) = State.Text) And (Pos('kingfisher', LowerCase(State.Text)) > 0) And
+      (Pos(Copy(State.Text, 1, 30), Copy(State.Text, 2, MaxInt)) = 0));
+    Check('the partial turn still finishes', State.Finished And (Not State.IsError));
+  Finally
+    Lines.Free;
+  End;
+  ClearClaudeStream(State);
+  State.Text := 'First block.';
+  ApplyClaudeStreamLine('{"type":"stream_event","event":{"type":"content_block_delta","index":1,' +
+    '"delta":{"type":"text_delta","text":"Second"}}}', State);
+  Check('a later block is shown after a blank line', ClaudeStreamShownText(State) =
+    'First block.' + LineEnding + LineEnding + 'Second');
+End;
+
 { A conversation reopened after an IDE restart finds its Claude Code session again. }
 Procedure TestClaudeSessionStore;
 Var
@@ -856,8 +895,9 @@ Begin
     AppendClaudeTurnArguments('sonnet', '', '', False, Args);
     Check('turn is claude print stream-json', (Args[0] = '-p') And (Args[1] = '--output-format') And
       (Args[2] = 'stream-json') And (Args[3] = '--verbose'));
-    Check('turn sets the connection model', (Args[4] = '--model') And (Args[5] = 'sonnet'));
-    Check('turn leaves Claude Code''s permission mode at its default', (Args.Count = 6) And
+    Check('turn streams text as it is written', Args[4] = '--include-partial-messages');
+    Check('turn sets the connection model', (Args[5] = '--model') And (Args[6] = 'sonnet'));
+    Check('turn leaves Claude Code''s permission mode at its default', (Args.Count = 7) And
       (Args.IndexOf('--permission-mode') < 0));
     Check('turn does not send tools or skills', (Args.IndexOf('--tools') < 0) And (Args.IndexOf('--skill') < 0));
     Check('turn without a session leaves it to Claude Code', (Args.IndexOf('--session-id') < 0) And
@@ -1089,6 +1129,7 @@ Begin
 
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
+  TestPartialMessages;
   TestClaudeSessionStore;
   TestWindowsArguments;
   {$IFDEF WINDOWS}
