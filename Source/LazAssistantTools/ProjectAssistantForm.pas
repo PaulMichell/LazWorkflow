@@ -237,6 +237,9 @@ Type
     FReconnectIntervalMs, FCreditIntervalMs: QWord;
     FCodexLaunchPrompt, FCodexLaunchTools, FCodexLaunchInstructions, FCodexLaunchWire, FCodexThreadPrompt: String;
     FCodexLaunchReady, FRetainCodexSession: Boolean;
+    { A Claude Code program kept after a successful turn, and since when it has waited for the next one. }
+    FRetainClaudeSession: Boolean;
+    FClaudeIdleSince: QWord;
     { Shared by ChatGPT and Claude. }
     FIDEWorkspace: TAssistantIDEWorkspace;
     FToolBroker: TAssistantToolBroker;
@@ -773,6 +776,8 @@ Const
   { One Claude Code turn may build and run the test suite several times. A turn that reaches this limit is
     stopped and, having run tools, is not replayed, so the limit sits well above a full build-and-test cycle. }
   ClaudeRunTimeoutMs = 3600000;
+  { A kept Claude Code program that has had no turn for this long is ended; the next turn resumes its session. }
+  ClaudeKeepIdleMs = 900000;
 
 Var
   TasksActionVisibleKnown: Boolean = False;
@@ -3281,6 +3286,9 @@ Begin
   TurnSettings.TimeoutMs := ClaudeRunTimeoutMs;
   TurnSettings.SessionId := FClaudeSessionId;
   TurnSettings.Resume := FClaudeResume;
+  { One program for the conversation: later turns are messages to it, not new programs (plan 5.1). }
+  TurnSettings.Session := True;
+  TurnSettings.StreamInput := True;
   If FTurnEventsFile = '' Then
     BeginTurnEventsFile;
   TurnSettings.EventsFile := FTurnEventsFile;
@@ -3289,12 +3297,30 @@ Begin
     { A picture that cannot be read fails the send before anything starts. It is not replaced by a text note. }
     If Not ClaudeImagesFromRefs(ProjectAssistantRoot, FClaudeLaunchImages, Images, ToolsError) Then
       Raise Exception.Create(ToolsError);
-    If Length(Images) > 0 Then
+    { Always one stream-json user message: a kept program reads its turns from standard input. }
+    LaunchText := ClaudeUserMessageLine(FClaudeLaunchPrompt, Images);
+    SetLength(Images, 0);
+    If ClaudeTurnUsesMCP(ActiveMode) And Assigned(ClaudeListener) Then
+      TurnSettings.MCPConfigFile := ClaudeListener.ConfigFileName;
+    If Assigned(FClaudeRun) And FClaudeRun.CanContinue(TurnSettings) Then
       Begin
-        TurnSettings.StreamInput := True;
-        LaunchText := ClaudeUserMessageLine(FClaudeLaunchPrompt, Images);
-        SetLength(Images, 0);
+        { The kept program already has its Lazarus tools and its system prompt. The broker run is this turn's. }
+        If Assigned(ClaudeBridge) And Assigned(FToolBroker) Then
+          Begin
+            FToolBroker.OnApproval := @ApproveClaudeTool;
+            ClaudeBridge.BeginRun(TurnSettings.ToolScope, ActiveMode);
+          End;
+        If FClaudeRun.BeginNextTurn(LaunchText, FTurnEventsFile) Then
+          Begin
+            SetStreamPhase(AssistantPhaseWaiting);
+            Result := True;
+            Exit;
+          End;
       End;
+    { A kept program for other settings, a different session or an ended one is replaced. }
+    If Assigned(FClaudeRun) Then
+      ReleaseClaudeProcess;
+    TurnSettings.MCPConfigFile := '';
     { Chat has no tools. Every other mode acts only through the Lazarus tools, so a turn without them is refused
       rather than run with reading alone. }
     If ClaudeTurnUsesMCP(ActiveMode) Then
@@ -3893,6 +3919,15 @@ Begin
       End;
     If Not Assigned(ClaudeRun) Then
       Exit;
+    { A kept program between turns: ended, idle too long, or for another connection, backend or folder. }
+    If Not FSending Then
+      Begin
+        If (Not ClaudeRun.KeepsSession) Or (FActiveBackend <> 'claude') Or
+          (Not AssistantLiveTurnOwned(FClaudeConnectionId, FActiveConnectionId, FClaudeDirectory, ClaudeWorkDirectory,
+          True)) Or (GetTickCount64 - FClaudeIdleSince >= ClaudeKeepIdleMs) Then
+          ReleaseClaudeProcess;
+        Exit;
+      End;
     If Not AssistantLiveTurnOwned(FClaudeConnectionId, FActiveConnectionId, FClaudeDirectory,
       ClaudeWorkDirectory, True) Then
       Begin
@@ -3953,6 +3988,8 @@ Begin
             ReleaseClaudeProcess;
             Exit;
           End;
+        { A clean turn keeps the program for the next one. Anything else ends it. }
+        FRetainClaudeSession := (Turn.ErrorText = '') And ClaudeRun.KeepsSession;
         FinishAssistantReply(Turn.ErrorText);
         If Turn.ErrorText = '' Then
           Begin
@@ -5560,10 +5597,12 @@ Var
   Truncated, ToolRoundCap, HadTools: Boolean;
   FinishFacts: TAssistantTurnFinishFacts;
   Answer: TAssistantContinuation;
-  RetainSession: Boolean;
+  RetainSession, RetainClaude: Boolean;
 Begin
   RetainSession := FRetainCodexSession;
   FRetainCodexSession := False;
+  RetainClaude := FRetainClaudeSession;
+  FRetainClaudeSession := False;
   { Notice on every return. A nil listener stops at the assigned check. }
   Try
   If FSending And (Not FUserCancelled) And TryDeferDroppedTransport(FLiveContent, ErrorText, ErrorText) Then
@@ -5583,7 +5622,15 @@ Begin
     Else
       ReleaseCodexRun;
   If FSending And (FActiveBackend = 'claude') And (Assigned(FClaudeRun) Or FClaudeLaunchReady) Then
-    ReleaseClaudeProcess;
+    If RetainClaude And Assigned(FClaudeRun) And FClaudeRun.KeepsSession Then
+      Begin
+        { Kept for the next turn. Waiting tool calls are released, and later ones refused until that turn starts. }
+        If Assigned(ClaudeBridge) Then
+          ClaudeBridge.Cancel;
+        FClaudeIdleSince := GetTickCount64;
+      End
+    Else
+      ReleaseClaudeProcess;
   ClearTransportWait;
   FCodexLaunchReady := False;
   FClaudeLaunchReady := False;

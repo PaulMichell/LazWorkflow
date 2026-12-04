@@ -338,6 +338,126 @@ Begin
   Halt(0);
 End;
 
+{ A stand-in for claude, chosen by the model name fake-model: it reports a subscription, then answers each
+  stream-json user message. SLOW waits and folds in the next message (a steer); DIE ends without a result. }
+Function FakeMessageText(Const Line: String): String;
+Var
+  Data: TJSONData;
+Begin
+  Result := '';
+  Data := GetJSON(Line);
+  Try
+    If Data.FindPath('message.content[0].text') <> Nil Then
+      Result := Data.FindPath('message.content[0].text').AsString;
+  Finally
+    Data.Free;
+  End;
+End;
+
+Procedure FakeAnswer(Const Text: String);
+Begin
+  WriteLn('{"type":"assistant","message":{"content":[{"type":"text","text":"' + StringToJSONString(Text) + '"}]},' +
+    '"session_id":"fake-session"}');
+  WriteLn('{"type":"result","subtype":"success","is_error":false,"result":"' + StringToJSONString(Text) +
+    '","session_id":"fake-session","usage":{"input_tokens":1,"output_tokens":1}}');
+  Flush(Output);
+End;
+
+Procedure FakeClaudeAndHalt;
+Var
+  Line, Text, Steer: String;
+Begin
+  If ParamStr(1) = 'auth' Then
+    Begin
+      WriteLn('{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}');
+      Halt(0);
+    End;
+  WriteLn('{"type":"system","subtype":"init","session_id":"fake-session","apiKeySource":"none","model":"fake"}');
+  Flush(Output);
+  While Not EOF(Input) Do
+    Begin
+      ReadLn(Input, Line);
+      If Trim(Line) = '' Then
+        Continue;
+      Text := FakeMessageText(Line);
+      If Text = 'DIE' Then
+        Halt(3);
+      If Pos('SLOW', Text) = 1 Then
+        Begin
+          Sleep(1500);
+          ReadLn(Input, Steer);
+          FakeAnswer('steered by ' + FakeMessageText(Steer));
+        End
+      Else
+        FakeAnswer('echo: ' + Text);
+    End;
+  Halt(0);
+End;
+
+{ One kept program for several turns (plan 5.1), and a message added to a running turn (plan 5.2). }
+Procedure TestClaudeSessionRun;
+Var
+  Settings, Other: TClaudeTurnSettings;
+  Run: TAssistantClaudeRun;
+  Snap: TClaudeRunSnapshot;
+  None: TClaudeImageArray;
+
+  Function WaitDone: TClaudeRunSnapshot;
+  Var
+    Deadline: QWord;
+  Begin
+    Deadline := GetTickCount64 + 20000;
+    Repeat
+      Sleep(10);
+      Result := Run.Snapshot;
+    Until Result.Done Or (GetTickCount64 > Deadline);
+  End;
+
+Begin
+  None := Nil;
+  ForgetClaudeAccounts;
+  Settings := Default(TClaudeTurnSettings);
+  Settings.Executable := ParamStr(0);
+  Settings.Model := 'fake-model';
+  Settings.ToolScope := awsNone;
+  Settings.WorkingDirectory := GetTempDir(False);
+  Settings.TimeoutMs := 20000;
+  Settings.Session := True;
+  Settings.StreamInput := True;
+  Settings.SessionId := NewClaudeSessionId;
+  Run := TAssistantClaudeRun.Create(Settings, ClaudeUserMessageLine('hello', None));
+  Try
+    Snap := WaitDone;
+    Check('a kept program answers its first turn', Snap.Done And (Snap.ErrorText = '') And (Snap.Content = 'echo: hello'));
+    Check('a kept program is still running after its turn', Run.KeepsSession);
+    Check('the same settings continue the program', Run.CanContinue(Settings));
+    Other := Settings;
+    Other.Model := 'another-model';
+    Check('another model needs a new program', Not Run.CanContinue(Other));
+    Other := Settings;
+    Other.SessionId := NewClaudeSessionId;
+    Check('another session needs a new program', Not Run.CanContinue(Other));
+    Check('the next turn starts in the same program', Run.BeginNextTurn(ClaudeUserMessageLine('second', None), ''));
+    Check('a started turn is not done at once', Not Run.Snapshot.Done);
+    Snap := WaitDone;
+    Check('the second turn answers', Snap.Done And (Snap.ErrorText = '') And (Snap.Content = 'echo: second'));
+    Check('a slow turn starts', Run.BeginNextTurn(ClaudeUserMessageLine('SLOW work', None), ''));
+    Check('a turn cannot start while one runs', Not Run.BeginNextTurn(ClaudeUserMessageLine('queued', None), ''));
+    Check('a message is added to the running turn', Run.Steer(ClaudeUserMessageLine('turn left', None)));
+    Snap := WaitDone;
+    Check('the running turn takes the added message', Snap.Done And (Snap.Content = 'steered by turn left'));
+    Check('a message cannot be added between turns', Not Run.Steer(ClaudeUserMessageLine('late', None)));
+    Check('a turn whose program ends starts', Run.BeginNextTurn(ClaudeUserMessageLine('DIE', None), ''));
+    Snap := WaitDone;
+    Check('a program that ends during a turn fails the turn', Snap.Done And (Snap.ErrorText <> ''));
+    Sleep(100);
+    Check('an ended program is not kept', Not Run.KeepsSession);
+    Check('an ended program takes no turn', Not Run.BeginNextTurn(ClaudeUserMessageLine('again', None), ''));
+  Finally
+    Run.Free;
+  End;
+End;
+
 { Stop ends what the program started, not only the program: a stopped turn must not leave ripgrep running. }
 Procedure TestTerminateSessionTree;
 Var
@@ -765,6 +885,8 @@ Begin
     EchoArgumentsAndHalt;
   If ParamStr(1) = '--spawn-grandchild' Then
     SpawnGrandchildAndWait;
+  If ((ParamStr(1) = 'auth') And (ParamStr(2) = 'status')) Or (Pos('fake-model', CmdLine) > 0) Then
+    FakeClaudeAndHalt;
   If ParamStr(1) = '--sleep' Then
     Begin
       Sleep(60000);
@@ -1161,6 +1283,7 @@ Begin
   TestWindowsArguments;
   {$IFDEF WINDOWS}
   TestTerminateSessionTree;
+  TestClaudeSessionRun;
   {$ENDIF}
   ErrorText := ClaudeStartFailureText('Failed to execute  : 206');
   Check('a start failure names the system error and its code', (Pos('Claude Code could not start: ', ErrorText) = 1) And

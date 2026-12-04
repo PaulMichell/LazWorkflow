@@ -56,6 +56,9 @@ Type
     StreamInput: Boolean;
     { Events JSONL for this turn. Empty writes nothing. A retry of the same turn reuses the file. }
     EventsFile: String;
+    { Keep the program running after this turn for the next ones (stream-json input on a pipe). The prompt is then
+      one stream-json user message line. A turn that changes any launch setting needs a new run (CanContinue). }
+    Session: Boolean;
   End;
 
   { The Claude session for the plan item being sent. Holding means the conversation session was set aside. }
@@ -102,7 +105,15 @@ Type
     { Stream.ToolRevision when Latest.Tools was last copied. }
     PublishedToolRevision: Integer;
     CancelFlag: LongInt;
+    { Session mode, under Lock: the next turn's message and events file, steer messages for the running turn, and
+      whether the program has ended. }
+    PendingLine, PendingEventsFile: String;
+    SteerLines: TStringList;
+    Ended: Boolean;
     Function IsCancelled: Boolean;
+    Procedure PublishTurnEnd(Const ErrorText: String);
+    Procedure ExecuteSession;
+    Procedure StartNextTurn(Const EventsFile: String);
     Procedure ProcessStarted;
     Procedure ReceiveLine(Const Line: String);
     Procedure NoteStreamTools;
@@ -119,6 +130,16 @@ Type
     Function TurnSnapshot: TAssistantTurnSnapshot;
     Function TakeEvents: TAssistantEventArray;
     Function KeySource: String;
+    /// Session mode: the program is still running and can take another turn.
+    Function KeepsSession: Boolean;
+    /// True when a kept program can run a turn with these settings: same program, model, effort, tools, working
+    /// directory, MCP config and Claude Code session. The prompt, system prompt and events file may differ.
+    Function CanContinue(Const TurnSettings: TClaudeTurnSettings): Boolean;
+    /// Starts the next turn of a kept program with one stream-json user message line. False when the program has
+    /// ended or a turn is still running.
+    Function BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+    /// Adds a stream-json user message to the running turn. Claude Code reads it before its next model call.
+    Function Steer(Const MessageLine: String): Boolean;
   End;
 
 Const
@@ -237,6 +258,10 @@ Type
 
 Const
   ClaudeTurnTimeoutMs = 120000;
+  { A kept program's lines can carry pictures, so they may be far larger than a Codex frame. }
+  ClaudeSessionMaxFrameBytes = 67108864;
+  ClaudeSessionMaxQueueBytes = 268435456;
+  ClaudeSessionWriteTimeoutMs = 30000;
   { Saved Claude sessions kept per project. An older conversation starts from its recap. }
   ClaudeSessionStoreLimit = 200;
   ClaudeStatusTimeoutMs = 15000;
@@ -1476,6 +1501,7 @@ Begin
   Latest.UsageState := ClaudeUsageUnavailable;
   Events := TAssistantEventLog.Create(Settings.EventsFile);
   NotedDone := TStringList.Create;
+  SteerLines := TStringList.Create;
   NotedStarts := 0;
   CancelFlag := 0;
   FreeOnTerminate := False;
@@ -1489,6 +1515,7 @@ Begin
   WaitFor;
   FreeAndNil(Events);
   FreeAndNil(NotedDone);
+  FreeAndNil(SteerLines);
   DoneCriticalSection(Lock);
   Inherited Destroy;
 End;
@@ -1520,10 +1547,16 @@ End;
 
 Function TAssistantClaudeRun.TakeEvents: TAssistantEventArray;
 Begin
-  If Assigned(Events) Then
-    Result := Events.TakePending
-  Else
-    Result := Nil;
+  { Under Lock: a kept program's worker replaces the log between turns. }
+  EnterCriticalSection(Lock);
+  Try
+    If Assigned(Events) Then
+      Result := Events.TakePending
+    Else
+      Result := Nil;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Function TAssistantClaudeRun.TurnSnapshot: TAssistantTurnSnapshot;
@@ -1559,12 +1592,17 @@ Begin
     Result.Phase := AssistantPhaseThinking
   Else
     Result.Phase := AssistantPhaseWaiting;
-  If Assigned(Events) Then
-    Begin
-      Result.EventsFile := Events.FileName;
-      If Events.ToolRan Then
-        Result.ReplaySafe := False;
-    End;
+  EnterCriticalSection(Lock);
+  Try
+    If Assigned(Events) Then
+      Begin
+        Result.EventsFile := Events.FileName;
+        If Events.ToolRan Then
+          Result.ReplaySafe := False;
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Function CheckTurnSettings(Const Settings: TClaudeTurnSettings; Out ErrorText: String): Boolean;
@@ -1588,6 +1626,11 @@ Var
   ExitCode: Integer;
   Answered: Boolean;
 Begin
+  If Settings.Session Then
+    Begin
+      ExecuteSession;
+      Exit;
+    End;
   ErrorText := '';
   SystemPromptFile := '';
   Answered := False;
@@ -1633,6 +1676,12 @@ Begin
     Environment.Free;
     Args.Free;
   End;
+  PublishTurnEnd(ErrorText);
+End;
+
+{ The finished turn's text, usage and calls, then Done. ErrorText empty is an answer. }
+Procedure TAssistantClaudeRun.PublishTurnEnd(Const ErrorText: String);
+Begin
   EnterCriticalSection(Lock);
   Try
     If ErrorText = '' Then
@@ -1661,6 +1710,257 @@ Begin
     NoteEvent(aekError, ErrorText, '', '', False)
   Else
     NoteEvent(aekTurnEnded, Latest.Content);
+End;
+
+{ One stream-json line without its line ending: the transport adds its own and refuses a frame that holds one. }
+Function MessageFrame(Const MessageLine: String): String;
+Begin
+  Result := MessageLine;
+  While (Result <> '') And (Result[Length(Result)] In [#10, #13]) Do
+    SetLength(Result, Length(Result) - 1);
+End;
+
+{ Worker side of BeginNextTurn: a new stream and events file for the turn. The init event came once, at the start
+  of the program, so its billing source is kept. }
+Procedure TAssistantClaudeRun.StartNextTurn(Const EventsFile: String);
+Var
+  Billing: String;
+Begin
+  Billing := Stream.KeySource;
+  ClearClaudeStream(Stream);
+  Stream.KeySource := Billing;
+  EnterCriticalSection(Lock);
+  Try
+    FreeAndNil(Events);
+    Events := TAssistantEventLog.Create(EventsFile);
+    NotedStarts := 0;
+    NotedDone.Clear;
+    PublishedToolRevision := 0;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  NoteEvent(aekTurnStarted, Settings.Model);
+End;
+
+{ One program for many turns. Each turn is one user message line and ends at its result event; the program then
+  waits for the next line. Cancel, the turn limit, or the program ending stops it, and a turn in progress then fails
+  with that reason. A turn that ran a tool is never sent again here: recovery decides that, as for a single turn. }
+Procedure TAssistantClaudeRun.ExecuteSession;
+Var
+  Args, Environment, Steers: TStringList;
+  Transport: TAssistantCodexTransport;
+  ErrorText, SystemPromptFile, Frame, NextLine, NextEvents, Detail: String;
+  TurnStarted: QWord;
+  Busy, Got: Boolean;
+  I: Integer;
+Begin
+  ErrorText := '';
+  SystemPromptFile := '';
+  Busy := True;
+  Transport := Nil;
+  Args := TStringList.Create;
+  Environment := TStringList.Create;
+  Steers := TStringList.Create;
+  NoteEvent(aekTurnStarted, Settings.Model);
+  Try
+    Try
+      If IsCancelled Then
+        ErrorText := 'Cancelled.'
+      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) And
+        ((Trim(Settings.SystemPrompt) = '') Or
+         WriteClaudeTempFile('lazarus-claude-system-', Trim(Settings.SystemPrompt), SystemPromptFile, ErrorText)) Then
+        Begin
+          AppendClaudeTurnArguments(Settings.Model, Settings.Effort, Settings.SessionId, Settings.Resume, Args);
+          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, SystemPromptFile, Args);
+          Args.Add('--input-format');
+          Args.Add('stream-json');
+          BuildClaudeEnvironment(Environment);
+          Transport := TAssistantCodexTransport.Create(ClaudeSessionWriteTimeoutMs, 'Claude Code',
+            ClaudeSessionMaxFrameBytes, ClaudeSessionMaxQueueBytes);
+          If Not Transport.Start(Settings.Executable, Settings.WorkingDirectory, Args, Environment) Then
+            ErrorText := ClaudeStartFailureText(Transport.LastError)
+          Else
+            Begin
+              ProcessStarted;
+              Transport.Queue(MessageFrame(Prompt));
+              TurnStarted := GetTickCount64;
+              While True Do
+                Begin
+                  If IsCancelled Then
+                    Begin
+                      ErrorText := 'Cancelled.';
+                      Break;
+                    End;
+                  Transport.Poll;
+                  Got := False;
+                  While Transport.TakeFrame(Frame) Do
+                    Begin
+                      Got := True;
+                      ReceiveLine(Frame);
+                      If Busy And Stream.Finished Then
+                        Begin
+                          If ClaudeTurnOutcome(Stream, 0, '', Detail) Then
+                            Detail := '';
+                          PublishTurnEnd(Detail);
+                          Busy := False;
+                        End;
+                    End;
+                  If Transport.LastError <> '' Then
+                    Begin
+                      { The program ended. While idle that only ends the session; during a turn it is the turn's error. }
+                      If Busy Then
+                        If (Not ClaudeTurnOutcome(Stream, Transport.ExitCode, Transport.StderrTail, ErrorText)) And
+                          (ErrorText = 'Claude Code did not complete the turn.') Then
+                          ErrorText := Transport.LastError;
+                      Break;
+                    End;
+                  If Busy And (GetTickCount64 - TurnStarted >= QWord(Settings.TimeoutMs)) Then
+                    Begin
+                      ErrorText := 'Claude Code did not finish within the turn limit.';
+                      Break;
+                    End;
+                  NextLine := '';
+                  NextEvents := '';
+                  Steers.Clear;
+                  EnterCriticalSection(Lock);
+                  Try
+                    If Busy Then
+                      Begin
+                        Steers.AddStrings(SteerLines);
+                        SteerLines.Clear;
+                      End
+                    Else If PendingLine <> '' Then
+                      Begin
+                        NextLine := PendingLine;
+                        NextEvents := PendingEventsFile;
+                        PendingLine := '';
+                        PendingEventsFile := '';
+                      End;
+                  Finally
+                    LeaveCriticalSection(Lock);
+                  End;
+                  For I := 0 To Steers.Count - 1 Do
+                    Transport.Queue(MessageFrame(Steers[I]));
+                  If NextLine <> '' Then
+                    Begin
+                      StartNextTurn(NextEvents);
+                      Transport.Queue(MessageFrame(NextLine));
+                      TurnStarted := GetTickCount64;
+                      Busy := True;
+                    End;
+                  If Not Got Then
+                    Sleep(5);
+                End;
+            End;
+        End;
+      If (ErrorText = 'Cancelled.') Or IsCancelled Then
+        ErrorText := 'Cancelled.';
+    Except
+      On Error: Exception Do
+        If IsCancelled Then
+          ErrorText := 'Cancelled.'
+        Else If Error.Message <> '' Then
+          ErrorText := Error.Message
+        Else
+          ErrorText := Error.ClassName;
+    End;
+  Finally
+    { Stop ends the program and everything it started. }
+    If Assigned(Transport) Then
+      Transport.Stop;
+    FreeAndNil(Transport);
+    If SystemPromptFile <> '' Then
+      DeleteFile(SystemPromptFile);
+    Steers.Free;
+    Environment.Free;
+    Args.Free;
+  End;
+  EnterCriticalSection(Lock);
+  Try
+    Ended := True;
+    { A turn waiting to start never ran: it fails like a program that did not start. }
+    If PendingLine <> '' Then
+      Begin
+        PendingLine := '';
+        Busy := True;
+        If ErrorText = '' Then
+          ErrorText := 'Claude Code ended before the turn started.';
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  If Busy Then
+    Begin
+      If ErrorText = '' Then
+        ErrorText := 'Claude Code did not complete the turn.';
+      PublishTurnEnd(ErrorText);
+    End;
+End;
+
+Function TAssistantClaudeRun.KeepsSession: Boolean;
+Begin
+  EnterCriticalSection(Lock);
+  Try
+    Result := Settings.Session And (Not Ended) And (Not IsCancelled);
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+End;
+
+Function TAssistantClaudeRun.CanContinue(Const TurnSettings: TClaudeTurnSettings): Boolean;
+Begin
+  Result := KeepsSession And TurnSettings.Session And (TurnSettings.Executable = Settings.Executable) And
+    (TurnSettings.Model = Settings.Model) And (TurnSettings.Effort = Settings.Effort) And
+    (TurnSettings.ToolScope = Settings.ToolScope) And (TurnSettings.WorkingDirectory = Settings.WorkingDirectory) And
+    (TurnSettings.MCPConfigFile = Settings.MCPConfigFile) And (TurnSettings.SessionId = Settings.SessionId) And
+    (TurnSettings.SessionId <> '');
+End;
+
+Function TAssistantClaudeRun.BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+Begin
+  Result := False;
+  If MessageLine = '' Then
+    Exit;
+  EnterCriticalSection(Lock);
+  Try
+    If (Not Settings.Session) Or Ended Or IsCancelled Or (Not Latest.Done) Or (PendingLine <> '') Then
+      Exit;
+    PendingLine := MessageLine;
+    PendingEventsFile := EventsFile;
+    { The new turn is visible at once, so a poll before the worker takes it does not see the last turn's end. }
+    Latest.Content := '';
+    Latest.ErrorText := '';
+    Latest.ToolCalls := 0;
+    Latest.Tools := Nil;
+    Latest.Thinking := '';
+    Latest.Denials := 0;
+    Latest.UsageState := ClaudeUsageUnavailable;
+    Latest.InputTokens := 0;
+    Latest.OutputTokens := 0;
+    Latest.CachedInputTokens := 0;
+    Latest.HasCached := False;
+    Latest.Done := False;
+    SteerLines.Clear;
+    Result := True;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+End;
+
+Function TAssistantClaudeRun.Steer(Const MessageLine: String): Boolean;
+Begin
+  Result := False;
+  If MessageLine = '' Then
+    Exit;
+  EnterCriticalSection(Lock);
+  Try
+    If (Not Settings.Session) Or Ended Or IsCancelled Or Latest.Done Then
+      Exit;
+    SteerLines.Add(MessageLine);
+    Result := True;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Initialization
