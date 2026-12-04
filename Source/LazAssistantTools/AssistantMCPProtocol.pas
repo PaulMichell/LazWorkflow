@@ -32,6 +32,8 @@ Type
 
 Const
   MCPServerName = 'lazarus';
+  { The _meta key under which Claude Code sends its tool_use id with tools/call. }
+  MCPToolUseIdKey = 'claudecode/toolUseId';
   MCPServerVersion = '1.0';
   { Used when initialize names no version. }
   MCPDefaultProtocolVersion = '2025-06-18';
@@ -198,10 +200,24 @@ Begin
     Result := Id.AsJSON;
 End;
 
+{ Claude Code sends its own tool_use id with each call (captured from 2.1.330). It is the id the stream's tool_use
+  block has, so the trace, the broker and a phone approval name one call. Another client has none. }
+Function MCPToolUseId(Params: TJSONObject): String;
+Var
+  Meta: TJSONData;
+Begin
+  Result := '';
+  If Not Assigned(Params) Then
+    Exit;
+  Meta := Params.Find('_meta');
+  If (Meta Is TJSONObject) And (TJSONObject(Meta).Find(MCPToolUseIdKey) Is TJSONString) Then
+    Result := Trim(TJSONObject(Meta).Get(MCPToolUseIdKey, ''));
+End;
+
 Function CallTool(Id: TJSONData; Params: TJSONObject; Const ToolsJSON: String; Executor: TMCPToolExecutor): String;
 Var
   Arguments: TJSONData;
-  ArgumentText, Tool, ResultText, ErrorText, Shown: String;
+  ArgumentText, Tool, ResultText, ErrorText, Shown, CallId: String;
   Images: TMCPToolImages;
   Content: TJSONArray;
   Succeeded: Boolean;
@@ -237,7 +253,11 @@ Begin
   ErrorText := '';
   Images := Nil;
   Try
-    Succeeded := Executor(Tool, ArgumentText, MCPCallIdText(Id), ResultText, ErrorText, Images);
+    CallId := MCPToolUseId(Params);
+    { Without Claude's id the JSON-RPC id stands in. It restarts with each session, so it is only unique for one. }
+    If CallId = '' Then
+      CallId := MCPCallIdText(Id);
+    Succeeded := Executor(Tool, ArgumentText, CallId, ResultText, ErrorText, Images);
   Except
     On E: Exception Do
       Begin

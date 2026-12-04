@@ -30,6 +30,7 @@ Type
     Calls: Integer;
     LastTool: String;
     LastArguments: String;
+    LastCallId: String;
     Function Run(Const Tool, Arguments, CallId: String; Out ResultText, ErrorText: String; Out Images: TMCPToolImages): Boolean;
   End;
 
@@ -46,6 +47,7 @@ Function TToolProbe.Run(Const Tool, Arguments, CallId: String; Out ResultText, E
 Begin
   Inc(Calls);
   LastTool := Tool;
+  LastCallId := CallId;
   LastArguments := Arguments;
   ResultText := '';
   ErrorText := '';
@@ -192,7 +194,8 @@ Begin
     Check('initialize keeps its id', SameId(Response, Request));
     Body := TJSONObject(Response.Find('result'));
     Check('initialize has a result', Body Is TJSONObject);
-    Check('initialize echoes the protocol version', Body.Get('protocolVersion', '') = '2025-06-18');
+    { The version Claude Code 2.1.330 sent in the recorded request. }
+    Check('initialize echoes the protocol version', Body.Get('protocolVersion', '') = '2025-11-25');
     Check('initialize offers tools', Body.FindPath('capabilities.tools') Is TJSONObject);
     Check('initialize offers nothing else', TJSONObject(Body.Find('capabilities')).Count = 1);
     Check('initialize names the server lazarus', Body.FindPath('serverInfo.name').AsString = MCPServerName);
@@ -232,6 +235,11 @@ Begin
     Check('tools/call keeps its id', SameId(Response, Request));
     Check('tools/call runs the executor once', Probe.Calls = 1);
     Check('tools/call uses the catalogue name', Probe.LastTool = 'read_file');
+    Check('tools/call passes Claude''s tool_use id as the call id', Probe.LastCallId = 'toolu_01BfV7xMWgn2ag3GtRzbmFoX');
+    Response.Free;
+    Response := Answer('{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file",' +
+      '"arguments":{"path":"Main.pas"}}}', HasBody);
+    Check('a call without Claude''s id uses the JSON-RPC id', Probe.LastCallId = '7');
     Check('tools/call passes the arguments object', StringReplace(Probe.LastArguments, ' ', '', [rfReplaceAll]) = '{"path":"Main.pas"}');
     Content := TJSONArray(Response.FindPath('result.content'));
     Check('tools/call returns one content item', (Content Is TJSONArray) And (Content.Count = 1));
@@ -347,7 +355,7 @@ Begin
 
   Check('an empty catalogue lists no tools',
     MCPHandleMessage(Recorded('tools/list'), '[]', @Probe.Run, ResponseText) And
-    (StringReplace(ResponseText, ' ', '', [rfReplaceAll]) = '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'));
+    (StringReplace(ResponseText, ' ', '', [rfReplaceAll]) = '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'));
   Response := Answer(Recorded('tools/list'), HasBody);
   Try
     Check('MCPToolsListResult matches tools/list', MCPToolsListResult(BrokerTools) = Response.Find('result').AsJSON);
