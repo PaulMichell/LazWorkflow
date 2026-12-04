@@ -7,6 +7,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.LinkProperties
+import android.net.wifi.WifiInfo
+import android.os.Build
 import okhttp3.Dns
 import okhttp3.Interceptor
 import java.net.InetAddress
@@ -25,6 +27,50 @@ fun selectWifiIndex(networks: List<RouteFacts>): Int {
   return networks.indexOfFirst { it.wifi && !it.vpn }
 }
 
+/**
+ * Association identity for one Network. Signal strength is not included:
+ * an RSSI tick must not cancel a long poll, and a BSSID or band change must.
+ */
+data class RouteIdentity(
+  val handle: Long,
+  val bssid: String,
+  val frequencyMhz: Int,
+  val addresses: String
+)
+
+/** A redacted or missing station address is not an association id. */
+fun usableBssid(raw: String?): String {
+  val value = raw?.trim()?.lowercase().orEmpty()
+  if (value.isEmpty() || value == "02:00:00:00:00:00" || value == "00:00:00:00:00:00") return ""
+  return value
+}
+
+/**
+ * True when [next] is a different association or address than [previous].
+ * An unknown BSSID or frequency is not treated as a change by itself.
+ */
+fun routeIdentityChanged(previous: RouteIdentity, next: RouteIdentity): Boolean {
+  if (previous.handle != next.handle) return true
+  if (next.bssid.isNotEmpty() && previous.bssid != next.bssid) return true
+  if (next.frequencyMhz != 0 && previous.frequencyMhz != 0 && previous.frequencyMhz != next.frequencyMhz) return true
+  if (previous.addresses.isNotEmpty() && next.addresses.isNotEmpty() && previous.addresses != next.addresses) return true
+  return false
+}
+
+/** BSSID and frequency come from transport info. Below API 29 both stay unknown. */
+fun routeIdentity(network: Network, caps: NetworkCapabilities?, addresses: String): RouteIdentity {
+  val info = if (Build.VERSION.SDK_INT >= 29) caps?.transportInfo as? WifiInfo else null
+  return RouteIdentity(network.networkHandle, usableBssid(info?.bssid), info?.frequency ?: 0, addresses)
+}
+
+private fun formatAddresses(linkProperties: LinkProperties?): String {
+  return linkProperties?.linkAddresses
+    ?.mapNotNull { it.address?.hostAddress }
+    ?.sorted()
+    ?.joinToString(",")
+    .orEmpty()
+}
+
 /** Binds one newly created socket. A no-op bind leaves the process default route. */
 fun interface WifiSample {
   fun bind(socket: Socket)
@@ -32,9 +78,12 @@ fun interface WifiSample {
 
 /**
  * Reads ConnectivityManager on every bind. There is no remembered Network:
- * a callback is not the source of the route.
+ * a callback is not the source of the route. The association map only decides
+ * whether a capabilities update is a roam rather than a signal-strength tick.
  */
 class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
+  private val seenAssociations = HashMap<Long, RouteIdentity>()
+
   override fun bind(socket: Socket) {
     val network = sample() ?: return
     network.bindSocket(socket)
@@ -43,8 +92,22 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
   fun observeChanges(onChange: () -> Unit): AutoCloseable {
     val callback = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) = onChange()
-      override fun onLost(network: Network) = onChange()
-      override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onChange()
+      override fun onLost(network: Network) {
+        synchronized(seenAssociations) { seenAssociations.remove(network.networkHandle) }
+        onChange()
+      }
+      override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+        remember(network, linkProperties)
+        onChange()
+      }
+      override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+        val next = routeIdentity(network, networkCapabilities, linkAddresses(network))
+        val wake = synchronized(seenAssociations) {
+          val previous = seenAssociations.put(network.networkHandle, next)
+          previous != null && routeIdentityChanged(previous, next)
+        }
+        if (wake) onChange()
+      }
     }
     val request = NetworkRequest.Builder()
       .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -52,6 +115,26 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
       .build()
     connectivity.registerNetworkCallback(request, callback)
     return AutoCloseable { connectivity.unregisterNetworkCallback(callback) }
+  }
+
+  private fun remember(network: Network, linkProperties: LinkProperties?) {
+    val caps = try {
+      connectivity.getNetworkCapabilities(network)
+    } catch (error: Exception) {
+      null
+    }
+    synchronized(seenAssociations) {
+      seenAssociations[network.networkHandle] = routeIdentity(network, caps, formatAddresses(linkProperties))
+    }
+  }
+
+  private fun linkAddresses(network: Network): String {
+    val properties = try {
+      connectivity.getLinkProperties(network)
+    } catch (error: Exception) {
+      null
+    }
+    return formatAddresses(properties)
   }
 
   /** The Wi-Fi network visible now, or null. allNetworks is the snapshot; a callback would cache it. */
