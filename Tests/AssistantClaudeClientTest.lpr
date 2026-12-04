@@ -12,9 +12,12 @@ Uses
   {$IFDEF UNIX}
   cthreads, BaseUnix,
   {$ENDIF}
+  {$IFDEF WINDOWS}
+  Windows, Process,
+  {$ENDIF}
   Interfaces, Classes, SysUtils, LazFileUtils, fpjson, jsonparser, AssistantConversation, AssistantClaudeClient,
   AssistantClaudeStream, AssistantClaudeInput,
-  AssistantImages, ClaudeCaptureSupport;
+  AssistantImages, ClaudeCaptureSupport, ProcessSession;
 
 Const
   UsageFixture = '{"result":"fixture answer","usage":{"input_tokens":9,"output_tokens":3,"cost":1.25}}';
@@ -273,6 +276,129 @@ Begin
 End;
 
 { The desktop app keeps Claude Code off PATH. A planted tree checks version and finished-download selection. }
+{$IFDEF WINDOWS}
+Function CommandLineToArgvW(CommandLine: PWideChar; Out Count: Integer): PPWideChar; StdCall; External 'shell32.dll';
+
+{ How a Windows program reads its arguments: the C runtime rules, which CommandLineToArgvW implements. }
+Procedure SplitWindowsCommandLine(Const CommandLine: UnicodeString; Words: TStrings);
+Var
+  List: PPWideChar;
+  Count, I: Integer;
+Begin
+  Words.Clear;
+  List := CommandLineToArgvW(PWideChar(CommandLine), Count);
+  If List = Nil Then
+    Exit;
+  Try
+    For I := 0 To Count - 1 Do
+      Words.Add(UTF8Encode(UnicodeString(List[I])));
+  Finally
+    LocalFree(HLOCAL(List));
+  End;
+End;
+
+{ Child half of the round trip: each argument after the flag, as hex so nothing is lost on the way back. }
+Procedure EchoArgumentsAndHalt;
+Var
+  Words: TStringList;
+  I, J: Integer;
+  Line: String;
+Begin
+  Words := TStringList.Create;
+  Try
+    SplitWindowsCommandLine(GetCommandLineW, Words);
+    For I := 2 To Words.Count - 1 Do
+      Begin
+        Line := '';
+        For J := 1 To Length(Words[I]) Do
+          Line := Line + IntToHex(Ord(Words[I][J]), 2);
+        WriteLn('arg:', Line);
+      End;
+  Finally
+    Words.Free;
+  End;
+  Halt(0);
+End;
+{$ENDIF}
+
+{ An argument that has quotes, backslashes or newlines reaches the program unchanged. FPC's own quoting does not
+  escape a quote, so a harness prompt or a path ending in a backslash used to split. }
+Procedure TestWindowsArguments;
+Const
+  Samples: Array[0..9] Of String = ('plain', '', 'two words', 'say "hi"', 'C:\dir\', 'C:\dir with space\',
+    'a\\"b', '--tools=', 'line one'#13#10'line "two"', 'caf'#$C3#$A9' \"');
+Var
+  Args, Words: TStringList;
+  I: Integer;
+  {$IFDEF WINDOWS}
+  Child: TProcess;
+  Output: TStringList;
+  Hex, ErrorText: String;
+  J: Integer;
+  {$ENDIF}
+Begin
+  Check('a plain argument is not quoted', QuoteWindowsArgument('plain') = 'plain');
+  Check('an empty argument is quoted', QuoteWindowsArgument('') = '""');
+  Check('a quote is escaped', QuoteWindowsArgument('say "hi"') = '"say \"hi\""');
+  Check('backslashes before the closing quote are doubled', QuoteWindowsArgument('C:\dir with space\') =
+    '"C:\dir with space\\"');
+  Check('backslashes not before a quote are kept', QuoteWindowsArgument('C:\a\b') = 'C:\a\b');
+  Args := TStringList.Create;
+  Words := TStringList.Create;
+  Try
+    For I := Low(Samples) To High(Samples) Do
+      Args.Add(Samples[I]);
+    {$IFDEF WINDOWS}
+    SplitWindowsCommandLine(UnicodeString(WindowsCommandLine('C:\Program Files\x\claude.exe', Args)), Words);
+    Check('the C runtime reads back the program and every argument', Words.Count = Args.Count + 1);
+    If Words.Count = Args.Count + 1 Then
+      Begin
+        Check('the program path with a space is one word', Words[0] = 'C:\Program Files\x\claude.exe');
+        For I := 0 To Args.Count - 1 Do
+          Check('argument ' + IntToStr(I) + ' reads back unchanged', Words[I + 1] = Args[I]);
+      End;
+    { A real child: TProcess with AssignProcessArguments, read back by the child itself. }
+    Child := TProcess.Create(Nil);
+    Output := TStringList.Create;
+    Try
+      Child.Executable := ParamStr(0);
+      Child.Options := [poUsePipes, poWaitOnExit, poNoConsole];
+      Args.Insert(0, '--echo-arguments');
+      Check('a child gets its arguments', AssignProcessArguments(Child, Args, ErrorText) And (ErrorText = ''));
+      Args.Delete(0);
+      Child.Execute;
+      Output.LoadFromStream(Child.Output);
+      Check('the child read every argument', Output.Count = Args.Count);
+      For I := 0 To Args.Count - 1 Do
+        If I < Output.Count Then
+          Begin
+            Hex := '';
+            For J := 1 To Length(Args[I]) Do
+              Hex := Hex + IntToHex(Ord(Args[I][J]), 2);
+            Check('the child read argument ' + IntToStr(I) + ' unchanged', Output[I] = 'arg:' + Hex);
+          End;
+    Finally
+      Output.Free;
+      Child.Free;
+    End;
+    { Over the limit: refused before CreateProcessW, with the reason. }
+    Child := TProcess.Create(Nil);
+    Try
+      Child.Executable := ParamStr(0);
+      Args.Clear;
+      Args.Add('--append-system-prompt=' + StringOfChar('x', WindowsCommandLineMaxChars));
+      Check('an over-long command line is refused with the limit',
+        (Not AssignProcessArguments(Child, Args, ErrorText)) And (Pos('32766', ErrorText) > 0));
+    Finally
+      Child.Free;
+    End;
+    {$ENDIF}
+  Finally
+    Words.Free;
+    Args.Free;
+  End;
+End;
+
 { The harness prompt with a skill body is longer than a Windows command line, so it goes in a file. }
 Procedure TestSystemPromptFile;
 Var
@@ -460,6 +586,10 @@ Var
   ChildPid: Integer;
   {$ENDIF}
 Begin
+  {$IFDEF WINDOWS}
+  If ParamStr(1) = '--echo-arguments' Then
+    EchoArgumentsAndHalt;
+  {$ENDIF}
   Check('usage fixture records input tokens', ParseClaudeTurnResult(UsageFixture, Turn, ErrorText) And
     (Turn.InputTokens = 9));
   Check('usage fixture records output tokens', Turn.OutputTokens = 3);
@@ -811,6 +941,7 @@ Begin
 
   TestClaudeDesktopDetect;
   TestSystemPromptFile;
+  TestWindowsArguments;
 
   Source := UnitSource;
   Check('client unit is available to scan', Source <> '');

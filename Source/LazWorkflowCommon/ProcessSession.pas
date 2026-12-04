@@ -16,7 +16,7 @@ Unit ProcessSession;
 Interface
 
 Uses
-  SysUtils, Process;
+  Classes, SysUtils, Process;
 
 /// Installs setsid on Unix, or poNewProcessGroup on Windows, before Execute.
 Function StartInOwnSession(Process: TProcess): Boolean;
@@ -30,6 +30,19 @@ Function ProcessStopRequested: Boolean;
 Procedure TerminateSession(Process: TProcess);
 /// True when the child died by signal. ExitCode is then 0 and is not a status.
 Function ProcessWasSignalled(Process: TProcess): Boolean;
+
+Const
+  { CreateProcessW's limit, including the terminating null. }
+  WindowsCommandLineMaxChars = 32767;
+
+/// One argument quoted so the Microsoft C runtime (CommandLineToArgvW) reads it back unchanged: backslashes are
+/// doubled only before a quote, embedded quotes are escaped, and an empty argument or one with white space is quoted.
+Function QuoteWindowsArgument(Const Argument: String): String;
+/// Executable and arguments as one Windows command line, each quoted by QuoteWindowsArgument.
+Function WindowsCommandLine(Const Executable: String; Args: TStrings): String;
+/// Gives Process its arguments. On Windows they are quoted here and TProcess's own quoting, which does not escape
+/// quotes, is switched off; a command line over WindowsCommandLineMaxChars is refused. Other hosts copy Args.
+Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;
 /// Sets O_NONBLOCK on a Unix pipe handle. Other hosts return false.
 Function SetPipeNonBlocking(Handle: THandle): Boolean;
 /// Asks Darwin not to raise SIGPIPE for writes to a pipe this process created. Other hosts return false.
@@ -194,6 +207,82 @@ Begin
   {$IFDEF UNIX}
   Result := Not WIFEXITED(Process.ExitStatus);
   {$ENDIF}
+End;
+
+Function QuoteWindowsArgument(Const Argument: String): String;
+Var
+  I, Backslashes: Integer;
+  NeedsQuotes: Boolean;
+Begin
+  NeedsQuotes := Argument = '';
+  For I := 1 To Length(Argument) Do
+    If Argument[I] In [' ', #9, #10, #11, #13, '"'] Then
+      NeedsQuotes := True;
+  If Not NeedsQuotes Then
+    Exit(Argument);
+  Result := '"';
+  Backslashes := 0;
+  For I := 1 To Length(Argument) Do
+    Case Argument[I] Of
+      '\':
+        Inc(Backslashes);
+      '"':
+        Begin
+          { Each backslash before a quote is doubled, and one more escapes the quote itself. }
+          Result := Result + StringOfChar('\', Backslashes * 2 + 1) + '"';
+          Backslashes := 0;
+        End;
+    Else
+      Begin
+        Result := Result + StringOfChar('\', Backslashes) + Argument[I];
+        Backslashes := 0;
+      End;
+    End;
+  { Backslashes before the closing quote are doubled so the quote still closes the argument. }
+  Result := Result + StringOfChar('\', Backslashes * 2) + '"';
+End;
+
+Function WindowsCommandLine(Const Executable: String; Args: TStrings): String;
+Var
+  I: Integer;
+Begin
+  Result := QuoteWindowsArgument(Executable);
+  If Assigned(Args) Then
+    For I := 0 To Args.Count - 1 Do
+      Result := Result + ' ' + QuoteWindowsArgument(Args[I]);
+End;
+
+Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;
+{$IFDEF WINDOWS}
+Var
+  I, Chars: Integer;
+{$ENDIF}
+Begin
+  Result := False;
+  ErrorText := '';
+  If Not Assigned(Process) Then
+    Exit;
+  Process.Parameters.Clear;
+  {$IFDEF WINDOWS}
+  { CreateProcessW counts UTF-16 units. }
+  Chars := Length(UnicodeString(WindowsCommandLine(Process.Executable, Args)));
+  If Chars >= WindowsCommandLineMaxChars Then
+    Begin
+      ErrorText := 'The command line is ' + IntToStr(Chars) + ' characters. Windows allows at most ' +
+        IntToStr(WindowsCommandLineMaxChars - 1) + '.';
+      Exit;
+    End;
+  { TProcess quotes an argument with a space only when it has no quote, and never escapes one. }
+  Process.SkipCommandLineQuotes := True;
+  Process.Executable := QuoteWindowsArgument(Process.Executable);
+  If Assigned(Args) Then
+    For I := 0 To Args.Count - 1 Do
+      Process.Parameters.Add(QuoteWindowsArgument(Args[I]));
+  {$ELSE}
+  If Assigned(Args) Then
+    Process.Parameters.Assign(Args);
+  {$ENDIF}
+  Result := True;
 End;
 
 Function SetPipeNonBlocking(Handle: THandle): Boolean;

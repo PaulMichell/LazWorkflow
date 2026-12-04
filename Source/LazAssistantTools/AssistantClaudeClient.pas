@@ -816,8 +816,12 @@ Begin
     Else
       ClaudeProcess.InputDescriptor.IOType := iotNull;
     {$ENDIF}
-    If Assigned(Args) Then
-      ClaudeProcess.Parameters.Assign(Args);
+    { After Executable: on Windows each argument and the program are quoted by the C runtime rules. }
+    If Not AssignProcessArguments(ClaudeProcess, Args, ErrorText) Then
+      Begin
+        ErrorText := 'Could not start Claude Code. ' + ErrorText;
+        Exit;
+      End;
     If Assigned(Environment) Then
       ClaudeProcess.Environment.Assign(Environment);
     { Own process group, so a stop also ends the commands and servers Claude Code started. }
