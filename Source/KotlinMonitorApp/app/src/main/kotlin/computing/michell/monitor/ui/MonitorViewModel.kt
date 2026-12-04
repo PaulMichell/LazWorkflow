@@ -277,7 +277,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun stop() {}
+  fun stop() {
+    viewModelScope.launch(Dispatchers.IO) { session.stop() }
+  }
 
   fun newConversation() {}
 

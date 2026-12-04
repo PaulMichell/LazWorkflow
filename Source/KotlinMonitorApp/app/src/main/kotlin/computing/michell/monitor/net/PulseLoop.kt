@@ -1,24 +1,17 @@
 package computing.michell.monitor.net
 
-/* One pulse coroutine. No pause flag, no terminal flag, no replaced latch.
-   (c) 2026 Michell Computing.
-
-   A second phone has its own token; this loop does not stop because another
-   client is watching. Backoff is 1, 2, 4 and 8 seconds with jitter, then
-   15 seconds. A touch, a foreground return, a Wi-Fi change or Reconnect
-   cancels that wait. Unpaired, pin mismatch and Stopped do not retry until
-   a new pairing, an accepted pin, or start(). */
+/* Cancellable long polling and link freshness (c) 2026 Michell Computing. */
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -28,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl
@@ -74,7 +68,8 @@ data class PulseMessage(
   val epoch: String,
   val rev: Long,
   val json: String,
-  val at: Long
+  val at: Long,
+  val receivedAtMs: Long = System.currentTimeMillis()
 )
 
 sealed class PulseFetch {
@@ -88,6 +83,8 @@ sealed class PulseFetch {
 
 fun interface PulseSource {
   fun fetch(query: PulseQuery): PulseFetch
+
+  fun fetch(query: PulseQuery, register: (Call) -> Boolean): PulseFetch = fetch(query)
 }
 
 interface PulseClock {
@@ -100,7 +97,7 @@ class SystemPulseClock : PulseClock {
   private val lock = ReentrantLock()
   private val arrived = lock.newCondition()
 
-  override fun now(): Long = System.currentTimeMillis()
+  override fun now(): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 
   override fun wake() {
     lock.withLock { arrived.signalAll() }
@@ -109,9 +106,8 @@ class SystemPulseClock : PulseClock {
   override fun delayUntil(deadline: Long, cancel: () -> Boolean) {
     lock.withLock {
       while (!cancel() && now() < deadline) {
-        val left = deadline - now()
-        if (left <= 0L) return
-        arrived.await(left.coerceAtMost(50L), TimeUnit.MILLISECONDS)
+        if (deadline == Long.MAX_VALUE) arrived.await()
+        else arrived.await((deadline - now()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
       }
     }
   }
@@ -142,7 +138,7 @@ class VirtualClock(start: Long = 0L) : PulseClock {
 
   override fun delayUntil(deadline: Long, cancel: () -> Boolean) {
     lock.withLock {
-      while (!cancel() && time < deadline) arrived.await(5, TimeUnit.MILLISECONDS)
+      while (!cancel() && time < deadline) arrived.await()
     }
   }
 }
@@ -154,17 +150,22 @@ class PulseLoop(
 ) : AutoCloseable {
   private val states = MutableStateFlow<LinkState>(LinkState.Stopped)
   val state: StateFlow<LinkState> = states.asStateFlow()
-  private val pulseFlow = MutableSharedFlow<PulseMessage>(replay = 1, extraBufferCapacity = 8)
+  private val pulseFlow = MutableSharedFlow<PulseMessage>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   val pulses: SharedFlow<PulseMessage> = pulseFlow.asSharedFlow()
 
-  var intervalMs: Long = PulseIntervalDefaultMs
+  @Volatile var intervalMs: Long = PulseIntervalDefaultMs
 
-  private val nudgeCount = AtomicInteger()
+  private val gate = Any()
   @Volatile private var running = false
-  @Volatile private var failureIndex = 0
-  @Volatile private var lastPulseAt: Long? = null
-  @Volatile private var epoch = ""
-  @Volatile private var rev = 0L
+  @Volatile private var changes = 0L
+  @Volatile private var nudges = 0L
+  private var generation = 0L
+  private var closed = false
+  private var activeCall: Call? = null
+  private var failureIndex = 0
+  private var epoch = ""
+  private var rev = 0L
+  private val retiredEpochs = mutableSetOf<String>()
   @Volatile private var token = ""
   private val threads = Executors.newFixedThreadPool(2) { runnable ->
     Thread(runnable, "PulseLoop").apply { isDaemon = true }
@@ -177,105 +178,150 @@ class PulseLoop(
     scope.launch { runInterruptible { watchFreshness() } }
   }
 
-  fun start() {
-    if (states.value is LinkState.Unpaired || states.value is LinkState.PinMismatch) return
-    running = true
-    if (states.value is LinkState.Stopped) states.value = LinkState.Retrying(clock.now())
-    clock.wake()
+  fun start() = synchronized(gate) {
+    if (closed || running || states.value is LinkState.Unpaired || states.value is LinkState.PinMismatch) return
+    resumePolling()
   }
 
-  /** Bearer token for the next pulse. Does not leave Unpaired or pin mismatch. */
-  fun useToken(value: String) {
+  /** A credential change invalidates any request already using the old token. */
+  fun useToken(value: String) = synchronized(gate) {
+    if (token == value) return
     token = value
+    invalidateRequest()
+    wakeRetry()
   }
 
-  fun disconnect() {
+  fun disconnect() = synchronized(gate) {
     running = false
+    invalidateRequest()
     if (states.value !is LinkState.Unpaired && states.value !is LinkState.PinMismatch) {
       states.value = LinkState.Stopped
     }
-    clock.wake()
+    signalChange()
   }
 
   /** Nothing to watch in the background stops the loop. A live run does not. */
   fun background(watching: Boolean) {
-    if (watching) return
-    disconnect()
+    if (!watching) disconnect()
   }
 
   fun touch() = nudge()
 
-  fun foreground() = nudge()
+  fun foreground() = synchronized(gate) {
+    if (!running) return
+    if (states.value is LinkState.Retrying) invalidateRequest()
+    wakeRetry()
+  }
 
-  fun wifiChanged() = nudge()
+  fun wifiChanged() = synchronized(gate) {
+    if (!running) return
+    invalidateRequest()
+    states.value = LinkState.Retrying(clock.now())
+    signalChange()
+  }
 
   fun reconnect() = nudge()
 
   /** Leaves Unpaired. A pin mismatch stays until [acceptPin]. */
-  fun pairedAgain(newToken: String = token) {
-    token = newToken
-    if (states.value !is LinkState.Unpaired) return
-    running = true
-    failureIndex = 0
-    states.value = LinkState.Retrying(clock.now())
-    clock.wake()
+  fun pairedAgain(newToken: String = token) = synchronized(gate) {
+    useToken(newToken)
+    if (closed || states.value !is LinkState.Unpaired) return
+    resumePolling()
   }
 
   /** Leaves pin mismatch. Unpaired stays until [pairedAgain]. */
-  fun acceptPin() {
-    if (states.value !is LinkState.PinMismatch) return
-    running = true
-    failureIndex = 0
-    states.value = LinkState.Retrying(clock.now())
-    clock.wake()
+  fun acceptPin() = synchronized(gate) {
+    if (closed || states.value !is LinkState.PinMismatch) return
+    resumePolling()
   }
 
   override fun close() {
-    running = false
+    synchronized(gate) {
+      if (closed) return
+      closed = true
+      disconnect()
+    }
     scope.cancel()
     clock.wake()
     dispatcher.close()
   }
 
-  private fun nudge() {
-    val phase = states.value
-    if (!running || phase is LinkState.Stopped || phase is LinkState.Unpaired || phase is LinkState.PinMismatch) return
-    nudgeCount.incrementAndGet()
+  private fun resumePolling() {
+    failureIndex = 0
+    running = true
+    states.value = LinkState.Retrying(clock.now())
+    signalChange()
+  }
+
+  private fun invalidateRequest() {
+    generation++
+    activeCall?.cancel()
+    activeCall = null
+    nudges++
+  }
+
+  private fun signalChange() {
+    changes++
     clock.wake()
   }
 
-  private fun halted(): Boolean {
-    if (!running) return true
-    return states.value is LinkState.Unpaired || states.value is LinkState.PinMismatch
+  private fun wakeRetry() {
+    nudges++
+    clock.wake()
+  }
+
+  private fun nudge() = synchronized(gate) {
+    if (running) wakeRetry()
   }
 
   private fun loop() {
     while (scope.isActive) {
-      if (halted()) {
-        clock.delayUntil(Long.MAX_VALUE) { !halted() }
+      if (!running) {
+        clock.delayUntil(Long.MAX_VALUE) { running || !scope.isActive }
         continue
       }
-      val seen = nudgeCount.get()
+      val (requestGeneration, seen, query) = synchronized(gate) {
+        if (!running) return@synchronized null
+        Triple(generation, nudges, PulseQuery(rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token))
+      } ?: continue
       val result = try {
-        source.fetch(PulseQuery(rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token))
+        source.fetch(query) { call ->
+          synchronized(gate) {
+            if (requestGeneration != generation || !running) false
+            else {
+              activeCall = call
+              true
+            }
+          }
+        }
       } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
       } catch (error: Exception) {
         classifyPulseFailure(error)
       }
-      val waitUntil = apply(clock.now(), result) ?: continue
-      clock.delayUntil(waitUntil) { nudgeCount.get() != seen || halted() }
+      val waitUntil = synchronized(gate) {
+        if (requestGeneration != generation || !running) return@synchronized null
+        activeCall = null
+        val accepted = if (result is PulseFetch.Ok &&
+          (result.epoch in retiredEpochs || (result.epoch == epoch && result.rev < rev))) PulseFetch.Status(502)
+        else result
+        apply(clock.now(), accepted).also { signalChange() }
+      } ?: continue
+      clock.delayUntil(waitUntil) { nudges != seen || !running || !scope.isActive }
     }
   }
 
   private fun watchFreshness() {
     while (scope.isActive) {
-      val at = lastPulseAt
-      val until = if (at == null || states.value !is LinkState.Connected) Long.MAX_VALUE else at + ConnectedWindowMs + 1L
-      clock.delayUntil(until) { lastPulseAt != at || states.value !is LinkState.Connected }
-      val pulseAt = lastPulseAt ?: continue
-      if (states.value is LinkState.Connected && clock.now() - pulseAt > ConnectedWindowMs) {
-        states.value = LinkState.Retrying(clock.now())
+      val (seen, deadline) = synchronized(gate) {
+        val phase = states.value as? LinkState.Connected
+        changes to (phase?.let { it.at + ConnectedWindowMs + 1L } ?: Long.MAX_VALUE)
+      }
+      clock.delayUntil(deadline) { changes != seen || !scope.isActive }
+      synchronized(gate) {
+        if (scope.isActive && changes == seen && deadline != Long.MAX_VALUE && clock.now() >= deadline) {
+          states.value = LinkState.Retrying(clock.now())
+        }
       }
     }
   }
@@ -284,8 +330,10 @@ class PulseLoop(
     when (result) {
       is PulseFetch.Ok -> {
         failureIndex = 0
-        lastPulseAt = now
-        if (result.epoch.isNotEmpty()) epoch = result.epoch
+        if (result.epoch != epoch) {
+          if (epoch.isNotEmpty()) retiredEpochs.add(epoch)
+          epoch = result.epoch
+        }
         rev = result.rev
         states.value = LinkState.Connected(now)
         pulseFlow.tryEmit(PulseMessage(epoch, rev, result.json, now))
@@ -320,6 +368,18 @@ fun classifyPulseFailure(error: Throwable): PulseFetch {
 
 fun requestPulse(
   client: OkHttpClient, url: HttpUrl, query: PulseQuery, onPinMismatch: (String) -> Unit = {}
+): PulseFetch = requestPulse(client, url, query, { true }, onPinMismatch)
+
+fun httpPulseSource(client: OkHttpClient, url: HttpUrl, onPinMismatch: (String) -> Unit): PulseSource =
+  object : PulseSource {
+    override fun fetch(query: PulseQuery): PulseFetch = requestPulse(client, url, query, onPinMismatch)
+
+    override fun fetch(query: PulseQuery, register: (Call) -> Boolean): PulseFetch =
+      requestPulse(client, url, query, register, onPinMismatch)
+  }
+
+private fun requestPulse(
+  client: OkHttpClient, url: HttpUrl, query: PulseQuery, register: (Call) -> Boolean, onPinMismatch: (String) -> Unit
 ): PulseFetch {
   val target = url.newBuilder()
     .addPathSegments("v4/pulse")
@@ -331,7 +391,12 @@ fun requestPulse(
   val builder = Request.Builder().url(target).header("Connection", "close").get()
   if (query.token.isNotEmpty()) builder.header("Authorization", "Bearer ${query.token}")
   return try {
-    client.newCall(builder.build()).execute().use { response ->
+    val call = client.newCall(builder.build())
+    if (!register(call)) {
+      call.cancel()
+      return PulseFetch.Reset
+    }
+    call.execute().use { response ->
       when (response.code) {
         401, 403 -> PulseFetch.Unauthorized(response.code)
         200 -> decodePulse(response.body?.string().orEmpty())

@@ -6,6 +6,7 @@ package computing.michell.monitor.ui
 
 import android.app.Application
 import android.net.ConnectivityManager
+import android.util.Log
 import computing.michell.monitor.WatchBridge
 import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.data.openMonitorDatabase
@@ -22,12 +23,12 @@ import computing.michell.monitor.net.mismatchFingerprint
 import computing.michell.monitor.net.requestMonitorHello
 import computing.michell.monitor.net.requestPairing
 import computing.michell.monitor.net.PulseLoop
-import computing.michell.monitor.net.PulseSource
+import computing.michell.monitor.net.PulseMessage
+import computing.michell.monitor.net.httpPulseSource
 import computing.michell.monitor.net.SyncEngine
 import computing.michell.monitor.net.WifiRoute
 import computing.michell.monitor.net.WifiSample
 import computing.michell.monitor.net.WifiSocketFactory
-import computing.michell.monitor.net.requestPulse
 import computing.michell.monitor.ui.model.MonitorLimits
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
 import okhttp3.HttpUrl
 import java.util.concurrent.atomic.AtomicReference
@@ -68,6 +69,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private val needsPairing = mutableSetOf<HttpUrl>()
   private var target: HttpUrl? = null
   private var loop: PulseLoop? = null
+  private var wifiObserver: AutoCloseable? = null
   private var transport: MonitorHttp? = null
   private var sync: SyncEngine? = null
   private var commands: CommandSender? = null
@@ -76,6 +78,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   fun sendPrompt(text: String): String = commands?.send(text).orEmpty()
 
   fun runPlan(): String = commands?.runPlan().orEmpty()
+
+  fun stop(): String = commands?.stop().orEmpty()
 
   fun stopPlan(): String = commands?.stopPlan().orEmpty()
 
@@ -136,7 +140,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           throw PairingFailure("Could not read the saved pairing.")
         }
         val replace = replacementPin.isNotEmpty() || url in needsPairing
-        val sockets = wifiSockets()
+        val route = application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute)
+        val sockets = WifiSocketFactory(route ?: WifiSample { })
         val credentials = if (record.paired && !replace) {
           record
         } else {
@@ -164,7 +169,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
         }
         if (credentials == record && code != null) savePairing(store, credentials)
         needsPairing.remove(url)
-        attach(url, http, credentials.token, scope)
+        attach(url, http, credentials.token, scope, route)
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
@@ -235,15 +240,9 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     database.close()
   }
 
-  private fun wifiSockets(): WifiSocketFactory {
-    val connectivity = application.getSystemService(ConnectivityManager::class.java)
-    val sample: WifiSample = if (connectivity == null) WifiSample { } else WifiRoute(connectivity)
-    return WifiSocketFactory(sample)
-  }
-
-  private fun attach(url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope) {
+  private fun attach(url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?) {
     val presented = AtomicReference("")
-    val created = PulseLoop(PulseSource { query -> requestPulse(http.pulse, url, query, presented::set) })
+    val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
     val sender = CommandSender(database, http.commands, url, endpoint, token, onSaveQuestion = { question ->
@@ -252,13 +251,21 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     sender.noteLink(false)
     created.useToken(token)
     loop = created
+    wifiObserver = try {
+      route?.observeChanges(created::wifiChanged)
+    } catch (error: RuntimeException) {
+      Log.w("RemoteMonitor", "Could not observe Wi-Fi changes", error)
+      null
+    }
     transport = http
     WatchBridge.attach(created)
     sync = engine
     commands = sender
     paired = true
+    val commandPulses = Channel<PulseMessage>(Channel.CONFLATED)
     scope.launch {
       created.state.collect { state ->
+        sender.linkUp = state is LinkState.Connected
         linkState.value = state
         when (state) {
           LinkState.Unpaired -> {
@@ -272,17 +279,21 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           }
           else -> Unit
         }
-        withContext(Dispatchers.IO) { sender.noteLink(state is LinkState.Connected) }
       }
     }
     scope.launch {
       created.pulses.collect { message ->
-        engine.onPulse(message.json)
+        seenState.value = message.receivedAtMs
         pulseState.value = message.json
-        seenState.value = message.at
         connectingState.value = false
+        commandPulses.trySend(message)
         WatchBridge.publish(message.json)
-        withContext(Dispatchers.IO) { sender.onPulse(message.json) }
+        engine.onPulse(message.json)
+      }
+    }
+    scope.launch(Dispatchers.IO) {
+      for (message in commandPulses) {
+        if (created.state.value is LinkState.Connected) sender.onPulse(message.json)
       }
     }
     created.start()
@@ -295,6 +306,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     pulseState.value = ""
     seenState.value = 0L
     val current = loop
+    current?.close()
+    runCatching { wifiObserver?.close() }
+    wifiObserver = null
+    commands?.linkUp = false
     WatchBridge.detach(current)
     val oldTransport = transport
     transport = null
@@ -307,7 +322,6 @@ class MonitorSession(private val application: Application) : AutoCloseable {
         }
       }
     }
-    current?.close()
     loop = null
     sync?.close()
     sync = null

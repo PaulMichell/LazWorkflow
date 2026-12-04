@@ -5,10 +5,12 @@ package computing.michell.monitor.net
 
 import java.util.ArrayDeque
 import java.util.Random
+import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -194,7 +196,9 @@ class PulseLoopTest {
       server.enqueue(MockResponse().setResponseCode(503).setBody("{\"reason\":\"no_session\"}"))
       server.enqueue(MockResponse().setResponseCode(403).setBody("{\"reason\":\"revoked\"}"))
       server.enqueue(MockResponse().setResponseCode(401).setBody("{\"reason\":\"auth\"}"))
-      server.enqueue(MockResponse().setBody("{\"epoch\":\"abc\",\"rev\":12,\"status\":{}}"))
+      val invalidBodies = listOf("", "{", """{"epoch":"abc","rev":12,"status":{}}""")
+      for (body in invalidBodies) server.enqueue(MockResponse().setBody(body))
+      server.enqueue(MockResponse().setBody(ValidPulse))
       val url = server.url("/").newBuilder().encodedPath("/").build()
       val base = "http://${server.hostName}:${server.port}/".toHttpUrl()
       val denied = requestPulse(client, base, PulseQuery(0, "", 250, "secret-token"))
@@ -203,6 +207,9 @@ class PulseLoopTest {
       assertTrue(revoked is PulseFetch.Unauthorized && revoked.code == 403)
       val unknown = requestPulse(client, base, PulseQuery(0, "", 250, "secret-token"))
       assertTrue(unknown is PulseFetch.Unauthorized && unknown.code == 401)
+      for (body in invalidBodies) {
+        assertEquals("Invalid envelope: $body", PulseFetch.Status(502), requestPulse(client, base, PulseQuery(0, "", 250, "")))
+      }
       val ok = requestPulse(client, base, PulseQuery(3, "old", 250, "secret-token"))
       assertTrue(ok is PulseFetch.Ok)
       assertEquals("abc", (ok as PulseFetch.Ok).epoch)
@@ -213,6 +220,30 @@ class PulseLoopTest {
       assertEquals(url.host, server.hostName)
     } finally {
       client.dispatcher.executorService.shutdown()
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun disconnectCancelsASilentRequestAndRestartCanPublish() {
+    val server = MockWebServer()
+    server.start()
+    server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+    server.enqueue(MockResponse().setBody(ValidPulse))
+    server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+    val client = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build()
+    val loop = PulseLoop(httpPulseSource(client, server.url("/")) {})
+    try {
+      loop.start()
+      assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null)
+      loop.disconnect()
+      assertEquals(LinkState.Stopped, loop.state.value)
+      assertTrue(loop.pulses.replayCache.isEmpty())
+      loop.start()
+      await("fresh request after cancellation") { loop.pulses.replayCache.lastOrNull()?.rev == 12L }
+      assertTrue(loop.state.value is LinkState.Connected)
+    } finally {
+      loop.close()
       server.shutdown()
     }
   }
@@ -268,6 +299,8 @@ class PulseLoopTest {
     }
   }
 }
+
+private const val ValidPulse = """{"epoch":"abc","rev":12,"status":{},"conversation":{},"plan":{}}"""
 
 private class ScriptedPulse(private val script: ArrayDeque<PulseFetch>) : PulseSource {
   var calls = 0

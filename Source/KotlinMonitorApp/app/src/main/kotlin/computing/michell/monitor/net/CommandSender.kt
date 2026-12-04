@@ -53,7 +53,7 @@ class CommandSender(
   private val onSaveQuestion: (SaveQuestion) -> Unit = {},
   private val onResult: (CommandResult) -> Unit = {}
 ) {
-  var linkUp: Boolean = true
+  @Volatile var linkUp: Boolean = true
 
   private val dao = database.monitor()
   private val lock = ReentrantLock()

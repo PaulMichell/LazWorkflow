@@ -47,6 +47,12 @@ class MonitorHttp(
     return OkHttpClient.Builder()
       .dispatcher(okhttp3.Dispatcher())
       .socketFactory(sockets)
+      .apply {
+        if (sockets is WifiSocketFactory) {
+          dns(sockets.dns)
+          addInterceptor(sockets.routing)
+        }
+      }
       .sslSocketFactory(ssl, trust)
       .hostnameVerifier { _, _ -> true }
       .proxy(Proxy.NO_PROXY)

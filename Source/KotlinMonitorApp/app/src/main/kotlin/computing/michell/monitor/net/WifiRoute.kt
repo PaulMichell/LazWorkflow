@@ -1,14 +1,14 @@
 package computing.michell.monitor.net
 
-/* Wi-Fi bind sampled at each socket, not cached from a callback (c) 2026 Michell Computing.
-
-   A desk LAN often has no upstream internet and is not the validated default
-   route. A VPN is not the bind. The factory asks again for every socket so a
-   roam is seen on the next request instead of waiting for a callback. */
+/* Private LAN routing for monitor HTTP calls (c) 2026 Michell Computing. */
 
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.LinkProperties
+import okhttp3.Dns
+import okhttp3.Interceptor
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -38,6 +38,20 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
   override fun bind(socket: Socket) {
     val network = sample() ?: return
     network.bindSocket(socket)
+  }
+
+  fun observeChanges(onChange: () -> Unit): AutoCloseable {
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = onChange()
+      override fun onLost(network: Network) = onChange()
+      override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = onChange()
+    }
+    val request = NetworkRequest.Builder()
+      .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+      .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+      .build()
+    connectivity.registerNetworkCallback(request, callback)
+    return AutoCloseable { connectivity.unregisterNetworkCallback(callback) }
   }
 
   /** The Wi-Fi network visible now, or null. allNetworks is the snapshot; a callback would cache it. */
@@ -73,6 +87,28 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
  * createSocket asks the sample again. It does not keep the previous Network.
  */
 class WifiSocketFactory(private val sample: WifiSample) : SocketFactory() {
+  private class CallRoute(val network: Network?)
+  private val callRoute = ThreadLocal<CallRoute>()
+
+  internal val dns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+      callRoute.get()?.network?.getAllByName(hostname)?.toList() ?: Dns.SYSTEM.lookup(hostname)
+  }
+
+  internal val routing = Interceptor { chain ->
+    val route = sample as? WifiRoute
+    if (route == null) chain.proceed(chain.request())
+    else {
+      callRoute.set(CallRoute(route.sample()))
+      try {
+        // A pooled socket from the old route would bypass this call's network selection.
+        chain.proceed(chain.request().newBuilder().header("Connection", "close").build())
+      } finally {
+        callRoute.remove()
+      }
+    }
+  }
+
   override fun createSocket(): Socket = open()
 
   override fun createSocket(host: String, port: Int): Socket {
@@ -103,7 +139,13 @@ class WifiSocketFactory(private val sample: WifiSample) : SocketFactory() {
 
   private fun open(): Socket {
     val socket = Socket(Proxy.NO_PROXY)
-    sample.bind(socket)
-    return socket
+    val route = callRoute.get()
+    try {
+      if (route == null) sample.bind(socket) else route.network?.bindSocket(socket)
+      return socket
+    } catch (error: Exception) {
+      runCatching { socket.close() }
+      throw error
+    }
   }
 }
