@@ -156,6 +156,11 @@ Begin
   Check('openai-compatible still draws', AssistantCapabilityDelivered('openai-compatible', acImageOutput));
   Check('openai-compatible cannot steer', Not AssistantCanSteer('openai-compatible'));
   Check('claude can steer its kept program', AssistantCanSteer('claude'));
+  Check('claude takes its harness prompt from a file, never the command line',
+    AssistantPromptDelivery('claude') = apdPromptFile);
+  Check('chatgpt takes developer instructions', AssistantPromptDelivery('codex') = apdDeveloperInstructions);
+  Check('grok takes a system message', AssistantPromptDelivery('grok') = apdSystemMessage);
+  Check('an unknown backend takes a system message', AssistantPromptDelivery('none') = apdSystemMessage);
   Check('grok can steer', AssistantCanSteer('grok'));
   Check('codex can steer', AssistantCanSteer('codex'));
   Check('claude steer sentence', AssistantCapabilitySentence('claude', acSteer) =

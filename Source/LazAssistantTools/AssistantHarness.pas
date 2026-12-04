@@ -67,11 +67,6 @@ Function AssistantImageOutputPromptSection: String;
 Function AssistantCannotWriteImagesLine: String;
 /// The developerInstructions a ChatGPT turn attaches: the harness prompt, without the image sentence Grok appends.
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
-Const
-  { Tagged skill bodies a new Claude session receives in full. A larger body is loaded with read_skill when needed:
-    each plan item starts a new session, and a 59 KB skill is about 15,000 tokens every time. }
-  ClaudeSkillBodyBudgetBytes = 16384;
-
 /// The harness prompt a new Claude session receives. Same builder as Grok: policy, mode overlay, skills and
 /// AGENTS.md. Claude cannot run a child or write an image, so those two offers stay out.
 Function ClaudeHarnessPrompt(Mode: TAssistantMode): String;
@@ -80,7 +75,7 @@ Implementation
 
 Uses
   LazFileUtils, fpjson, jsonparser, WorkflowLog, LCLVersion, AssistantPlan,
-  AssistantConnections, AssistantConfig, AssistantTools;
+  AssistantConnections, AssistantConfig, AssistantTools, AssistantCapabilities;
 
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
 Var
@@ -124,8 +119,9 @@ Begin
       Root := ProjectAssistantConversation.ProjectRoot;
     PlanRel := GetActivePlanRelativePath;
     If Assigned(WorkflowAssistantHarness) Then
+      { The budget is the backend's own (AssistantClaudeBackend): a larger tagged body is loaded with read_skill. }
       Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, False, False,
-        ClaudeSkillBodyBudgetBytes);
+        AssistantSkillBodyBudget('claude'));
   Finally
     Names.Free;
   End;

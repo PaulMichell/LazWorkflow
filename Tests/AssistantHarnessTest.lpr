@@ -12,7 +12,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, AssistantConversation, AssistantConnections,
-  AssistantSkills, AssistantHarness, AssistantConfig, AssistantPlan, WorkflowSettings;
+  AssistantSkills, AssistantHarness, AssistantConfig, AssistantPlan, WorkflowSettings, AssistantCapabilities;
 
 Var
   FailCount: Integer;
@@ -179,7 +179,10 @@ Begin
     Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '', False, False, 10);
     Check('chat has no read_skill, so the budget does not apply there',
       (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0) And (Pos('skill not attached', Prompt) = 0));
-    Check('Claude''s budget keeps a 59 KB skill out of the prompt', ClaudeSkillBodyBudgetBytes < 59000);
+    Check('Claude''s registered budget keeps a 59 KB skill out of the prompt',
+      (AssistantSkillBodyBudget('claude') > 0) And (AssistantSkillBodyBudget('claude') < 59000));
+    Check('Grok and ChatGPT attach every tagged body', (AssistantSkillBodyBudget('grok') = 0) And
+      (AssistantSkillBodyBudget('codex') = 0));
     Names.Clear;
     Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '');
     Check('chat names general chat', Pos('general chat', Prompt) > 0);

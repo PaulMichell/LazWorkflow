@@ -63,6 +63,10 @@ Begin
   Info.ReadyKind := erRuntimeAndModel;
   { Claude Code keeps the session. A recap is only for a session it no longer has. }
   Info.Continuity := acoRuntimeSession;
+  { --append-system-prompt-file: the prompt with a skill body is longer than a Windows command line. }
+  Info.PromptDelivery := apdPromptFile;
+  { A new session per plan item would otherwise pay for a 59 KB skill every time; read_skill loads it on demand. }
+  Info.SkillBodyBudgetBytes := 16384;
   RegisterAssistantBackend(Info);
   RegisterConnectionConfig('claude', @ApplyClaudeConfig, @CollectClaudeConfig);
 End;

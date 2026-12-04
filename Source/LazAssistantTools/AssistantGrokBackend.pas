@@ -65,6 +65,8 @@ Begin
   Info.ReadyKind := erSignedIn;
   { The service keeps the message array. This engine has no session id. }
   Info.Continuity := acoMessageHistory;
+  Info.PromptDelivery := apdSystemMessage;
+  Info.SkillBodyBudgetBytes := 0;
   RegisterAssistantBackend(Info);
   RegisterConnectionConfig('grok', @ApplyGrokConfig, @CollectGrokConfig);
 End;
