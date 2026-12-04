@@ -221,6 +221,7 @@ Implementation
 
 Uses
   SysUtils, Process, Pipes, FileUtil, LazFileUtils, DirectoryListing, fpjson, jsonparser, ProcessSession,
+  AssistantCodexTransport,
   AssistantMCPProtocol;
 
 Type
@@ -1010,6 +1011,8 @@ Begin
       commands and servers Claude Code started. }
     StartInOwnSession(ClaudeProcess);
     PreferBackgroundPriority(ClaudeProcess);
+    { The 1 KB default made Claude Code wait for each poll before writing more. }
+    ClaudeProcess.PipeBufferSize := TransportPipeBufferBytes;
     {$IF FPC_FULLVERSION >= 30301}
     { Last before Execute. Assigning Options resets every descriptor to a pipe, and on Windows StartInOwnSession
       adds poNewProcessGroup to Options: a prompt file set earlier became an empty pipe that never closed. }
