@@ -1569,6 +1569,15 @@ Begin
     Result.Content := Latest.Content;
     Result.Thinking := Latest.Thinking;
     Result.ErrorText := Latest.ErrorText;
+    { A program that never started has run nothing; one that started may have. }
+    If Latest.ErrorText = '' Then
+      Result.Fault := afkNone
+    Else If (Latest.ErrorText = 'Cancelled.') Or IsCancelled Then
+      Result.Fault := afkCancelled
+    Else If Not Latest.Started Then
+      Result.Fault := afkStartFailed
+    Else
+      Result.Fault := afkTurnFailed;
     Result.Done := Latest.Done;
     Result.ToolCount := Latest.ToolCalls;
     Result.ReplaySafe := Latest.ToolCalls = 0;

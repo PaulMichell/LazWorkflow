@@ -17,7 +17,7 @@ Uses
   {$ENDIF}
   Interfaces, Classes, SysUtils, LazFileUtils, fpjson, jsonparser, AssistantConversation, AssistantClaudeClient,
   AssistantClaudeStream, AssistantClaudeInput,
-  AssistantImages, ClaudeCaptureSupport, ProcessSession;
+  AssistantImages, ClaudeCaptureSupport, ProcessSession, AssistantEvents;
 
 Const
   UsageFixture = '{"result":"fixture answer","usage":{"input_tokens":9,"output_tokens":3,"cost":1.25}}';
@@ -478,9 +478,21 @@ Begin
     Check('a turn whose program ends starts', Run.BeginNextTurn(ClaudeUserMessageLine('DIE', None), ''));
     Snap := WaitDone;
     Check('a program that ends during a turn fails the turn', Snap.Done And (Snap.ErrorText <> ''));
+    Check('a program that ended after starting is a turn failure, not a start failure',
+      Run.TurnSnapshot.Fault = afkTurnFailed);
     Sleep(100);
     Check('an ended program is not kept', Not Run.KeepsSession);
     Check('an ended program takes no turn', Not Run.BeginNextTurn(ClaudeUserMessageLine('again', None), ''));
+  Finally
+    Run.Free;
+  End;
+  { A program that is not there never starts: recovery must not wait to retry it. }
+  Settings.Executable := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'no-such-dir' + PathDelim + 'claude.exe';
+  Run := TAssistantClaudeRun.Create(Settings, ClaudeUserMessageLine('hello', None));
+  Try
+    Snap := WaitDone;
+    Check('a missing program fails the turn', Snap.Done And (Snap.ErrorText <> ''));
+    Check('a missing program is a start failure', Run.TurnSnapshot.Fault = afkStartFailed);
   Finally
     Run.Free;
   End;

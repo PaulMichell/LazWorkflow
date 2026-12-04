@@ -59,8 +59,14 @@ Type
   End;
 
   { One shape for every backend. Tool steps are events, not a second array. }
+  { What kind of failure ended a turn, set by the backend so recovery does not read it from the wording.
+    afkStartFailed: the program never started, or refused before it did; the same command fails the same way, so it
+    is never retried. afkNone also means a backend that does not report a kind; recovery then reads the text. }
+  TAssistantFaultKind = (afkNone, afkStartFailed, afkCancelled, afkTurnFailed);
+
   TAssistantTurnSnapshot = Record
     Content, Thinking, Phase, ErrorText: String;
+    Fault: TAssistantFaultKind;
     Usage: TAssistantTurnUsage;
     Done: Boolean;
     { False once any tool has been requested. Recovery must not replay the turn. }

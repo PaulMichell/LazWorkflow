@@ -3180,6 +3180,9 @@ Begin
     End;
   TransportUsageHasReset := Usage.HasReset And (Usage.ConnectionId = FActiveConnectionId);
   TransportUsageResetsAt := Usage.ResetsAt;
+  { The backend's own kind first: a program that never started fails the same way again, whatever its wording. }
+  If Assigned(FClaudeRun) And (FClaudeRun.TurnSnapshot.Fault In [afkStartFailed, afkCancelled]) Then
+    Exit;
   Decision := ClassifyDroppedTransport(ErrorText, Body, FUserCancelled);
   If Decision.Action <> araRetryLastAction Then
     Exit;
