@@ -25,7 +25,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation,
-  AssistantTools, AssistantService, AssistantHarness, AssistantConfig, AssistantSkills, AssistantClaudeClient,
+  AssistantCapabilities, AssistantTools, AssistantService, AssistantHarness, AssistantConfig, AssistantSkills, AssistantClaudeClient,
   AssistantCodexClient, AssistantToolBroker, AssistantMCPBridge, AssistantMCPProtocol, AssistantWorkTarget,
   AssistantPlan, AssistantImages, WorkflowSettings;
 
@@ -727,6 +727,41 @@ Begin
   Result := IncludeTrailingPathDelimiter(Result);
 End;
 
+{ True when one of Names is Tool or ends with __Tool (an MCP name such as mcp__lazarus__todo_write). }
+Function OffersTool(Names: TStrings; Const Tool: String): Boolean;
+Var
+  I: Integer;
+Begin
+  Result := False;
+  For I := 0 To Names.Count - 1 Do
+    If (Names[I] = Tool) Or (Copy(Names[I], Length(Names[I]) - Length(Tool) - 1, MaxInt) = '__' + Tool) Then
+      Exit(True);
+End;
+
+{ The registry and the wire must agree (plan 6.5): a Native row is delivered, and an Absent row is never offered. A
+  row edited without the code, or the code without the row, fails here. }
+Procedure CheckMatrix(Const BackendId: String; Mode: TAssistantMode; Const Prompt: String; Names: TStrings);
+Var
+  Title: String;
+Begin
+  Title := BackendId + ' ' + AssistantModeToStr(Mode) + ': ';
+  If Mode <> amChat Then
+    Begin
+      Check(Title + 'the harness prompt is sent exactly when its row is Native',
+        AssistantCapabilityDelivered(BackendId, acHarnessPrompt) = (Pos('<work_policy>', Prompt) > 0));
+      Check(Title + 'skills and project rules are sent exactly when their row is Native',
+        AssistantCapabilityDelivered(BackendId, acSkillsAndAgents) =
+        ((Pos('<skills>', Prompt) > 0) And (Pos('<project_rules>', Prompt) > 0)));
+    End;
+  If Mode = amBuild Then
+    Check(Title + 'todo_write is offered exactly when its row is Native',
+      AssistantCapabilityDelivered(BackendId, acTodoWrite) = OffersTool(Names, 'todo_write'));
+  If Not AssistantCapabilityDelivered(BackendId, acImageOutput) Then
+    Check(Title + 'write_image is not offered while image output is Absent', Not OffersTool(Names, 'write_image'));
+  If Not AssistantCapabilityDelivered(BackendId, acSubagents) Then
+    Check(Title + 'spawn_subagent is not offered while subagents are Absent', Not OffersTool(Names, 'spawn_subagent'));
+End;
+
 Procedure CaptureMode(Service: TAssistantService; Mode: TAssistantMode);
 Var
   ModeName, GrokText, CodexText, ClaudeText, ErrorText: String;
@@ -746,18 +781,21 @@ Begin
     Check('Grok ' + ModeName + ' prompt is stable', GrokText = GrokPrompt(Service, Mode));
     Check('Grok ' + ModeName + ' tools are stable', Catalogue = AssistantParentToolsJson(Mode));
     CompareOne('Grok', ModeName, 'system', GrokText, GrokNames);
+    CheckMatrix('grok', Mode, GrokText, GrokNames);
 
     Catalogue := CodexDynamicToolsFromCatalogue(BuildAssistantToolsJsonForMode(Mode));
     AddNamesFromJson(Catalogue, CodexNames);
     RefuseWriteImage('ChatGPT ' + ModeName, CodexNames);
     CodexText := NormalizeAttached(CodexDeveloperInstructions(Mode));
     CompareOne('ChatGPT', ModeName, 'developer', CodexText, CodexNames);
+    CheckMatrix('codex', Mode, CodexText, CodexNames);
 
     CaptureClaude(Mode, True, ClaudeWith, ClaudeText);
     CaptureClaude(Mode, False, ClaudeWithout, ErrorText);
     Check('Claude ' + ModeName + ' attaches the same text either way', ClaudeText = ErrorText);
     ClaudeText := NormalizeAttached(ClaudeText);
     CompareClaude(ModeName, ClaudeText, ClaudeWith, ClaudeWithout);
+    CheckMatrix('claude', Mode, ClaudeText, ClaudeWith);
   Finally
     ClaudeWithout.Free;
     ClaudeWith.Free;
