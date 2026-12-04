@@ -3304,12 +3304,8 @@ Begin
         NoteClaudeHarnessDelivered(FClaudeSessionId);
         WorkflowLogger.Info('ProjectAssistant',
           'Claude Code stores the system prompt on the session''s first request. A later prompt change will not reach a resumed session.');
-        If Length(TurnSettings.SystemPrompt) > ClaudeFixtureAcceptedTextChars Then
-          WorkflowLogger.Info('ProjectAssistant',
-            'Claude append-system-prompt is ' + IntToStr(Length(TurnSettings.SystemPrompt)) +
-            ' characters. Fixtures in Tests/Fixtures/Claude show the program accepting up to ' +
-            IntToStr(ClaudeFixtureAcceptedTextChars) + ' characters. Project rules stay within ' +
-            IntToStr(AssistantAgentsMaxChars) + ' characters. The work policy is kept.');
+        WorkflowLogger.Info('ProjectAssistant', 'Claude system prompt is ' + IntToStr(Length(TurnSettings.SystemPrompt)) +
+          ' bytes, sent in a file with ' + ClaudeSystemPromptFileOption);
       End;
     FClaudeRun := TAssistantClaudeRun.Create(TurnSettings, LaunchText);
     SetStreamPhase(AssistantPhaseWaiting);

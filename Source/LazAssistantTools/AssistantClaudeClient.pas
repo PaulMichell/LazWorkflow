@@ -8,8 +8,8 @@ Unit AssistantClaudeClient;
   stream-json output, folded into TClaudeStreamState so the IDE sees text, tool calls, usage and the
   subscription's rate-limit windows while the turn runs. Outside Chat a turn reaches the IDE's Lazarus tools
   through the MCP server named in its config file. The first request of a session also receives the harness
-  prompt (policy, mode overlay, skills and AGENTS.md) via --append-system-prompt. Claude Code stores that
-  prompt and reuses it on resume. This client does not receive the assistant's own tool list or transcript
+  prompt (policy, mode overlay, skills and AGENTS.md) in a file named by --append-system-prompt-file, never on the
+  command line, which Windows limits to 32,767 characters. Claude Code stores that prompt and reuses it on resume. This client does not receive the assistant's own tool list or transcript
   compactor, and it never reads Claude sign-in files or sets a billing flag.
 
   Size note: over the 1000 line preference. The turn runner and the desktop-app executable
@@ -130,9 +130,8 @@ Const
     is not repeated in the conversation. }
   ClaudeReadImageNote = 'When the user should see which picture you looked at, open it with the Lazarus read_image ' +
     'tool rather than Read: read_image shows the picture in the conversation.';
-  { Longest line in Tests/Fixtures/Claude (mcp-image.jsonl). No fixture records a longer --append-system-prompt
-    than ClaudeReadImageNote. A longer harness prompt is reported and still sent. }
-  ClaudeFixtureAcceptedTextChars = 5560;
+  { The option that names the system prompt file. The prompt text is never an argument. }
+  ClaudeSystemPromptFileOption = '--append-system-prompt-file=';
 
 /// The claude program on PATH, the native install, or the copy kept by the Claude desktop app. Empty when none is there.
 Function DetectClaudeExecutable: String;
@@ -146,11 +145,13 @@ Function ClaudeToolScopeForMode(Mode: TAssistantMode): TAssistantWriteScope;
 /// True when the turn starts the Lazarus MCP server and appends the read-image note. Chat does not.
 Function ClaudeTurnUsesMCP(Mode: TAssistantMode): Boolean;
 /// Tool arguments that hold a turn to Scope. None has no tools. Every other scope reads with Claude Code's own
-/// Read, Grep and Glob and does everything else through the Lazarus tools in MCPConfigFile. SystemPrompt is the
-/// --append-system-prompt body. Empty sends none. The caller adds ClaudeReadImageNote when the Lazarus tools
-/// are loaded. An empty MCPConfigFile loads no server.
-Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPrompt: String;
+/// Read, Grep and Glob and does everything else through the Lazarus tools in MCPConfigFile. SystemPromptFile names
+/// the file that holds the appended system prompt. Empty sends none. The caller adds ClaudeReadImageNote when the
+/// Lazarus tools are loaded. An empty MCPConfigFile loads no server.
+Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPromptFile: String;
   Args: TStrings);
+/// Writes Text to a new owner-only file in the temporary directory. The caller deletes it. Prefix names the file.
+Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 /// True after this session id was given the harness prompt. A resume that returns false started before that.
 Procedure NoteClaudeHarnessDelivered(Const SessionId: String);
 Function ClaudeHarnessWasDelivered(Const SessionId: String): Boolean;
@@ -487,12 +488,10 @@ Begin
   Result := (SessionId <> '') And (HarnessSessions.IndexOf(SessionId) >= 0);
 End;
 
-Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPrompt: String;
+Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPromptFile: String;
   Args: TStrings);
 Const
   ReadTools = 'Read,Grep,Glob';
-Var
-  Prompt: String;
 Begin
   If Not Assigned(Args) Then
     Exit;
@@ -510,9 +509,9 @@ Begin
           Args.Add('--allowedTools=mcp__' + MCPServerName + '__*');
         End;
     End;
-  Prompt := Trim(SystemPrompt);
-  If Prompt <> '' Then
-    Args.Add('--append-system-prompt=' + Prompt);
+  { A path, not the text: the harness prompt with a skill body is longer than a Windows command line allows. }
+  If SystemPromptFile <> '' Then
+    Args.Add(ClaudeSystemPromptFileOption + SystemPromptFile);
   { Only the server named above, never one from the user's or the project's Claude Code settings. }
   Args.Add('--strict-mcp-config');
 End;
@@ -689,39 +688,35 @@ Begin
     End;
 End;
 
-{$IF FPC_FULLVERSION >= 30301}
-{ FPC 3.3.1 TProcess: once Input has been used, its stream owns the pipe and CloseInput no longer closes it, so
-  claude would wait for the end of the prompt until the turn limit. A file as standard input needs no close,
-  cannot block on a full pipe, and cannot raise SIGPIPE. }
-Function WritePromptFile(Const InputText: String; Out PromptFile, ErrorText: String): Boolean;
+Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 Var
   Identifier: TGUID;
   Handle: THandle;
   Offset, Written: Integer;
 Begin
   Result := False;
-  PromptFile := '';
+  FileName := '';
   ErrorText := '';
   If CreateGUID(Identifier) <> 0 Then
     Begin
       ErrorText := 'Could not prepare the prompt for Claude Code.';
       Exit;
     End;
-  PromptFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-claude-' +
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + Prefix +
     LowerCase(Copy(GUIDToString(Identifier), 2, 36)) + '.txt';
   { Owner-only. The prompt can hold project source. }
-  Handle := FileCreate(PromptFile, fmShareExclusive, &600);
+  Handle := FileCreate(FileName, fmShareExclusive, &600);
   If Handle = THandle(-1) Then
     Begin
       ErrorText := 'Could not prepare the prompt for Claude Code.';
-      PromptFile := '';
+      FileName := '';
       Exit;
     End;
   Try
     Offset := 1;
-    While Offset <= Length(InputText) Do
+    While Offset <= Length(Text) Do
       Begin
-        Written := FileWrite(Handle, InputText[Offset], Length(InputText) - Offset + 1);
+        Written := FileWrite(Handle, Text[Offset], Length(Text) - Offset + 1);
         If Written <= 0 Then
           Begin
             ErrorText := 'Could not prepare the prompt for Claude Code.';
@@ -734,10 +729,19 @@ Begin
     FileClose(Handle);
     If Not Result Then
       Begin
-        DeleteFile(PromptFile);
-        PromptFile := '';
+        DeleteFile(FileName);
+        FileName := '';
       End;
   End;
+End;
+
+{$IF FPC_FULLVERSION >= 30301}
+{ FPC 3.3.1 TProcess: once Input has been used, its stream owns the pipe and CloseInput no longer closes it, so
+  claude would wait for the end of the prompt until the turn limit. A file as standard input needs no close,
+  cannot block on a full pipe, and cannot raise SIGPIPE. }
+Function WritePromptFile(Const InputText: String; Out PromptFile, ErrorText: String): Boolean;
+Begin
+  Result := WriteClaudeTempFile('lazarus-claude-', InputText, PromptFile, ErrorText);
 End;
 {$ELSE}
 { False when the pipe is closed. An early exit closes it; the reason is then read from stderr. }
@@ -1356,11 +1360,12 @@ End;
 Procedure TAssistantClaudeRun.Execute;
 Var
   Args, Environment: TStringList;
-  StdoutText, StderrText, ErrorText: String;
+  StdoutText, StderrText, ErrorText, SystemPromptFile: String;
   ExitCode: Integer;
   Answered: Boolean;
 Begin
   ErrorText := '';
+  SystemPromptFile := '';
   Answered := False;
   Args := TStringList.Create;
   Environment := TStringList.Create;
@@ -1369,10 +1374,12 @@ Begin
     Try
       If IsCancelled Then
         ErrorText := 'Cancelled.'
-      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) Then
+      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) And
+        ((Trim(Settings.SystemPrompt) = '') Or
+         WriteClaudeTempFile('lazarus-claude-system-', Trim(Settings.SystemPrompt), SystemPromptFile, ErrorText)) Then
         Begin
           AppendClaudeTurnArguments(Settings.Model, Settings.Effort, Settings.SessionId, Settings.Resume, Args);
-          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, Settings.SystemPrompt, Args);
+          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, SystemPromptFile, Args);
           If Settings.StreamInput Then
             Begin
               Args.Add('--input-format');
@@ -1397,6 +1404,8 @@ Begin
           ErrorText := Error.ClassName;
     End;
   Finally
+    If SystemPromptFile <> '' Then
+      DeleteFile(SystemPromptFile);
     Environment.Free;
     Args.Free;
   End;

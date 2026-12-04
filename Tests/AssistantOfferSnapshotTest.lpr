@@ -451,9 +451,15 @@ Begin
       Attached := ClaudeHarnessPrompt(Mode) + LineEnding + LineEnding + ClaudeReadImageNote
     Else
       Attached := ClaudeHarnessPrompt(Mode);
-    AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, Attached, Args);
+    Attached := Trim(Attached);
+    { The turn writes the text to a file and passes only its name. The golden records the text. }
+    If Attached <> '' Then
+      AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, 'system-prompt.txt', Args)
+    Else
+      AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, '', Args);
     AddCommaNames(ArgumentValue(Args, '--tools='), Names);
-    Attached := ArgumentValue(Args, '--append-system-prompt=');
+    Check('Claude system prompt is named by a file', (Attached = '') =
+      (ArgumentValue(Args, ClaudeSystemPromptFileOption) = ''));
     If Not ClaudeTurnUsesMCP(Mode) Then
       Exit;
     Allowed := ArgumentValue(Args, '--allowedTools=');

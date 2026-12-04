@@ -273,6 +273,33 @@ Begin
 End;
 
 { The desktop app keeps Claude Code off PATH. A planted tree checks version and finished-download selection. }
+{ The harness prompt with a skill body is longer than a Windows command line, so it goes in a file. }
+Procedure TestSystemPromptFile;
+Var
+  Text, FileName, ErrorText, ReadBack: String;
+  Lines: TStringList;
+  I: Integer;
+Begin
+  Text := '';
+  For I := 1 To 2000 Do
+    Text := Text + 'Line ' + IntToStr(I) + ' with "quotes", a back\slash\ and text.' + LineEnding;
+  Check('the sample prompt is longer than a Windows command line', Length(Text) > 32767);
+  Check('a long system prompt is written to a file',
+    WriteClaudeTempFile('lazarus-claude-system-', Text, FileName, ErrorText) And (ErrorText = ''));
+  Check('the file is in the temporary directory with the prefix',
+    (Pos('lazarus-claude-system-', ExtractFileName(FileName)) = 1) And
+    (CompareFilenames(ExtractFilePath(FileName), IncludeTrailingPathDelimiter(GetTempDir(False))) = 0));
+  Lines := TStringList.Create;
+  Try
+    Lines.LoadFromFile(FileName);
+    ReadBack := Lines.Text;
+  Finally
+    Lines.Free;
+  End;
+  Check('the file holds the prompt unchanged', ReadBack = Text);
+  Check('the caller can delete the file', DeleteFile(FileName) And (Not FileExists(FileName)));
+End;
+
 Procedure TestClaudeDesktopDetect;
 Var
   Temporary, Root, DirectRoot, PartialRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
@@ -603,12 +630,13 @@ Begin
     For Scope In [awsReadOnly, awsMarkdown, awsProject] Do
       Begin
         Args.Clear;
-        AppendClaudeModeArguments(Scope, '/tmp/lazarus-mcp-x.json', ClaudeReadImageNote, Args);
+        AppendClaudeModeArguments(Scope, '/tmp/lazarus-mcp-x.json', '/tmp/lazarus-claude-system-x.txt', Args);
         Check('turns outside chat read with Claude Code and act through the Lazarus server', (Args.Count = 5) And
           (Args[0] = '--tools=Read,Grep,Glob') And (Args[1] = '--mcp-config=/tmp/lazarus-mcp-x.json') And
           (Args[2] = '--allowedTools=mcp__lazarus__*') And (Args[4] = '--strict-mcp-config'));
-        Check('a turn with the Lazarus tools is told in its system prompt to show pictures with read_image',
-          (Args[3] = '--append-system-prompt=' + ClaudeReadImageNote) And (Pos('read_image', ClaudeReadImageNote) > 0));
+        Check('the system prompt is named by a file, not passed as text',
+          (Args[3] = '--append-system-prompt-file=/tmp/lazarus-claude-system-x.txt') And
+          (Pos('--append-system-prompt=', Args.Text) = 0));
         Check('turns outside chat have no Claude Code edit, write or shell tool',
           (Pos('Edit', Args.Text) = 0) And (Pos('Write', Args.Text) = 0) And (Pos('Bash', Args.Text) = 0));
       End;
@@ -782,6 +810,7 @@ Begin
     (Length(Stream.Tools) = 1) And (Stream.Tools[0].Output = 'The picture follows.'));
 
   TestClaudeDesktopDetect;
+  TestSystemPromptFile;
 
   Source := UnitSource;
   Check('client unit is available to scan', Source <> '');
