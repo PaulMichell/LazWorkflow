@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl
@@ -172,8 +173,8 @@ class PulseLoop(
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
   init {
-    scope.launch { loop() }
-    scope.launch { watchFreshness() }
+    scope.launch { runInterruptible { loop() } }
+    scope.launch { runInterruptible { watchFreshness() } }
   }
 
   fun start() {
@@ -234,7 +235,6 @@ class PulseLoop(
     scope.cancel()
     clock.wake()
     dispatcher.close()
-    threads.shutdownNow()
   }
 
   private fun nudge() {
@@ -327,7 +327,8 @@ fun requestPulse(
     .addQueryParameter("epoch", query.epoch)
     .addQueryParameter("interval", query.intervalMs.toString())
     .build()
-  val builder = Request.Builder().url(target).get()
+  // The desktop can close the HTTP/1.1 socket after answering a pulse.
+  val builder = Request.Builder().url(target).header("Connection", "close").get()
   if (query.token.isNotEmpty()) builder.header("Authorization", "Bearer ${query.token}")
   return try {
     client.newCall(builder.build()).execute().use { response ->

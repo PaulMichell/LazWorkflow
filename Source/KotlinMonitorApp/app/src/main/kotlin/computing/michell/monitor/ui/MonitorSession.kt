@@ -296,13 +296,17 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     seenState.value = 0L
     val current = loop
     WatchBridge.detach(current)
-    transport?.let { http ->
-      for (client in listOf(http.pulse, http.reads, http.commands)) {
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
+    val oldTransport = transport
+    transport = null
+    if (oldTransport != null) {
+      // TLS socket cleanup can perform network I/O even after the attempt is cancelled.
+      CoroutineScope(Dispatchers.IO).launch {
+        for (client in listOf(oldTransport.pulse, oldTransport.reads, oldTransport.commands)) {
+          client.dispatcher.cancelAll()
+          client.connectionPool.evictAll()
+        }
       }
     }
-    transport = null
     current?.close()
     loop = null
     sync?.close()
