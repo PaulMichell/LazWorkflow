@@ -138,6 +138,12 @@ Function DetectClaudeExecutable: String;
 /// Newest Claude Code binary under a desktop data directory, or empty. The app stores it at
 /// <profile>/claude-code/<version>/<build>/claude, which is not on PATH.
 Function FindClaudeInDesktopData(Const DataRoot: String): String;
+/// The desktop-app profile that holds RuntimePath (the folder above claude-code), or empty when the path is not a
+/// copy kept by the desktop app.
+Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
+/// Saved while it is still there. A desktop-app copy that an update removed is found again in the same profile,
+/// and Moved is then true. A path the user chose anywhere else is returned unchanged, missing or not.
+Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
 /// The expanded path when it names an executable file, otherwise empty.
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;
 /// AssistantWriteScopeForMode. Kept so a Claude call site names the same map as Codex.
@@ -463,6 +469,43 @@ Begin
   If Result <> '' Then
     Exit;
   Result := FindClaudeNpmExecutable;
+End;
+
+Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
+Var
+  Marker: String;
+  At: Integer;
+Begin
+  Result := '';
+  If CompareFilenames(ExtractFileName(RuntimePath), ClaudeProgramFileName) <> 0 Then
+    Exit;
+  { <profile>/claude-code/<version>[/<build>]/claude. The last marker wins: a profile path may itself contain one. }
+  Marker := PathDelim + ClaudeDesktopCodeDirectory + PathDelim;
+  At := 0;
+  While Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt))) > 0 Do
+    At := At + Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt)));
+  If At > 1 Then
+    Result := Copy(RuntimePath, 1, At - 1);
+End;
+
+Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
+Var
+  Profile, Found: String;
+Begin
+  Moved := False;
+  Result := Saved;
+  If (Saved = '') Or FileIsExecutable(Saved) Then
+    Exit;
+  Profile := ClaudeDesktopProfileOf(Saved);
+  If Profile = '' Then
+    Exit;
+  { Only the same profile: another install or another user's copy is not a silent replacement. }
+  Found := FindClaudeInDesktopData(Profile);
+  If (Found <> '') And (CompareFilenames(Found, Saved) <> 0) Then
+    Begin
+      Result := Found;
+      Moved := True;
+    End;
 End;
 
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;

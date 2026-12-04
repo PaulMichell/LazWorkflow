@@ -491,6 +491,7 @@ End;
 Procedure TestClaudeDesktopDetect;
 Var
   Temporary, Root, DirectRoot, PartialRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
+  Moved: Boolean;
 
   Function Join(Const Parts: Array Of String): String;
   Var
@@ -614,6 +615,19 @@ Begin
     Plant(Only, False);
     Check('an unfinished build is used when it is the only one', FindClaudeInDesktopData(PartialRoot) = Only);
     Check('missing desktop data is empty', FindClaudeInDesktopData(Join([Root, 'missing'])) = '');
+    { A desktop-app update removes the saved version folder. }
+    Found := ResolveClaudeRuntime(Join([Root, 'claude_app', 'claude-code', '2.1.200', 'gone', BinaryName]), Moved);
+    Check('a removed desktop-app copy is found again in its profile', Moved And (Found = Newer));
+    Check('the profile is the folder above claude-code',
+      ClaudeDesktopProfileOf(Winner) = Join([Root, 'claude_app']));
+    Found := ResolveClaudeRuntime(Winner, Moved);
+    Check('a runtime that is still there is kept', (Not Moved) And (Found = Winner));
+    Found := ResolveClaudeRuntime(Join([Root, 'elsewhere', BinaryName]), Moved);
+    Check('a browsed path outside the desktop data is never replaced', (Not Moved) And
+      (Found = Join([Root, 'elsewhere', BinaryName])));
+    Check('a profile with no copy left stays missing',
+      (ResolveClaudeRuntime(Join([Root, 'empty', 'claude-code', '1.0.0', 'x', BinaryName]), Moved) =
+       Join([Root, 'empty', 'claude-code', '1.0.0', 'x', BinaryName])) And (Not Moved));
   Finally
     RemoveTree(Root);
     RemoveTree(DirectRoot);

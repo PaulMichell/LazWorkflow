@@ -2887,6 +2887,7 @@ Var
   Connections: TAssistantConnections;
   Item: TAssistantConnection;
   PreviousId: String;
+  RuntimeMoved: Boolean;
 Begin
   PreviousId := FActiveConnectionId;
   Try
@@ -2946,7 +2947,15 @@ Begin
         End
       Else If (FActiveBackend = 'claude') Then
         Begin
-          FClaudeRuntime := Item.Runtime;
+          { A desktop-app update replaces the versioned folder the saved path names. }
+          FClaudeRuntime := ResolveClaudeRuntime(Item.Runtime, RuntimeMoved);
+          If RuntimeMoved Then
+            Begin
+              WorkflowLogger.Info('ProjectAssistant', 'Claude Code moved from ' + Item.Runtime + ' to ' + FClaudeRuntime +
+                ' after a desktop app update. The connection now uses the new path.');
+              Item.Runtime := FClaudeRuntime;
+              Connections.Save;
+            End;
           FClaudeModel := Item.Model;
           { The approval setting reaches Claude turns through AssistantChatConfig, as for every backend. }
           FClaudeEffort := Item.ReasoningEffort;
