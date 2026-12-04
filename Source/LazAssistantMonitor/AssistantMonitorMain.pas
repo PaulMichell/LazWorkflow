@@ -22,13 +22,14 @@ Procedure RegisterAssistantMonitor;
 Procedure StopAssistantMonitorListener;
 Function StartAssistantMonitorListener(Out ErrorText: String): Boolean;
 Function AssistantMonitorListenerRunning: Boolean;
+Function AssistantMonitorStartError: String;
 
 Implementation
 
 Uses
-  Classes, Contnrs, Dialogs, LCLType, MenuIntf, IDECommands, WorkflowLog, AssistantMonitorForm, AssistantMonitorSettings,
-  AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation, AssistantPlan,
-  AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost;
+  Classes, Contnrs, Dialogs, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
+  AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
+  AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
@@ -38,6 +39,7 @@ Type
 Var
   RemoteMonitorCommand, StartCommand, StopCommand: TIDECommand;
   StoppingListener: Boolean;
+  ListenerStartError: String;
 
 Function HashText(Const Text: String): String;
 Var
@@ -158,7 +160,7 @@ End;
 
 Procedure StopAssistantMonitorListener;
 Begin
-  { WaitFor pumps the main thread. A second entry must not join the listen thread again. }
+  { A second entry must not join the listen thread again. }
   If StoppingListener Then
     Exit;
   StoppingListener := True;
@@ -166,9 +168,15 @@ Begin
     UnregisterMonitorFormCommands;
     StopMonitorHttps;
     StopMonitorSnapshot;
+    ListenerStartError := '';
   Finally
     StoppingListener := False;
   End;
+End;
+
+Function AssistantMonitorStartError: String;
+Begin
+  Result := ListenerStartError;
 End;
 
 Function StartAssistantMonitorListener(Out ErrorText: String): Boolean;
@@ -178,28 +186,38 @@ Var
 Begin
   Result := False;
   ErrorText := '';
-  If AssistantMonitorListenerRunning Then
-    Begin
-      Result := True;
+  Try
+    If AssistantMonitorListenerRunning Then
+      Begin
+        Result := True;
+        Exit;
+      End;
+    If Not LoadMonitorSettings(Settings, ErrorText) Then
       Exit;
-    End;
-  If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
-  If Not ResolveMonitorBind(Settings, Address, ErrorText) Then
-    Exit;
-  If (Settings.Port <= 0) Or (Settings.Port > 65535) Then
-    Begin
-      ErrorText := 'The monitor port is not valid.';
+    If Not ResolveMonitorBind(Settings, Address, ErrorText) Then
       Exit;
-    End;
-  SettleLegacyMonitorPairings(ErrorText);
-  If Assigned(ProjectAssistantConversation) Then
-    SetMonitorStoreRoot(ProjectAssistantConversation.ProjectRoot);
-  RegisterMonitorFormCommands;
-  StartMonitorSnapshot(TIdeSnapshotSource.Create);
-  Result := StartMonitorHttps(Address, Settings.Port, ErrorText);
-  If Not Result Then
-    StopMonitorSnapshot;
+    If (Settings.Port <= 0) Or (Settings.Port > 65535) Then
+      Begin
+        ErrorText := 'The monitor port is not valid.';
+        Exit;
+      End;
+    SettleLegacyMonitorPairings(ErrorText);
+    If Assigned(ProjectAssistantConversation) Then
+      SetMonitorStoreRoot(ProjectAssistantConversation.ProjectRoot);
+    RegisterMonitorFormCommands;
+    StartMonitorSnapshot(TIdeSnapshotSource.Create);
+    Result := StartMonitorHttps(Address, Settings.Port, ErrorText);
+    If Not Result Then
+      Begin
+        UnregisterMonitorFormCommands;
+        StopMonitorSnapshot;
+      End;
+  Finally
+    If Result Then
+      ListenerStartError := ''
+    Else
+      ListenerStartError := ErrorText;
+  End;
 End;
 
 Procedure ShowRemoteMonitor(Sender: TObject);
@@ -209,10 +227,17 @@ End;
 
 Procedure StartFromMenu(Sender: TObject);
 Var
+  Settings: TMonitorSettings;
   ErrorText: String;
 Begin
   If AssistantMonitorListenerRunning Then
     Exit;
+  If LoadMonitorSettings(Settings, ErrorText) Then
+    Begin
+      Settings.Enabled := True;
+      If Not SaveMonitorSettings(Settings, ErrorText) Then
+        WorkflowLogger.Warning('AssistantMonitor', 'listen enabled was not stored: ' + ErrorText);
+    End;
   If Not StartAssistantMonitorListener(ErrorText) Then
     MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
 End;
@@ -270,8 +295,13 @@ Var
   ErrorText: String;
 Begin
   RegisterRemoteMonitorMenu;
+  If (WorkflowSettingsDirectory = '') And Assigned(LazarusIDE) Then
+    SetWorkflowSettingsDirectory(LazarusIDE.GetPrimaryConfigPath);
   If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
+    Begin
+      WorkflowLogger.Warning('AssistantMonitor', 'monitor settings were not read: ' + ErrorText);
+      Exit;
+    End;
   If Not Settings.Enabled Then
     Exit;
   If Not StartAssistantMonitorListener(ErrorText) Then

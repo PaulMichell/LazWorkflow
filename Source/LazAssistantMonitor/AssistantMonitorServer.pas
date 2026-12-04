@@ -5,7 +5,10 @@ Unit AssistantMonitorServer;
   TFPHttpServer, threaded, with the minted DER certificate. Active blocks the
   caller, so the accept loop runs on its own thread. On Unix, SIGPIPE is ignored
   before listen: fphttpserver does not do that, and a dropped phone would
-  otherwise kill the IDE. }
+  otherwise kill the IDE. Stop closes the listening socket before the accept
+  thread is joined. TThread.WaitFor pumps the IDE message loop and can crash
+  shutdown while the port is still held. fphttpserver reports a failed bind as
+  the port number, so the operating-system error is read before listen. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -22,6 +25,8 @@ Procedure StopMonitorHttps;
 Function MonitorHttpsRunning: Boolean;
 Function MonitorHttpsAddress: String;
 Function MonitorHttpsPort: Integer;
+{ Empty when a listening socket can be created. Otherwise the reason bind would fail. }
+Function MonitorBindFailureText(Const Address: String; Port: Integer): String;
 
 Implementation
 
@@ -29,14 +34,21 @@ Uses
   {$IFDEF UNIX}
   BaseUnix, cthreads,
   {$ENDIF}
-  Classes, fpjson, fphttpserver, Sockets, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
+  {$IFDEF WINDOWS}
+  Windows,
+  {$ENDIF}
+  Classes, SyncObjs, fpjson, fphttpserver, ssockets, Sockets, openssl, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
   AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages, AssistantMonitorCommands, AssistantMonitorPair,
-  AssistantMonitorCodec,
+  AssistantMonitorCodec, AssistantMonitorSnapshot,
   AssistantMonitorApproval;
 
 Type
   TMonitorListenThread = Class(TThread)
     Server: TFPHttpServer;
+    ReadyEvent: TEvent;
+    Listening: Boolean;
+    StartupError: String;
+    Procedure AcceptIdle(Sender: TObject);
     Procedure Execute; Override;
   End;
 
@@ -49,6 +61,20 @@ Type
     Stopping: Boolean;
     Procedure HandleRequest(Sender: TObject; Var ARequest: TFPHTTPConnectionRequest;
       Var AResponse: TFPHTTPConnectionResponse);
+  End;
+
+  { Static call on a TInetServer. Close is protected and clears the descriptor after
+    closesocket, so the destructor does not close a number Windows may have reused. }
+  TListenSocketAccess = Class(TInetServer)
+  Public
+    Procedure ReleaseListen;
+  End;
+
+  TMonitorHttpServer = Class(TFPHttpServer)
+  Public
+    Procedure ReleaseListen;
+  Protected
+    Procedure CreateServerSocket; Override;
   End;
 
 Var
@@ -121,36 +147,6 @@ Begin
   Result := MonitorAuthorize(Token, Status, Body) = maAccepted;
 End;
 
-Function ReadFileBytes(Const Path: String; Out Data: TBytes; Out ErrorText: String): Boolean;
-Var
-  Stream: TFileStream;
-Begin
-  Result := False;
-  Data := Nil;
-  ErrorText := '';
-  If Not FileExists(Path) Then
-    Begin
-      ErrorText := 'Monitor certificate file is missing.';
-      Exit;
-    End;
-  Try
-    Stream := TFileStream.Create(Path, fmOpenRead Or fmShareDenyWrite);
-    Try
-      SetLength(Data, Stream.Size);
-      If Length(Data) > 0 Then
-        Stream.ReadBuffer(Data[0], Length(Data));
-    Finally
-      Stream.Free;
-    End;
-    Result := Length(Data) > 0;
-    If Not Result Then
-      ErrorText := 'Monitor certificate file is empty.';
-  Except
-    On E: Exception Do
-      ErrorText := E.Message;
-  End;
-End;
-
 Function NewEpoch: String;
 Var
   Guid: TGuid;
@@ -162,37 +158,139 @@ Begin
   Result := StringReplace(Result, '-', '', [rfReplaceAll]);
 End;
 
-Procedure WakeAccept(Const Address: String; Port: Integer);
+Function AddressInUse(Err: Integer): Boolean;
+Begin
+  {$IFDEF UNIX}
+  Result := Err = ESysEADDRINUSE;
+  {$ELSE}
+  { 10048 is WSAEADDRINUSE. 10013 is WSAEACCES, which Windows returns when this
+    socket sets SO_REUSEADDR and another program already holds the address. }
+  Result := (Err = 10048) Or (Err = 10013);
+  {$ENDIF}
+End;
+
+Function AddressNotLocal(Err: Integer): Boolean;
+Begin
+  {$IFDEF UNIX}
+  Result := Err = ESysEADDRNOTAVAIL;
+  {$ELSE}
+  Result := Err = 10049;
+  {$ENDIF}
+End;
+
+Function MonitorBindFailureText(Const Address: String; Port: Integer): String;
 Var
   Sock: TSocket;
-  Host: String;
   Addr: TInetSockAddr;
+  Reuse, Err: Integer;
 Begin
-  Host := Address;
-  If (Host = '') Or (Host = MonitorBindAllAddress) Then
-    Host := '127.0.0.1';
+  Result := '';
+  If (Address = '') Or (Port <= 0) Or (Port > 65535) Then
+    Begin
+      Result := 'The monitor bind address or port is not valid.';
+      Exit;
+    End;
   Sock := fpSocket(AF_INET, SOCK_STREAM, 0);
-  // fpSocket returns cint. Failure is -1. INVALID_SOCKET is Winsock-only.
   If Sock < 0 Then
-    Exit;
+    Begin
+      Result := 'Could not create a socket for ' + Address + ':' + IntToStr(Port) + '.';
+      Exit;
+    End;
   Try
+    Reuse := 1;
+    fpSetSockOpt(Sock, SOL_SOCKET, SO_REUSEADDR, @Reuse, SizeOf(Reuse));
+    Addr.sin_family := AF_INET;
     FillChar(Addr, SizeOf(Addr), 0);
     Addr.sin_family := AF_INET;
     Addr.sin_port := HToNS(Port);
-    Addr.sin_addr := StrToNetAddr(Host);
-    fpConnect(Sock, @Addr, SizeOf(Addr));
+    Addr.sin_addr := StrToNetAddr(Address);
+    If fpBind(Sock, @Addr, SizeOf(Addr)) = 0 Then
+      Exit;
+    Err := SocketError;
+    If AddressInUse(Err) Then
+      Result := Address + ':' + IntToStr(Port) + ' is already in use (socket error ' + IntToStr(Err) +
+        '). Another program still holds that address, often a previous Lazarus that did not release the listener.'
+    Else If AddressNotLocal(Err) Then
+      Result := Address + ' is not an address of this computer (socket error ' + IntToStr(Err) + ').'
+    Else
+      Result := 'Binding ' + Address + ':' + IntToStr(Port) + ' failed. Socket error ' + IntToStr(Err) + '.';
   Finally
     CloseSocket(Sock);
   End;
 End;
 
+Procedure TListenSocketAccess.ReleaseListen;
+Begin
+  StopAccepting(False);
+  Inherited Close;
+End;
+
+Procedure TMonitorHttpServer.CreateServerSocket;
+Var
+  Reuse: Integer;
+Begin
+  Inherited CreateServerSocket;
+  If Not Assigned(Server) Then
+    Exit;
+  Reuse := 1;
+  fpSetSockOpt(Server.FPSocket.FD, SOL_SOCKET, SO_REUSEADDR, @Reuse, SizeOf(Reuse));
+  {$IFDEF WINDOWS}
+  { A restarted IDE must not inherit the listening socket and keep the port. }
+  SetHandleInformation(Server.FPSocket.FD, HANDLE_FLAG_INHERIT, 0);
+  {$ENDIF}
+End;
+
+Procedure TMonitorHttpServer.ReleaseListen;
+Begin
+  If Assigned(Server) Then
+    TListenSocketAccess(Server).ReleaseListen;
+End;
+
+Procedure ReleaseListenSocket(HttpServer: TFPHttpServer);
+Begin
+  If HttpServer Is TMonitorHttpServer Then
+    TMonitorHttpServer(HttpServer).ReleaseListen;
+End;
+
+Function ListenThreadStopped(Thread: TThread; TimeoutMs: Integer): Boolean;
+Var
+  Started: QWord;
+Begin
+  Result := False;
+  If Not Assigned(Thread) Then
+    Exit(True);
+  Started := GetTickCount64;
+  While Not Thread.Finished Do
+    Begin
+      If GetTickCount64 - Started >= TimeoutMs Then
+        Exit;
+      Sleep(10);
+    End;
+  Result := True;
+End;
+
+Procedure TMonitorListenThread.AcceptIdle(Sender: TObject);
+Begin
+  If Listening Then
+    Exit;
+  Listening := True;
+  ReadyEvent.SetEvent;
+End;
+
 Procedure TMonitorListenThread.Execute;
 Begin
   Try
-    Server.Active := True;
-  Except
-    On E: Exception Do
-      WorkflowLogger.Warning('AssistantMonitor', 'listener accept ended: ' + E.Message);
+    Try
+      Server.Active := True;
+    Except
+      On Error: Exception Do
+        If Listening Then
+          WorkflowLogger.Warning('AssistantMonitor', 'listener accept ended: ' + Error.Message)
+        Else
+          StartupError := Error.Message;
+    End;
+  Finally
+    ReadyEvent.SetEvent;
   End;
 End;
 
@@ -329,7 +427,7 @@ Begin
         AddMonitorCommandCapabilities(Capabilities);
         AResponse.Code := 200;
         AResponse.ContentType := 'application/json; charset=utf-8';
-        AResponse.Content := MonitorHelloJson(Epoch, 0, Capabilities);
+        AResponse.Content := MonitorHelloJson(Epoch, MonitorSnapshotRev, Capabilities);
       Finally
         Capabilities.Free;
       End;
@@ -342,6 +440,7 @@ Function StartMonitorHttps(Const Address: String; Port: Integer; Out ErrorText: 
 Var
   CertificateDer, KeyDer: TBytes;
   Host: TMonitorHttps;
+  Context: PSSL_CTX;
 Begin
   Result := False;
   ErrorText := '';
@@ -360,17 +459,35 @@ Begin
   {$IFDEF UNIX}
   fpSignal(SIGPIPE, SignalHandler(SIG_IGN));
   {$ENDIF}
-  If Not EnsureOpenSSLReady(ErrorText) Then
-    Exit;
-  If Not EnsureMonitorHostCertificate(ErrorText) Then
-    Exit;
-  If Not ReadFileBytes(MonitorCertificateFile, CertificateDer, ErrorText) Then
-    Exit;
-  If Not ReadFileBytes(MonitorKeyFile, KeyDer, ErrorText) Then
-    Exit;
-  If (CertificateDer[0] <> $30) Or (KeyDer[0] <> $30) Then
+  If Not EnsureOpenSSLReady(ErrorText) Or
+    Not EnsureMonitorHostCertificate(ErrorText) Or
+    Not LoadMonitorDerFile(MonitorCertificateFile, CertificateDer, ErrorText) Or
+    Not LoadMonitorDerFile(MonitorKeyFile, KeyDer, ErrorText) Then
     Begin
-      ErrorText := 'The monitor certificate is not DER.';
+      ErrorText := 'TLS setup: ' + ErrorText;
+      Exit;
+    End;
+  Context := SslCtxNew(SslTLSMethod);
+  If Not Assigned(Context) Then
+    Begin
+      ErrorText := 'TLS setup: could not create the OpenSSL context.';
+      Exit;
+    End;
+  Try
+    If (SslCtxUseCertificateASN1(Context, Length(CertificateDer), CertificateDer) <> 1) Or
+      (SslCtxUsePrivateKeyASN1(EVP_PKEY_RSA, Context, KeyDer, Length(KeyDer)) <> 1) Or
+      (SslCtxCheckPrivateKeyFile(Context) <> 1) Then
+      Begin
+        ErrorText := 'TLS setup: the monitor certificate or private key is invalid, or they do not match.';
+        Exit;
+      End;
+  Finally
+    SslCtxFree(Context);
+  End;
+  ErrorText := MonitorBindFailureText(Address, Port);
+  If ErrorText <> '' Then
+    Begin
+      ErrorText := 'Bind/listen: ' + ErrorText;
       Exit;
     End;
   Host := TMonitorHttps.Create;
@@ -378,7 +495,7 @@ Begin
   Host.Port := Port;
   Host.Epoch := NewEpoch;
   SetMonitorPulseEpoch(Host.Epoch);
-  Host.Server := TFPHttpServer.Create(Nil);
+  Host.Server := TMonitorHttpServer.Create(Nil);
   Host.Server.Threaded := True;
   Host.Server.UseSSL := True;
   Host.Server.Address := Address;
@@ -389,12 +506,24 @@ Begin
   Host.Listen := TMonitorListenThread.Create(True);
   Host.Listen.FreeOnTerminate := False;
   Host.Listen.Server := Host.Server;
+  Host.Listen.ReadyEvent := TEvent.Create(Nil, True, False, '');
+  Host.Server.AcceptIdleTimeOut := 50;
+  Host.Server.OnAcceptIdle := @Host.Listen.AcceptIdle;
   Live := Host;
   Host.Listen.Start;
-  Sleep(300);
-  If Host.Listen.Finished Then
+  If Host.Listen.ReadyEvent.WaitFor(5000) <> wrSignaled Then
+    ErrorText := 'Bind/listen: timed out waiting for ' + Address + ':' + IntToStr(Port)
+  Else If Not Host.Listen.Listening Then
     Begin
-      ErrorText := 'The monitor listener did not stay open.';
+      ErrorText := MonitorBindFailureText(Address, Port);
+      If ErrorText = '' Then
+        ErrorText := Host.Listen.StartupError;
+      If ErrorText = '' Then
+        ErrorText := 'The listener stopped before it accepted a connection.';
+      ErrorText := 'Bind/listen: ' + ErrorText;
+    End;
+  If ErrorText <> '' Then
+    Begin
       StopMonitorHttps;
       Exit;
     End;
@@ -414,19 +543,27 @@ Begin
   Host.Stopping := True;
   CancelMonitorPulses;
   WaitMonitorPulses;
+  { Close the port before joining. A later access violation must not leave it held.
+    Do not call TThread.WaitFor: it pumps the IDE loop during shutdown. }
+  ReleaseListenSocket(Host.Server);
   Try
     If Assigned(Host.Server) Then
       Host.Server.Active := False;
-    WakeAccept(Host.Address, Host.Port);
-    If Assigned(Host.Listen) Then
+    If (Not Assigned(Host.Listen)) Or ListenThreadStopped(Host.Listen, 3000) Then
       Begin
-        Host.Listen.WaitFor;
-        FreeAndNil(Host.Listen);
-      End;
-    FreeAndNil(Host.Server);
+        If Assigned(Host.Listen) Then
+          Begin
+            FreeAndNil(Host.Listen.ReadyEvent);
+            FreeAndNil(Host.Listen);
+          End;
+        FreeAndNil(Host.Server);
+      End
+    Else If Assigned(WorkflowLogger) Then
+      WorkflowLogger.Warning('AssistantMonitor', 'listener thread did not stop; the port was closed');
   Finally
     Live := Nil;
-    Host.Free;
+    If Not Assigned(Host.Listen) Then
+      Host.Free;
   End;
   WorkflowLogger.Info('AssistantMonitor', 'listen stop');
 End;

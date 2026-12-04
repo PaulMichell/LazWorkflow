@@ -53,7 +53,7 @@ Const
     'AssistantTasksTest', 'AssistantMonitorAbsent', 'AssistantMonitorCommandIdTest', 'AssistantMonitorSnapshotTest',
     'AssistantMonitorPulseTest', 'AssistantMonitorStoreTest', 'AssistantMonitorImageTest',
     'AssistantMonitorCommandsTest', 'AssistantMonitorPairTest', 'AssistantMonitorFormLoadTest',
-    'AssistantMonitorFixtureTest');
+    'AssistantMonitorFixtureTest', 'AssistantMonitorListenTest');
   GuiTestNames: Array[0..18] Of String = (
     'PluginFormLifetimeTest', 'SpellMemoInputTest', 'AssistantSubagentsTest', 'AssistantHarnessTest',
     'AssistantEditorEditsTest', 'AssistantBuildWorkspaceTest', 'AssistantBuildDependenciesTest',

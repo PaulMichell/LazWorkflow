@@ -78,10 +78,11 @@ Type
     Procedure LoadFields;
     Procedure FillAddressChoices;
     Function EndpointCaption: String;
-    Procedure SaveFields(Listening: Boolean);
+    { WriteEnabled false keeps the stored enabled flag. Closing the dialog must not
+      clear it merely because the listener is stopped. }
+    Procedure SaveFields(WriteEnabled, NewEnabled: Boolean);
     Procedure RefreshState;
     Procedure RefreshClients;
-    Procedure ShowBindFailure(Const Address: String; Port: Integer; Const ErrorText: String);
     Function SelectedClientId: String;
   Public
     Destructor Destroy; Override;
@@ -151,8 +152,10 @@ Var
   Line, Address: String;
   Port: Integer;
 Begin
-  Port := PortEdit.Value;
-  If BindAllCheck.Checked Then
+  If Not ListenerRunning Then
+    Exit('Listener stopped. Choose an endpoint, then Enable.');
+  Port := MonitorHttpsPort;
+  If MonitorHttpsAddress = MonitorBindAllAddress Then
     Begin
       Found := AddressEdit.Items;
       Line := '';
@@ -169,10 +172,8 @@ Begin
         Line := 'no LAN address found';
       Result := 'Phone endpoints  ' + Line + '. Emulator  127.0.0.1:' + IntToStr(Port);
     End
-  Else If Trim(AddressEdit.Text) = '' Then
-    Result := 'Choose an endpoint, then Enable.'
   Else
-    Result := 'Phone endpoint  ' + Trim(AddressEdit.Text) + ':' + IntToStr(Port);
+    Result := 'Monitor endpoint  ' + MonitorHttpsAddress + ':' + IntToStr(Port);
 End;
 
 Procedure TAssistantMonitorForm.LoadFields;
@@ -202,14 +203,17 @@ Begin
   End;
 End;
 
-Procedure TAssistantMonitorForm.SaveFields(Listening: Boolean);
+Procedure TAssistantMonitorForm.SaveFields(WriteEnabled, NewEnabled: Boolean);
 Var
   Settings: TMonitorSettings;
   ErrorText: String;
 Begin
   If Not LoadMonitorSettings(Settings, ErrorText) Then
     Settings := DefaultMonitorSettings;
-  Settings.Enabled := Listening;
+  If WriteEnabled Then
+    Settings.Enabled := NewEnabled
+  Else If ListenerRunning Then
+    Settings.Enabled := True;
   Settings.Port := PortEdit.Value;
   Settings.BindAddress := Trim(AddressEdit.Text);
   Settings.BindAll := BindAllCheck.Checked;
@@ -218,12 +222,6 @@ Begin
   If Not SaveMonitorSettings(Settings, ErrorText) Then
     StatusMemo.Text := ErrorText;
   ApplyMonitorRemoteApproval(Settings.RemoteApproval);
-End;
-
-Procedure TAssistantMonitorForm.ShowBindFailure(Const Address: String; Port: Integer; Const ErrorText: String);
-Begin
-  MessageDlg('Could not bind ' + Address + ' port ' + IntToStr(Port) + '.' + LineEnding + ErrorText,
-    mtError, [mbOK], 0);
 End;
 
 Function TAssistantMonitorForm.SelectedClientId: String;
@@ -310,7 +308,11 @@ Begin
   If Running Then
     Status := 'Listener listening' + LineEnding + 'Bound ' + MonitorHttpsAddress + ' port ' + IntToStr(MonitorHttpsPort)
   Else
-    Status := 'Listener stopped';
+    Begin
+      Status := 'Listener stopped';
+      If AssistantMonitorStartError <> '' Then
+        Status := Status + LineEnding + AssistantMonitorStartError;
+    End;
   If Not LoadMonitorSettings(NoteSettings, NoteError) Then
     Status := Status + LineEnding + NoteError
   Else If NoteSettings.LegacyNote Then
@@ -330,8 +332,15 @@ Begin
 End;
 
 Procedure TAssistantMonitorForm.FormShow(Sender: TObject);
+Var
+  Settings: TMonitorSettings;
+  ErrorText: String;
 Begin
   FillAddressChoices;
+  { Enabled is the user's intent. A rebuild that could not bind still retries here. }
+  If Not ListenerRunning Then
+    If LoadMonitorSettings(Settings, ErrorText) And Settings.Enabled Then
+      StartAssistantMonitorListener(ErrorText);
   ClientsLoaded := False;
   RefreshClients;
   RefreshState;
@@ -339,7 +348,7 @@ End;
 
 Procedure TAssistantMonitorForm.FormClose(Sender: TObject; Var CloseAction: TCloseAction);
 Begin
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   CloseAction := caHide;
 End;
 
@@ -355,13 +364,14 @@ Var
 Begin
   If ListenerRunning Then
     Exit;
-  SaveFields(False);
+  { Store enabled before start. A failed bind must still be retried after the IDE restarts. }
+  SaveFields(True, True);
   If Not StartAssistantMonitorListener(ErrorText) Then
     Begin
-      ShowBindFailure(Trim(AddressEdit.Text), PortEdit.Value, ErrorText);
+      MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
+      RefreshState;
       Exit;
     End;
-  SaveFields(True);
   RefreshState;
 End;
 
@@ -374,7 +384,7 @@ Begin
   StatusTimer.Enabled := False;
   Try
     StopAssistantMonitorListener;
-    SaveFields(False);
+    SaveFields(True, False);
     WorkflowLogger.Info('AssistantMonitor', 'listen disabled');
   Finally
     RefreshState;
@@ -413,7 +423,7 @@ Begin
   { LoadFields setting Checked fires this. The loaded value is not a user change. }
   If FieldsLoading Then
     Exit;
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   RefreshState;
 End;
 
@@ -422,7 +432,7 @@ Begin
   { LoadFields setting Checked fires this. The loaded value is not a user change. }
   If FieldsLoading Then
     Exit;
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   RefreshState;
 End;
 
