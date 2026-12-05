@@ -45,6 +45,7 @@ Type
   End;
 
 Procedure SetMonitorCommandHost(Host: TMonitorCommandHost);
+Procedure SetMonitorCommandStopPending(Value: Boolean);
 Function MonitorCommandStopPending: Boolean;
 Procedure ResetMonitorCommands;
 Procedure AddMonitorCommandCapabilities(List: TStrings);
@@ -251,7 +252,7 @@ Begin
       End;
 End;
 
-Procedure SetStopPending(Value: Boolean);
+Procedure SetMonitorCommandStopPending(Value: Boolean);
 Var
   Changed: Boolean;
 Begin
@@ -313,7 +314,7 @@ Begin
   If Assigned(Host) Then
     Answer := AnswerFromHost(HostAnswer, Status);
   If (Kind = 'stop') Or (Kind = 'stop_plan') Then
-    SetStopPending(False);
+    SetMonitorCommandStopPending(False);
   EnterCriticalSection(CommandLock);
   Try
     If Not IsIdempotent(Kind) Then
@@ -466,7 +467,7 @@ Begin
     Job.Priority := IsPriority(Kind);
     Job.Refs := 1;
     If (Kind = 'stop') Or (Kind = 'stop_plan') Then
-      SetStopPending(True);
+      SetMonitorCommandStopPending(True);
     If Job.Priority Then
       Begin
         TThread.Queue(Nil, @Job.Execute);
@@ -507,9 +508,9 @@ Procedure ResetMonitorCommands;
 Var
   Index: Integer;
 Begin
+  SetMonitorCommandStopPending(False);
   EnterCriticalSection(CommandLock);
   Try
-    CommandStopPending := False;
     CommandTableNext := 0;
     For Index := 0 To MonitorCommandTableLimit - 1 Do
       CommandTable[Index].Used := False;

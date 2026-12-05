@@ -115,6 +115,8 @@ Begin
   StartMonitorSnapshot(Source);
   Check('reference counts are atomic', IsMultiThread);
   Before := MonitorSnapshotRev;
+  Check('startup publishes revision one synchronously', Before = 1);
+  Source.Text := 'burst changed';
   For Index := 1 To 50 Do
     TouchAssistantMirror;
   Pump(400);
@@ -194,12 +196,47 @@ Begin
   Check('readers finished', True);
 End;
 
+Procedure TestApprovalDetailAdvancesRev;
+Var
+  Source: TFakeSource;
+  Notice: TAssistantApprovalNotice;
+  Before: Int64;
+  Snap: TMonitorSnapshot;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'approval';
+  StartMonitorSnapshot(Source);
+  Before := MonitorSnapshotRev;
+  Notice := Default(TAssistantApprovalNotice);
+  Notice.Active := True;
+  Notice.ToolId := 'tool-1';
+  Notice.ToolName := 'run_command';
+  Notice.Summary := 'first';
+  Notice.ModeCaption := 'Ask';
+  Notice.DecisionsAccepted := True;
+  PublishAssistantApproval(Notice);
+  Pump(400);
+  Check('approval publish advances rev', MonitorSnapshotRev > Before);
+  Before := MonitorSnapshotRev;
+  Notice.Summary := 'second';
+  PublishAssistantApproval(Notice);
+  Pump(400);
+  Check('approval detail advances rev', MonitorSnapshotRev > Before);
+  Snap := PublishedMonitorSnapshot;
+  Check('approval summary is published', Assigned(Snap) And (Snap.ApprovalSummary = 'second'));
+  If Assigned(Snap) Then
+    Snap.Release;
+  ClearAssistantApproval('tool-1', 'done');
+  StopMonitorSnapshot;
+End;
+
 Begin
   FailCount := 0;
   ReadersDone := False;
   TestBurst;
   TestChangeDuringBuild;
   TestReaders;
+  TestApprovalDetailAdvancesRev;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorSnapshotTest passed')
   Else

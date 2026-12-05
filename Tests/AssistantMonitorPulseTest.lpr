@@ -13,7 +13,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorSnapshot,
-  AssistantMonitorPulse;
+  AssistantMonitorCommands, AssistantMonitorPulse;
 
 Var
   FailCount: Integer;
@@ -307,11 +307,114 @@ Begin
   ResetMonitorPulseClients;
 End;
 
+Procedure TestStopPendingDoesNotStorm;
+Var
+  Source: TFakeSource;
+  First, Again: TPulseThread;
+  Rev: Int64;
+  Started: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'stop';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  SetMonitorCommandStopPending(False);
+  Rev := Publish(Source, 'stop', 0);
+  First := TPulseThread.Create(True);
+  First.FreeOnTerminate := False;
+  First.Token := 'stop-flag';
+  First.Epoch := 'epoch-a';
+  First.AfterRev := Rev;
+  First.IntervalMs := 1000;
+  First.Start;
+  WaitUntil('stop-flag', 1);
+  Started := GetTickCount64;
+  SetMonitorCommandStopPending(True);
+  While (First.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('stop transition answered within 50 ms', (First.FinishedTick <> 0) And (First.FinishedTick <= Started + 50));
+  First.WaitFor;
+  Rev := RevOf(First.Body);
+  First.Free;
+  Again := TPulseThread.Create(True);
+  Again.FreeOnTerminate := False;
+  Again.Token := 'stop-flag';
+  Again.Epoch := 'epoch-a';
+  Again.AfterRev := Rev;
+  Again.IntervalMs := 1000;
+  Again.Start;
+  WaitUntil('stop-flag', 1);
+  Started := GetTickCount64;
+  While (Again.FinishedTick = 0) And (GetTickCount64 - Started < 300) Do
+    CheckSynchronize(20);
+  Check('sustained stop does not answer at once', Again.FinishedTick = 0);
+  SetMonitorPulseEpoch('epoch-b');
+  Again.WaitFor;
+  Again.Free;
+  SetMonitorCommandStopPending(False);
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
+Procedure TestThirdWaitAnswersOldest;
+Var
+  Source: TFakeSource;
+  Oldest, Middle, Extra: TPulseThread;
+  Rev: Int64;
+  Started: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'bound';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  Rev := Publish(Source, 'bound', 0);
+  Oldest := TPulseThread.Create(True);
+  Oldest.FreeOnTerminate := False;
+  Oldest.Token := 'bound';
+  Oldest.Epoch := 'epoch-a';
+  Oldest.AfterRev := Rev;
+  Oldest.IntervalMs := 10000;
+  Middle := TPulseThread.Create(True);
+  Middle.FreeOnTerminate := False;
+  Middle.Token := 'bound';
+  Middle.Epoch := 'epoch-a';
+  Middle.AfterRev := Rev;
+  Middle.IntervalMs := 10000;
+  Extra := TPulseThread.Create(True);
+  Extra.FreeOnTerminate := False;
+  Extra.Token := 'bound';
+  Extra.Epoch := 'epoch-a';
+  Extra.AfterRev := Rev;
+  Extra.IntervalMs := 10000;
+  Oldest.Start;
+  WaitUntil('bound', 1);
+  Middle.Start;
+  WaitUntil('bound', 2);
+  Started := GetTickCount64;
+  Extra.Start;
+  While ((Oldest.FinishedTick = 0) Or (Extra.FinishedTick = 0)) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('third wait answers the oldest within 50 ms', (Oldest.FinishedTick <> 0) And (Oldest.FinishedTick <= Started + 50));
+  Check('third wait does not hold another long poll', (Extra.FinishedTick <> 0) And (Extra.FinishedTick <= Started + 50));
+  Check('middle wait stays held', Middle.FinishedTick = 0);
+  SetMonitorPulseEpoch('epoch-b');
+  Oldest.WaitFor;
+  Extra.WaitFor;
+  Middle.WaitFor;
+  Oldest.Free;
+  Middle.Free;
+  Extra.Free;
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
 Begin
   FailCount := 0;
   TestHeldRequestWakes;
   TestEpochAtOnce;
   TestInterval;
+  TestStopPendingDoesNotStorm;
+  TestThirdWaitAnswersOldest;
   TestQuietTimeout;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPulseTest passed')

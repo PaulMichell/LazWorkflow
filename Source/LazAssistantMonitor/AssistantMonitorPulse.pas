@@ -3,9 +3,11 @@ Unit AssistantMonitorPulse;
 { Long poll for GET /v4/pulse (c) 2026 Michell Computing.
 
   A held request waits on the waiter's event. The snapshot publisher signals that
-  event when it publishes. This unit does not poll. interval is the shortest gap
-  after this client's previous answer. A third wait for one token answers the
-  oldest at once. }
+  event when it publishes. The event is reset under the lock before waiting, so a
+  later signal is not erased. interval is the shortest gap after this client's
+  previous answer. A third wait for one token answers the oldest at once and does
+  not hold another long poll. A Stop-pending change answers once; a sustained flag
+  does not. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -51,6 +53,7 @@ Type
     Token: String;
     LastAnswer: QWord;
     HasAnswer: Boolean;
+    ToldStop: Boolean;
   End;
 
 Var
@@ -106,6 +109,7 @@ Begin
     End;
   Client.LastAnswer := NowTick;
   Client.HasAnswer := True;
+  Client.ToldStop := MonitorCommandStopPending;
 End;
 
 Procedure SignalWaiters;
@@ -145,6 +149,17 @@ Begin
     Result := 0;
 End;
 
+Function StopChanged(Const Token: String): Boolean;
+Var
+  Client: TPulseClient;
+Begin
+  Client := FindClient(Token);
+  If Client = Nil Then
+    Result := MonitorCommandStopPending
+  Else
+    Result := Client.ToldStop <> MonitorCommandStopPending;
+End;
+
 Function ReadyToAnswer(Waiter: TPulseWaiter; Const ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   StartTick, NowTick: QWord): Boolean;
 Begin
@@ -154,7 +169,8 @@ Begin
     Exit(True);
   If Waiter.Force Then
     Exit(True);
-  If MonitorCommandStopPending Then
+  { A sustained Stop flag must not answer every poll. A change since the last answer does. }
+  If StopChanged(Waiter.Token) Then
     Exit(True);
   If MonitorTokenRevoked(Waiter.Token) Then
     Exit(True);
@@ -203,11 +219,16 @@ Begin
         If (Oldest = Nil) Or (TPulseWaiter(Waiters[Index]).Started < Oldest.Started) Then
           Oldest := TPulseWaiter(Waiters[Index]);
       End;
-  If (Count >= 2) And Assigned(Oldest) Then
-    Oldest.Force := True;
+  If Count >= 2 Then
+    Begin
+      Waiter.Force := True;
+      If Assigned(Oldest) And (Not Oldest.Force) Then
+        Begin
+          Oldest.Force := True;
+          RTLEventSetEvent(Oldest.Event);
+        End;
+    End;
   Waiters.Add(Waiter);
-  If Assigned(Oldest) And Oldest.Force Then
-    RTLEventSetEvent(Oldest.Event);
 End;
 
 Procedure AddJsonBool(Obj: TJSONObject; Const Name: String; Value: Boolean);
@@ -317,23 +338,24 @@ Begin
       EnterCriticalSection(PulseLock);
       Try
         Stopping := PulseStopping;
-        If ReadyToAnswer(Waiter, ClientEpoch, AfterRev, Interval, StartTick, NowTick) Then
+        If Not ReadyToAnswer(Waiter, ClientEpoch, AfterRev, Interval, StartTick, NowTick) Then
           Begin
-            If Not Stopping Then
-              NoteAnswer(Token, NowTick);
-            Remaining := -1;
+            RTLEventResetEvent(Waiter.Event);
+            If ReadyToAnswer(Waiter, ClientEpoch, AfterRev, Interval, StartTick, NowTick) Then
+              Remaining := -1
+            Else
+              Remaining := NextWaitMs(Waiter, AfterRev, Interval, StartTick, NowTick);
           End
         Else
-          Remaining := NextWaitMs(Waiter, AfterRev, Interval, StartTick, NowTick);
+          Remaining := -1;
+        If (Remaining < 0) And (Not Stopping) Then
+          NoteAnswer(Token, NowTick);
       Finally
         LeaveCriticalSection(PulseLock);
       End;
-      If Remaining < 0 Then
-        Break;
-      If Remaining = 0 Then
+      If Remaining <= 0 Then
         Break;
       RTLEventWaitFor(Waiter.Event, Remaining);
-      RTLEventResetEvent(Waiter.Event);
     Until False;
     EnterCriticalSection(PulseLock);
     Try

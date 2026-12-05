@@ -2,10 +2,11 @@ Unit AssistantMonitorSnapshot;
 
 { Immutable host snapshot for the remote monitor (c) 2026 Michell Computing.
 
-  The IDE thread builds it 100 ms after a mirror wake or an observe notice, and
+  The scheduler builds it 100 ms after a mirror wake or an observe notice, and
   at least every second while changes keep arriving. A build that is already
-  running sets a dirty flag and builds again when it finishes. It does not drop
-  the tick. HTTP threads only read a published snapshot. No JSON is built here. }
+  running sets a dirty flag. The scheduler builds again after that build; the
+  IDE thread does not loop while changes keep arriving. HTTP threads only read
+  a published snapshot. No JSON is built here. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -20,6 +21,8 @@ Uses
 Const
   MonitorSnapshotDelayMs = 100;
   MonitorSnapshotBackstopMs = 1000;
+  { Idle wait. A change sets the wake event; the scheduler does not poll. }
+  MonitorSnapshotIdleWaitMs = 60000;
 
 Type
   TMonitorSnapshotItem = Record
@@ -51,7 +54,8 @@ Type
     PlanItemRunning: Boolean;
     ListConversations, ListPlans, ListTasks: AnsiString;
     ApprovalActive: Boolean;
-    ApprovalId, ApprovalTool: AnsiString;
+    ApprovalId, ApprovalTool, ApprovalSummary, ApprovalMode: AnsiString;
+    ApprovalDecisions: Boolean;
     Constructor Create;
     Procedure Retain;
     Procedure Release;
@@ -97,6 +101,8 @@ Type
     Procedure NoteChange;
     Procedure Hear(Kind: TAssistantSessionNoticeKind);
     Procedure Wake;
+    Function DueWhileLocked: Boolean;
+    Function WaitWhileLocked: Integer;
     Function DueNow: Boolean;
     Function NextWaitMs: Integer;
     Procedure Build;
@@ -185,7 +191,9 @@ Begin
     (Left.PlanItemRunning = Right.PlanItemRunning) And (Left.ListConversations = Right.ListConversations) And
     (Left.ListPlans = Right.ListPlans) And (Left.ListTasks = Right.ListTasks) And
     (Left.ApprovalActive = Right.ApprovalActive) And (Left.ApprovalId = Right.ApprovalId) And
-    (Left.ApprovalTool = Right.ApprovalTool) And SameItems(Left.Items, Right.Items);
+    (Left.ApprovalTool = Right.ApprovalTool) And (Left.ApprovalSummary = Right.ApprovalSummary) And
+    (Left.ApprovalMode = Right.ApprovalMode) And (Left.ApprovalDecisions = Right.ApprovalDecisions) And
+    SameItems(Left.Items, Right.Items);
 End;
 
 Procedure ApplyApproval(Snap: TMonitorSnapshot);
@@ -196,6 +204,9 @@ Begin
   Snap.ApprovalActive := Notice.Active;
   Snap.ApprovalId := Notice.ToolId;
   Snap.ApprovalTool := Notice.ToolName;
+  Snap.ApprovalSummary := Notice.Summary;
+  Snap.ApprovalMode := Notice.ModeCaption;
+  Snap.ApprovalDecisions := Notice.DecisionsAccepted;
 End;
 
 Procedure TMonitorSnapshotPublisher.NoteChange;
@@ -233,34 +244,44 @@ Begin
   NoteChange;
 End;
 
+Function TMonitorSnapshotPublisher.DueWhileLocked: Boolean;
+Begin
+  Result := Dirty And (GetTickCount64 >= DueAt);
+End;
+
+Function TMonitorSnapshotPublisher.WaitWhileLocked: Integer;
+Var
+  NowTick: QWord;
+Begin
+  If Not Dirty Then
+    Result := MonitorSnapshotIdleWaitMs
+  Else
+    Begin
+      NowTick := GetTickCount64;
+      If NowTick >= DueAt Then
+        Result := 0
+      Else If DueAt - NowTick > 1000 Then
+        Result := 1000
+      Else
+        Result := Integer(DueAt - NowTick);
+    End;
+End;
+
 Function TMonitorSnapshotPublisher.DueNow: Boolean;
 Begin
   EnterCriticalSection(Lock);
   Try
-    Result := Dirty And (GetTickCount64 >= DueAt);
+    Result := DueWhileLocked;
   Finally
     LeaveCriticalSection(Lock);
   End;
 End;
 
 Function TMonitorSnapshotPublisher.NextWaitMs: Integer;
-Var
-  NowTick: QWord;
 Begin
   EnterCriticalSection(Lock);
   Try
-    If Not Dirty Then
-      Result := 200
-    Else
-      Begin
-        NowTick := GetTickCount64;
-        If NowTick >= DueAt Then
-          Result := 0
-        Else If DueAt - NowTick > 1000 Then
-          Result := 1000
-        Else
-          Result := Integer(DueAt - NowTick);
-      End;
+    Result := WaitWhileLocked;
   Finally
     LeaveCriticalSection(Lock);
   End;
@@ -291,79 +312,87 @@ End;
 
 Procedure TMonitorSnapshotPublisher.Build;
 Var
-  Again: Boolean;
   Next, Current: TMonitorSnapshot;
   NextRev: Int64;
 Begin
-  If Not Assigned(Source) Then
+  If Not Assigned(Source) Or Stopping Then
     Exit;
-  Repeat
-    EnterCriticalSection(Lock);
-    Try
-      Dirty := False;
-      CoalesceOpen := False;
-      Building := True;
-    Finally
-      LeaveCriticalSection(Lock);
-    End;
-    Next := TMonitorSnapshot.Create;
-    Try
-      Source.Fill(Next);
-      ApplyApproval(Next);
-    Except
-      On E: Exception Do
-        Begin
-          WorkflowLogger.Warning('AssistantMonitor', 'snapshot build failed: ' + E.Message);
-          Next.Release;
-          Next := Nil;
+  EnterCriticalSection(Lock);
+  Try
+    Dirty := False;
+    CoalesceOpen := False;
+    Building := True;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  Next := TMonitorSnapshot.Create;
+  Try
+    Source.Fill(Next);
+    ApplyApproval(Next);
+  Except
+    On E: Exception Do
+      Begin
+        WorkflowLogger.Warning('AssistantMonitor', 'snapshot build failed: ' + E.Message);
+        Next.Release;
+        Next := Nil;
+      End;
+  End;
+  If Assigned(Next) Then
+    Current := PublishedMonitorSnapshot
+  Else
+    Current := Nil;
+  Try
+    If Assigned(Next) And SameSnapshot(Current, Next) Then
+      Next.Release
+    Else If Assigned(Next) Then
+      Begin
+        EnterCriticalSection(Lock);
+        Try
+          If Assigned(PublishedSnap) Then
+            NextRev := PublishedSnap.Rev + 1
+          Else
+            NextRev := 1;
+        Finally
+          LeaveCriticalSection(Lock);
         End;
-    End;
-    If Assigned(Next) Then
-      Current := PublishedMonitorSnapshot
-    Else
-      Current := Nil;
-    Try
-      If Assigned(Next) And SameSnapshot(Current, Next) Then
-        Next.Release
-      Else If Assigned(Next) Then
-        Begin
-          EnterCriticalSection(Lock);
-          Try
-            If Assigned(PublishedSnap) Then
-              NextRev := PublishedSnap.Rev + 1
-            Else
-              NextRev := 1;
-          Finally
-            LeaveCriticalSection(Lock);
-          End;
-          Next.Rev := NextRev;
-          Publish(Next);
-        End;
-    Finally
-      If Assigned(Current) Then
-        Current.Release;
-    End;
-    EnterCriticalSection(Lock);
-    Try
-      Again := Dirty;
-      If Not Again Then
-        Building := False;
-    Finally
-      LeaveCriticalSection(Lock);
-    End;
-  Until Not Again;
+        Next.Rev := NextRev;
+        Publish(Next);
+      End;
+  Finally
+    If Assigned(Current) Then
+      Current.Release;
+  End;
+  EnterCriticalSection(Lock);
+  Try
+    Building := False;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Procedure TSnapshotScheduler.Execute;
+Var
+  WaitMs: Integer;
 Begin
   While Not Terminated Do
     Begin
-      RTLEventWaitFor(Publisher.WakeEvent, Publisher.NextWaitMs);
-      RTLEventResetEvent(Publisher.WakeEvent);
+      EnterCriticalSection(Publisher.Lock);
+      Try
+        { Reset before the predicate check so a signal after the check is not erased. }
+        RTLEventResetEvent(Publisher.WakeEvent);
+        If Publisher.DueWhileLocked Then
+          WaitMs := 0
+        Else
+          WaitMs := Publisher.WaitWhileLocked;
+      Finally
+        LeaveCriticalSection(Publisher.Lock);
+      End;
       If Terminated Then
         Exit;
-      If Publisher.DueNow Then
-        Synchronize(@Publisher.Build);
+      If WaitMs = 0 Then
+        Synchronize(@Publisher.Build)
+      Else
+        RTLEventWaitFor(Publisher.WakeEvent, WaitMs);
     End;
 End;
 
@@ -416,6 +445,16 @@ Begin
   Publisher.Source := Source;
   SetAssistantMirrorWake(@Publisher.Wake);
   SetAssistantSessionListener(@Publisher.Hear);
+  { Schedule the first snapshot, then publish it once so callers see revision one.
+    Further changes stay with the scheduler. A rebuild does not loop on this thread. }
+  Publisher.NoteChange;
+  EnterCriticalSection(Publisher.Lock);
+  Try
+    Publisher.DueAt := Publisher.FirstDirty;
+  Finally
+    LeaveCriticalSection(Publisher.Lock);
+  End;
+  Publisher.Build;
   Publisher.Scheduler := TSnapshotScheduler.Create(False);
 End;
 

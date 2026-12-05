@@ -160,7 +160,10 @@ Begin
         ',"tasks":' + MonitorJsonQuote(String(Snap.ListTasks)) + '}';
       If Snap.ApprovalActive Then
         Approval := '{"id":' + MonitorJsonQuote(String(Snap.ApprovalId)) +
-          ',"tool_name":' + MonitorJsonQuote(String(Snap.ApprovalTool)) + '}'
+          ',"tool_name":' + MonitorJsonQuote(String(Snap.ApprovalTool)) +
+          ',"summary":' + MonitorJsonQuote(String(Snap.ApprovalSummary)) +
+          ',"mode":' + MonitorJsonQuote(String(Snap.ApprovalMode)) +
+          ',"decisions":' + BoolText(Snap.ApprovalDecisions) + '}'
       Else
         Approval := 'null';
     End

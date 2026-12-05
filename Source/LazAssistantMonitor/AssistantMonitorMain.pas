@@ -119,7 +119,8 @@ Begin
           For Index := 0 To History.Count - 1 Do
             Begin
               Item := TConversationHistoryItem(History[Index]);
-              Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + IntToStr(Item.TurnCount) + #10;
+              Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + Item.CreatedAt + '|' +
+                IntToStr(Item.TurnCount) + '|' + IntToStr(Ord(Item.IsCurrent)) + #10;
             End;
         Snap.ListConversations := HashText(Joined);
         Joined := '';
@@ -138,7 +139,9 @@ Begin
     Begin
       Joined := '';
       For Index := 0 To High(Tasks) Do
-        Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + #10;
+        Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + '|' + Tasks[Index].Summary + '|' +
+          IntToStr(Ord(Tasks[Index].Mode)) + '|' + IntToStr(Ord(Tasks[Index].Enabled)) + '|' +
+          IntToStr(Ord(Tasks[Index].Hidden)) + #10;
       Snap.ListTasks := HashText(Joined);
     End;
 End;
