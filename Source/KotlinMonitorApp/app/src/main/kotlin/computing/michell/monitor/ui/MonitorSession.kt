@@ -298,8 +298,13 @@ class MonitorSession(private val application: Application) : AutoCloseable {
       }
     }
     scope.launch {
+      var firstPulse = true
       created.pulses.collect { message ->
         if (!owned(attempt) {
+          if (firstPulse) {
+            firstPulse = false
+            if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
+          }
           seenState.value = message.receivedAtMs
           pulseState.value = message.json
           connectingState.value = false

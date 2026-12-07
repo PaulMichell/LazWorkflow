@@ -3,6 +3,7 @@ package computing.michell.monitor.net
 /* Pair and authenticate a v4 monitor endpoint (c) 2026 Michell Computing. */
 
 import android.os.Build
+import android.util.Log
 import java.io.IOException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -105,6 +106,11 @@ private suspend fun <T> exchange(
     override fun onResponse(call: Call, response: Response) {
       val result = runCatching {
         response.use {
+          runCatching {
+            if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) {
+              Log.d("RemoteMonitor", "${request.url.encodedPath}: TLS established, HTTP ${it.code}")
+            }
+          }
           val body = it.peekBody(16_385).string()
           decode(it, if (body.length <= 16_384) parseJson(body) else null)
         }
