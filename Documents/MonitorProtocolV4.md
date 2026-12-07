@@ -49,7 +49,9 @@ with the current pulse. A waiting request blocks on an event the snapshot publis
 
 `interval` is the shortest gap the phone wants between answers. It is clamped to 150–10,000 ms and defaults to 250.
 The host holds a change back until that long after its previous answer. The phone treats a link as down after 20
-seconds with no answer. At most two pulse waits are held per token. A third answers the oldest at once.
+seconds with no answer. The host holds one pulse wait for the session. A second wait from the same token replaces
+the first. A different token is not answered. The wake event is reset under the lock before the wait, so a change
+that arrives as the waiter goes to sleep is not lost. `stop_pending` is answered on the transition only.
 
 `live` is null when no turn is running. `approval` is null when nothing is waiting. The phone shows the activity
 clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally. `stop_pending` stays

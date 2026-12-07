@@ -1,6 +1,10 @@
 package computing.michell.monitor.net
 
-/* Cancellable long polling and link freshness (c) 2026 Michell Computing. */
+/* Cancellable long polling and link freshness (c) 2026 Michell Computing.
+
+   One in-flight call is cancelled when the attempt is superseded. An older
+   attempt does not publish link state, pulse text, or timestamps. The envelope
+   is validated before Connected. Occupied and unpaired wait for a state change. */
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
@@ -161,6 +165,7 @@ class PulseLoop(
   @Volatile private var nudges = 0L
   private var generation = 0L
   private var closed = false
+  private var awaitingChange = false
   private var activeCall: Call? = null
   private var failureIndex = 0
   private var epoch = ""
@@ -179,7 +184,8 @@ class PulseLoop(
   }
 
   fun start() = synchronized(gate) {
-    if (closed || running || states.value is LinkState.Unpaired || states.value is LinkState.PinMismatch) return
+    if (closed || running || awaitingChange || states.value is LinkState.Unpaired ||
+      states.value is LinkState.PinMismatch) return
     resumePolling()
   }
 
@@ -222,10 +228,12 @@ class PulseLoop(
 
   fun reconnect() = nudge()
 
-  /** Leaves Unpaired. A pin mismatch stays until [acceptPin]. */
+  /** Leaves Unpaired or occupied. A pin mismatch stays until [acceptPin]. */
   fun pairedAgain(newToken: String = token) = synchronized(gate) {
+    val resumeHeld = awaitingChange || states.value is LinkState.Unpaired
+    awaitingChange = false
     useToken(newToken)
-    if (closed || states.value !is LinkState.Unpaired) return
+    if (closed || !resumeHeld || states.value is LinkState.PinMismatch) return
     resumePolling()
   }
 
@@ -302,9 +310,10 @@ class PulseLoop(
       val waitUntil = synchronized(gate) {
         if (requestGeneration != generation || !running) return@synchronized null
         activeCall = null
-        val accepted = if (result is PulseFetch.Ok &&
-          (result.epoch in retiredEpochs || (result.epoch == epoch && result.rev < rev))) PulseFetch.Status(502)
-        else result
+        val checked = if (result is PulseFetch.Ok) decodePulse(result.json) else result
+        val accepted = if (checked is PulseFetch.Ok &&
+          (checked.epoch in retiredEpochs || (checked.epoch == epoch && checked.rev < rev))) PulseFetch.Status(502)
+        else checked
         apply(clock.now(), accepted).also { signalChange() }
       } ?: continue
       clock.delayUntil(waitUntil) { nudges != seen || !running || !scope.isActive }
@@ -330,6 +339,11 @@ class PulseLoop(
     when (result) {
       is PulseFetch.Ok -> {
         failureIndex = 0
+        awaitingChange = false
+        if (epoch.isNotEmpty() && result.epoch == epoch && result.rev == rev) {
+          states.value = LinkState.Connected(now)
+          return null
+        }
         if (result.epoch != epoch) {
           if (epoch.isNotEmpty()) retiredEpochs.add(epoch)
           epoch = result.epoch
@@ -341,6 +355,7 @@ class PulseLoop(
       }
       is PulseFetch.Unauthorized -> {
         running = false
+        awaitingChange = true
         states.value = LinkState.Unpaired
         return null
       }
@@ -349,7 +364,19 @@ class PulseLoop(
         states.value = LinkState.PinMismatch
         return null
       }
-      PulseFetch.TimedOut, PulseFetch.Reset, is PulseFetch.Status -> {
+      is PulseFetch.Status -> {
+        if (result.code == 409) {
+          running = false
+          awaitingChange = true
+          states.value = LinkState.Retrying(Long.MAX_VALUE)
+          return null
+        }
+        val at = now + pulseRetryDelayMs(failureIndex, roll())
+        failureIndex += 1
+        states.value = LinkState.Retrying(at)
+        return at
+      }
+      PulseFetch.TimedOut, PulseFetch.Reset -> {
         val at = now + pulseRetryDelayMs(failureIndex, roll())
         failureIndex += 1
         states.value = LinkState.Retrying(at)

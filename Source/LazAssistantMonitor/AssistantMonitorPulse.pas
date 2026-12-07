@@ -2,12 +2,11 @@ Unit AssistantMonitorPulse;
 
 { Long poll for GET /v4/pulse (c) 2026 Michell Computing.
 
-  A held request waits on the waiter's event. The snapshot publisher signals that
-  event when it publishes. The event is reset under the lock before waiting, so a
-  later signal is not erased. interval is the shortest gap after this client's
-  previous answer. A third wait for one token answers the oldest at once and does
-  not hold another long poll. A Stop-pending change answers once; a sustained flag
-  does not. }
+  The session holds one waiter. A second wait from the same token replaces the
+  first. A different token is not answered. The waiter's event is reset under
+  the lock before sleeping, so a change that arrives as it goes to sleep is not
+  lost. interval is the shortest gap after this session's previous answer.
+  Stop pending answers on the transition only; a sustained flag does not. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -38,13 +37,13 @@ Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; I
 Implementation
 
 Uses
-  Classes, DateUtils, SyncObjs, fpjson, AssistantMonitorSnapshot, AssistantMonitorCommands, AssistantMonitorCodec,
+  DateUtils, SyncObjs, fpjson, AssistantMonitorSnapshot, AssistantMonitorCommands, AssistantMonitorCodec,
   AssistantMonitorPair;
 
 Type
   TPulseWaiter = Class
     Token: String;
-    Force: Boolean;
+    Replaced: Boolean;
     Event: PRTLEvent;
     Started: QWord;
   End;
@@ -61,8 +60,8 @@ Var
   PulseEpoch: String;
   PulseStopping: Boolean;
   PulseInFlight: Integer;
-  Waiters: TList;
-  Clients: TList;
+  HeldWaiter: TPulseWaiter;
+  SessionClient: TPulseClient;
 
 Function ClampInterval(IntervalMs: Integer): Integer;
 Begin
@@ -77,13 +76,11 @@ Begin
 End;
 
 Function FindClient(Const Token: String): TPulseClient;
-Var
-  Index: Integer;
 Begin
-  Result := Nil;
-  For Index := 0 To Clients.Count - 1 Do
-    If TPulseClient(Clients[Index]).Token = Token Then
-      Exit(TPulseClient(Clients[Index]));
+  If Assigned(SessionClient) And (SessionClient.Token = Token) Then
+    Result := SessionClient
+  Else
+    Result := Nil;
 End;
 
 Function IntervalElapsed(Const Token: String; IntervalMs: Integer; NowTick: QWord): Boolean;
@@ -97,29 +94,24 @@ Begin
 End;
 
 Procedure NoteAnswer(Const Token: String; NowTick: QWord);
-Var
-  Client: TPulseClient;
 Begin
-  Client := FindClient(Token);
-  If Client = Nil Then
+  If (SessionClient = Nil) Or (SessionClient.Token <> Token) Then
     Begin
-      Client := TPulseClient.Create;
-      Client.Token := Token;
-      Clients.Add(Client);
+      SessionClient.Free;
+      SessionClient := TPulseClient.Create;
+      SessionClient.Token := Token;
     End;
-  Client.LastAnswer := NowTick;
-  Client.HasAnswer := True;
-  Client.ToldStop := MonitorCommandStopPending;
+  SessionClient.LastAnswer := NowTick;
+  SessionClient.HasAnswer := True;
+  SessionClient.ToldStop := MonitorCommandStopPending;
 End;
 
 Procedure SignalWaiters;
-Var
-  Index: Integer;
 Begin
   EnterCriticalSection(PulseLock);
   Try
-    For Index := 0 To Waiters.Count - 1 Do
-      RTLEventSetEvent(TPulseWaiter(Waiters[Index]).Event);
+    If Assigned(HeldWaiter) Then
+      RTLEventSetEvent(HeldWaiter.Event);
   Finally
     LeaveCriticalSection(PulseLock);
   End;
@@ -163,11 +155,9 @@ End;
 Function ReadyToAnswer(Waiter: TPulseWaiter; Const ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   StartTick, NowTick: QWord): Boolean;
 Begin
-  If PulseStopping Then
+  If PulseStopping Or Waiter.Replaced Then
     Exit(True);
   If ClientEpoch <> PulseEpoch Then
-    Exit(True);
-  If Waiter.Force Then
     Exit(True);
   { A sustained Stop flag must not answer every poll. A change since the last answer does. }
   If StopChanged(Waiter.Token) Then
@@ -201,32 +191,6 @@ Begin
         End;
     End;
   Result := Integer(WaitMs);
-End;
-
-Procedure RegisterWaiter(Waiter: TPulseWaiter);
-Var
-  Index, Count: Integer;
-  Oldest: TPulseWaiter;
-Begin
-  Count := 0;
-  Oldest := Nil;
-  For Index := 0 To Waiters.Count - 1 Do
-    If TPulseWaiter(Waiters[Index]).Token = Waiter.Token Then
-      Begin
-        Inc(Count);
-        If (Oldest = Nil) Or (TPulseWaiter(Waiters[Index]).Started < Oldest.Started) Then
-          Oldest := TPulseWaiter(Waiters[Index]);
-      End;
-  If Count >= 2 Then
-    Begin
-      Waiter.Force := True;
-      If Assigned(Oldest) And (Not Oldest.Force) Then
-        Begin
-          Oldest.Force := True;
-          RTLEventSetEvent(Oldest.Event);
-        End;
-    End;
-  Waiters.Add(Waiter);
 End;
 
 Procedure AddJsonBool(Obj: TJSONObject; Const Name: String; Value: Boolean);
@@ -302,34 +266,49 @@ Begin
     Snap.Release;
 End;
 
-
-
-
-
-
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Out Status: Integer; Out Body: String);
 Var
   Waiter: TPulseWaiter;
   Interval, Remaining: Integer;
   StartTick, NowTick: QWord;
-  Stopping: Boolean;
+  Stopping, Refused: Boolean;
 Begin
   Status := 200;
   Body := '';
   Interval := ClampInterval(IntervalMs);
   Waiter := TPulseWaiter.Create;
   Waiter.Token := Token;
+  Waiter.Replaced := False;
   Waiter.Event := RTLEventCreate;
   Waiter.Started := GetTickCount64;
   StartTick := Waiter.Started;
+  Refused := False;
   EnterCriticalSection(PulseLock);
   Try
-    Inc(PulseInFlight);
-    RegisterWaiter(Waiter);
+    If Assigned(HeldWaiter) And (HeldWaiter.Token <> Token) Then
+      Refused := True
+    Else
+      Begin
+        Inc(PulseInFlight);
+        If Assigned(HeldWaiter) Then
+          Begin
+            HeldWaiter.Replaced := True;
+            RTLEventSetEvent(HeldWaiter.Event);
+          End;
+        HeldWaiter := Waiter;
+      End;
   Finally
     LeaveCriticalSection(PulseLock);
   End;
+  If Refused Then
+    Begin
+      Status := 409;
+      Body := ErrorBody('occupied', 'Another client holds the link.');
+      RTLEventDestroy(Waiter.Event);
+      Waiter.Free;
+      Exit;
+    End;
   NoteMonitorSlotPulse(Token, True);
   Try
     Repeat
@@ -347,7 +326,8 @@ Begin
           End
         Else
           Remaining := -1;
-        If (Remaining < 0) And (Not Stopping) Then
+        { A replaced wait must not consume the Stop transition or the interval. }
+        If (Remaining <= 0) And (Not Stopping) And (Not Waiter.Replaced) Then
           Begin
             NoteAnswer(Token, NowTick);
             NoteMonitorSlotAnswered(Token);
@@ -376,7 +356,8 @@ Begin
   Finally
     EnterCriticalSection(PulseLock);
     Try
-      Waiters.Remove(Waiter);
+      If HeldWaiter = Waiter Then
+        HeldWaiter := Nil;
       Dec(PulseInFlight);
       NoteMonitorSlotPulse(Token, False);
     Finally
@@ -444,29 +425,22 @@ Begin
 End;
 
 Function MonitorPulseWaiting(Const Token: String): Integer;
-Var
-  Index: Integer;
 Begin
   Result := 0;
   EnterCriticalSection(PulseLock);
   Try
-    For Index := 0 To Waiters.Count - 1 Do
-      If TPulseWaiter(Waiters[Index]).Token = Token Then
-        Inc(Result);
+    If Assigned(HeldWaiter) And (HeldWaiter.Token = Token) And (Not HeldWaiter.Replaced) Then
+      Result := 1;
   Finally
     LeaveCriticalSection(PulseLock);
   End;
 End;
 
 Procedure ResetMonitorPulseClients;
-Var
-  Index: Integer;
 Begin
   EnterCriticalSection(PulseLock);
   Try
-    For Index := 0 To Clients.Count - 1 Do
-      TPulseClient(Clients[Index]).Free;
-    Clients.Clear;
+    FreeAndNil(SessionClient);
     PulseStopping := False;
   Finally
     LeaveCriticalSection(PulseLock);
@@ -476,8 +450,6 @@ End;
 Initialization
 
   InitCriticalSection(PulseLock);
-  Waiters := TList.Create;
-  Clients := TList.Create;
   SetMonitorPublishWake(@NotifyPulsePublished);
 
 Finalization
@@ -486,8 +458,6 @@ Finalization
   CancelMonitorPulses;
   WaitMonitorPulses;
   ResetMonitorPulseClients;
-  Waiters.Free;
-  Clients.Free;
   DoneCriticalSection(PulseLock);
 
 End.
