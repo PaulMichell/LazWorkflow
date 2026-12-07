@@ -97,7 +97,8 @@ data class ItemRow(
   val body: String,
   val revision: Long,
   val epoch: String,
-  val byteLength: Long
+  val byteLength: Long,
+  val durationMs: Int = 0
 )
 
 @Entity(

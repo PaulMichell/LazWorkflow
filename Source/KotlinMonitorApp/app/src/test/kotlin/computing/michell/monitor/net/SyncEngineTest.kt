@@ -253,6 +253,159 @@ class SyncEngineTest {
     }
   }
 
+  @Test
+  fun anItemSwitchDoesNotStoreTheOtherItem() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.conversationEtag = "c-live"
+    host.live = LiveView("t-live", 0, 1, "item-a", "thinking", "running", 1, 4)
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.contains("/v4/items/item-a")) {
+          return MockResponse().setBody("""{"id":"item-b","rev":9,"state":"running","total_bytes":4,"start":0,"text":"beta"}""")
+        }
+        if (path.contains("/v4/turns/t-live") && path.contains("bodies=0")) {
+          val item = host.live?.itemId ?: "item-a"
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"","live":true,"mode":"build","prompt":"ask","created_at":"2026-11-24T10:15:02.120Z","error":"","items":[{"id":${js(item)},"kind":"thinking","state":"running","title":"Thinking","tool_name":"","rev":1,"duration_ms":0,"bytes":4}]}"""
+          )
+        }
+        return host.serve(request)
+      }
+    }) { engine, _ ->
+      engine.followMs = 0
+      engine.onPulse(host.pulse(rev = 1))
+      assertTrue(engine.awaitIdle())
+      assertTrue(engine.databaseItems("t-live").none { it.body == "beta" })
+      host.live = LiveView("t-live", 0, 2, "item-b", "answer", "running", 3, 4)
+      engine.onPulse(host.pulse(rev = 2))
+      assertTrue(engine.awaitIdle())
+      val items = engine.databaseItems("t-live")
+      assertTrue(items.none { it.id == "item-a" })
+      assertTrue(items.none { it.body == "beta" })
+      assertEquals("item-b", items.single().id)
+    }
+  }
+
+  @Test
+  fun aUtf8TailIsStoredAtTheReturnedBoundary() {
+    assertEquals("café", mergeTail("caf", 3, "é"))
+    assertFalse(bodyPositionMatches(4, 10))
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.live = LiveView("t-live", 0, 2, "item-a", "answer", "running", 4, 5)
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val client = testClient()
+    try {
+      val dao = database.monitor()
+      dao.replaceHost(host("desk", rev = 1).copy(lastEpoch = "e1"))
+      dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat", current = true).copy(host = "desk", turnCount = 0))
+      dao.replaceTurn(turn("t-live", index = 0, prompt = "ask", conversationId = "c1", host = "desk").copy(etag = "", outcome = LiveTurnOutcome))
+      val prefix = "a".repeat(65)
+      dao.replaceItem(item("item-a", ordinal = 0, title = "Answer", turnId = "t-live").copy(body = prefix, byteLength = 65, epoch = "e1"))
+      server.dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+          val path = request.path.orEmpty()
+          if (path.contains("/v4/items/item-a")) {
+            return MockResponse().setBody("""{"id":"item-a","rev":4,"state":"running","total_bytes":66,"start":64,"text":"é"}""")
+          }
+          if (path.contains("/v4/turns/")) {
+            return MockResponse().setBody("""{"id":"t-live","etag":"","live":true,"prompt":"ask","items":[{"id":"item-a","kind":"answer","state":"running","rev":4,"bytes":5}]}""")
+          }
+          return host.serve(request)
+        }
+      }
+      server.start()
+      val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
+      try {
+        engine.followMs = 0
+        engine.onPulse(host.pulse(rev = 2))
+        assertTrue(engine.awaitIdle())
+        assertEquals(prefix.dropLast(1) + "é", dao.item("item-a")?.body)
+      } finally {
+        engine.close()
+      }
+    } finally {
+      server.shutdown()
+      client.dispatcher.executorService.shutdown()
+      database.close()
+    }
+  }
+
+  @Test
+  fun aFailedBodyFetchIsFollowedByAGoodOutline() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.live = LiveView("t-live", 0, 3, "item-a", "tool", "running", 2, 0)
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.contains("/v4/items/")) return MockResponse().setResponseCode(500)
+        if (path.contains("/v4/turns/t-live")) {
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"","live":true,"prompt":"ask","items":[{"id":"item-a","kind":"tool","state":"running","title":"Search","tool_name":"grep","rev":2,"duration_ms":15,"bytes":0,"images":[{"id":"img-1","name":"shot.png"}]}]}"""
+          )
+        }
+        return host.serve(request)
+      }
+    }) { engine, _ ->
+      engine.followMs = 0
+      engine.onPulse(host.pulse(rev = 1))
+      assertTrue(engine.awaitIdle())
+      val item = engine.databaseItems("t-live").single()
+      assertEquals("Search", item.title)
+      assertEquals("grep", item.toolName)
+      assertEquals(15, item.durationMs)
+      assertEquals("", item.body)
+      assertEquals("img-1", engine.database.monitor().image("img-1")?.id)
+      assertEquals("shot.png", engine.database.monitor().image("img-1")?.name)
+    }
+  }
+
+  @Test
+  fun aFinishedTurnIsRetriedUntilTheStoredLineExists() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.conversationEtag = "c-live"
+    host.live = LiveView("t-live", 0, 1, "item-a", "thinking", "running", 1, 4)
+    val storedHits = AtomicInteger()
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.contains("/v4/turns/t-live") && path.contains("bodies=1")) {
+          if (storedHits.incrementAndGet() == 1) return MockResponse().setResponseCode(404)
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"stored-line","live":false,"prompt":"ask","items":[{"id":"item-stored","kind":"answer","state":"done","title":"Answer","rev":8,"bytes":6,"body":"stored"}]}"""
+          )
+        }
+        return host.serve(request)
+      }
+    }) { engine, server ->
+      engine.followMs = 0
+      engine.onPulse(host.pulse(rev = 1))
+      assertTrue(engine.awaitIdle())
+      assertTrue(engine.databaseTurns().any { it.outcome == LiveTurnOutcome })
+      drain(server)
+      host.live = null
+      engine.onPulse(host.pulse(rev = 2))
+      assertTrue(engine.awaitIdle())
+      assertEquals(1, storedHits.get())
+      assertTrue(engine.databaseTurns().any { it.outcome == LiveTurnOutcome })
+      engine.onPulse(host.pulse(rev = 3))
+      assertTrue(engine.awaitIdle())
+      assertTrue(storedHits.get() >= 2)
+      assertTrue(engine.databaseTurns().none { it.outcome == LiveTurnOutcome })
+      assertEquals("stored", engine.databaseItems("t-live").single().body)
+      assertTrue(engine.databaseItems("t-live").none { it.id == "item-a" })
+    }
+  }
+
   private fun assertRoomMatches(engine: EngineFixture, script: ScriptHost) {
     val dao = engine.database.monitor()
     val conversation = dao.conversations().single()

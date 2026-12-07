@@ -2,10 +2,10 @@ package computing.michell.monitor.data
 
 /* Local Room database for the monitor phone (c) 2026 Michell Computing.
 
-   One file, monitor.db. Schema version 2 keys conversations by assistant
-   endpoint. A version change rebuilds the cache; replacing the configured
-   endpoint does not. The caller keeps the instance. Android uses the
-   framework driver. Tests pass a JVM SQLite driver. */
+   One file, monitor.db. Schema version 3 adds item timings. A version change
+   rebuilds the cache; replacing the configured endpoint does not. The caller
+   keeps the instance. Android uses the framework driver. Tests pass a JVM
+   SQLite driver. */
 
 import android.content.Context
 import androidx.room3.Database
@@ -26,7 +26,7 @@ import kotlinx.coroutines.Dispatchers
     PlanCacheRow::class,
     OutboxRow::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = true
 )
 abstract class MonitorDatabase : RoomDatabase() {

@@ -34,10 +34,16 @@ Uses
   AssistantConversation, AssistantMonitorSnapshot;
 
 Type
+  TStoredImage = Record
+    Id, Name: String;
+  End;
+
   TStoredItem = Record
-    Id, Kind, State: String;
+    Id, Kind, State, Title, ToolName: String;
     Revision: QWord;
+    DurationMs: Integer;
     Body: AnsiString;
+    Images: Array Of TStoredImage;
   End;
 
   TCachedTurn = Class
@@ -249,6 +255,75 @@ Begin
     Result := 'done';
 End;
 
+Procedure ReadItemImages(Obj: TJSONObject; Var Item: TStoredItem);
+Var
+  Data: TJSONData;
+  Arr: TJSONArray;
+  ImageObj: TJSONObject;
+  Index, Count: Integer;
+Begin
+  SetLength(Item.Images, 0);
+  Data := Obj.Find('images');
+  If Not (Data Is TJSONArray) Then
+    Exit;
+  Arr := TJSONArray(Data);
+  SetLength(Item.Images, Arr.Count);
+  Count := 0;
+  For Index := 0 To Arr.Count - 1 Do
+    If Arr.Items[Index] Is TJSONObject Then
+      Begin
+        ImageObj := TJSONObject(Arr.Items[Index]);
+        Item.Images[Count].Id := ImageObj.Get('id', '');
+        Item.Images[Count].Name := ImageObj.Get('name', '');
+        If Item.Images[Count].Id <> '' Then
+          Inc(Count);
+      End;
+  SetLength(Item.Images, Count);
+End;
+
+Procedure FillItem(Var Item: TStoredItem; Obj: TJSONObject);
+Begin
+  Item.Id := Obj.Get('id', '');
+  Item.Kind := Obj.Get('kind', '');
+  Item.State := ItemStateOf(Obj);
+  Item.Title := Obj.Get('title', '');
+  Item.ToolName := Obj.Get('tool_name', '');
+  If Item.ToolName = '' Then
+    Item.ToolName := Obj.Get('tool', '');
+  Item.Revision := QWord(Obj.Get('rev', 0));
+  If Obj.Get('revision', 0) <> 0 Then
+    Item.Revision := QWord(Obj.Get('revision', 0));
+  Item.DurationMs := Obj.Get('duration_ms', 0);
+  Item.Body := Obj.Get('body', '');
+  ReadItemImages(Obj, Item);
+End;
+
+Function HasItemKind(Turn: TCachedTurn; Const Kind: String): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := False;
+  For Index := 0 To High(Turn.Items) Do
+    If SameText(Turn.Items[Index].Kind, Kind) Then
+      Exit(True);
+End;
+
+Procedure AppendTextItem(Turn: TCachedTurn; Const Kind, Text: String);
+Var
+  Count: Integer;
+Begin
+  If Trim(Text) = '' Then
+    Exit;
+  If HasItemKind(Turn, Kind) Then
+    Exit;
+  Count := Length(Turn.Items);
+  SetLength(Turn.Items, Count + 1);
+  Turn.Items[Count].Id := Turn.Id + '#' + Kind;
+  Turn.Items[Count].Kind := Kind;
+  Turn.Items[Count].State := 'done';
+  Turn.Items[Count].Body := Text;
+End;
+
 Procedure ParseItems(Turn: TCachedTurn; Const TraceJson: String);
 Var
   Data: TJSONData;
@@ -271,13 +346,7 @@ Begin
       If Arr.Items[Index] Is TJSONObject Then
         Begin
           Obj := TJSONObject(Arr.Items[Index]);
-          Turn.Items[Count].Id := Obj.Get('id', '');
-          Turn.Items[Count].Kind := Obj.Get('kind', '');
-          Turn.Items[Count].State := ItemStateOf(Obj);
-          Turn.Items[Count].Revision := QWord(Obj.Get('rev', 0));
-          If Obj.Get('revision', 0) <> 0 Then
-            Turn.Items[Count].Revision := QWord(Obj.Get('revision', 0));
-          Turn.Items[Count].Body := Obj.Get('body', '');
+          FillItem(Turn.Items[Count], Obj);
           If Turn.Items[Count].Id <> '' Then
             Inc(Count);
         End;
@@ -306,10 +375,17 @@ Begin
         Result.Prompt := Obj.Get('prompt', '');
         Result.Thinking := Obj.Get('thinking', '');
         Result.Response := Obj.Get('response', '');
+        If Result.Response = '' Then
+          Result.Response := Obj.Get('answer', '');
         Result.CreatedAt := Obj.Get('created_at', '');
         Result.ErrorText := Obj.Get('error', '');
         If Assigned(Obj.Find('trace')) Then
-          ParseItems(Result, Obj.Find('trace').AsJSON);
+          ParseItems(Result, Obj.Find('trace').AsJSON)
+        Else If Obj.Find('items') Is TJSONArray Then
+          ParseItems(Result, Obj.Find('items').AsJSON);
+        { Older lines keep the answer on the turn, not in a trace item. }
+        AppendTextItem(Result, 'thinking', Result.Thinking);
+        AppendTextItem(Result, 'answer', Result.Response);
       End;
   Except
     Result.Id := '';
@@ -389,13 +465,31 @@ End;
 Procedure AddItemJson(Arr: TJSONArray; Const Item: TStoredItem; WithBody: Boolean);
 Var
   Obj: TJSONObject;
+  Images: TJSONArray;
+  ImageObj: TJSONObject;
+  Index: Integer;
 Begin
   Obj := TJSONObject.Create;
   Obj.Add('id', Item.Id);
   Obj.Add('kind', Item.Kind);
   Obj.Add('state', Item.State);
+  Obj.Add('title', Item.Title);
+  Obj.Add('tool_name', Item.ToolName);
   Obj.Add('rev', Item.Revision);
+  Obj.Add('duration_ms', Item.DurationMs);
   Obj.Add('bytes', Length(Item.Body));
+  If Length(Item.Images) > 0 Then
+    Begin
+      Images := TJSONArray.Create;
+      For Index := 0 To High(Item.Images) Do
+        Begin
+          ImageObj := TJSONObject.Create;
+          ImageObj.Add('id', Item.Images[Index].Id);
+          ImageObj.Add('name', Item.Images[Index].Name);
+          Images.Add(ImageObj);
+        End;
+      Obj.Add('images', Images);
+    End;
   If WithBody Then
     Obj.Add('body', String(Item.Body));
   Arr.Add(Obj);
@@ -723,6 +817,26 @@ Begin
   End;
 End;
 
+Procedure CopySnapshotItem(Const Source: TMonitorSnapshotItem; Var Item: TStoredItem);
+Var
+  Index: Integer;
+Begin
+  Item.Id := String(Source.Id);
+  Item.Kind := String(Source.Kind);
+  Item.State := String(Source.State);
+  Item.Title := String(Source.Title);
+  Item.ToolName := String(Source.ToolName);
+  Item.Revision := Source.Revision;
+  Item.DurationMs := Source.DurationMs;
+  Item.Body := Source.Body;
+  SetLength(Item.Images, Length(Source.Images));
+  For Index := 0 To High(Source.Images) Do
+    Begin
+      Item.Images[Index].Id := String(Source.Images[Index].Id);
+      Item.Images[Index].Name := String(Source.Images[Index].Name);
+    End;
+End;
+
 Function LiveTurnJson(Const TurnId: String; WithBodies: Boolean; Out Found: Boolean): TJSONObject;
 Var
   Snap: TMonitorSnapshot;
@@ -744,13 +858,10 @@ Begin
     Result.Add('live', True);
     Result.Add('mode', String(Snap.Mode));
     Items := TJSONArray.Create;
+    Item := Default(TStoredItem);
     For Index := 0 To High(Snap.Items) Do
       Begin
-        Item.Id := Snap.Items[Index].Id;
-        Item.Kind := Snap.Items[Index].Kind;
-        Item.State := Snap.Items[Index].State;
-        Item.Revision := Snap.Items[Index].Revision;
-        Item.Body := Snap.Items[Index].Body;
+        CopySnapshotItem(Snap.Items[Index], Item);
         AddItemJson(Items, Item, WithBodies);
       End;
     Result.Add('items', Items);
@@ -823,11 +934,7 @@ Begin
           For ItemIndex := 0 To High(Snap.Items) Do
             If Snap.Items[ItemIndex].Id = ItemId Then
               Begin
-                Item.Id := Snap.Items[ItemIndex].Id;
-                Item.Kind := Snap.Items[ItemIndex].Kind;
-                Item.State := Snap.Items[ItemIndex].State;
-                Item.Revision := Snap.Items[ItemIndex].Revision;
-                Item.Body := Snap.Items[ItemIndex].Body;
+                CopySnapshotItem(Snap.Items[ItemIndex], Item);
                 Found := True;
                 Exit;
               End;

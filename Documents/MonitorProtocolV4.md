@@ -53,6 +53,7 @@ seconds with no answer. The host holds one pulse wait for the session. A second 
 the first. A different token is not answered. The wake event is reset under the lock before the wait, so a change
 that arrives as the waiter goes to sleep is not lost. `stop_pending` is answered on the transition only.
 
+`live.rev` changes when an item appears, closes, or changes. It is not only the maximum item revision.
 `live` is null when no turn is running. `approval` is null when nothing is waiting. The phone shows the activity
 clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally. `stop_pending` stays
 true until a priority stop has run on the IDE thread. See `pulse-live.json`, `pulse-idle.json` and
@@ -66,7 +67,7 @@ true until a priority stop has run on the IDE thread. See `pulse-live.json`, `pu
 | `GET /v4/hello` | `{epoch, rev, capabilities}`. `capabilities` names exactly the command types that have handlers. |
 | `GET /v4/conversations` | `[{id, title, created_at, turn_count, etag, current}]` |
 | `GET /v4/conversations/{id}/turns?from=N&max_bytes=B` | Stored turns from index N, with items and bodies, up to about B bytes (default 512 KiB), and `next`. |
-| `GET /v4/turns/{id}?bodies=0\|1` | One turn, live or stored. `bodies=0` is the outline: ids, kinds, states, revisions and byte lengths. |
+| `GET /v4/turns/{id}?bodies=0\|1` | One turn, live or stored. `bodies=0` is the outline: ids, kinds, states, revisions, byte lengths, titles, tool names, `duration_ms` and image references. A stored line whose answer is only the older top-level `answer` or `response` text is still served as an answer item. |
 | `GET /v4/items/{id}?from=N&check=H` | `{id, rev, state, total_bytes, start, text}`. The tail after byte N is returned only when the 64 bytes before N still hash to H. Otherwise the whole item is returned with `start` 0. The host moves `start` back to a UTF-8 character boundary. |
 | `GET /v4/plan` | `{path, title, etag, running, rows}` |
 | `GET /v4/plan/document` | The plan Markdown preview. The fixture records the content type and body. |

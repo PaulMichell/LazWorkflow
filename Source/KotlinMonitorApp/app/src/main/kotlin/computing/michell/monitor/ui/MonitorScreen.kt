@@ -390,7 +390,7 @@ private fun blockFor(item: ItemRow, images: List<ImageRow>): WireBlock {
     body = item.body,
     running = running,
     ok = !failed,
-    durationMs = 0,
+    durationMs = item.durationMs,
     images = attached
   )
 }

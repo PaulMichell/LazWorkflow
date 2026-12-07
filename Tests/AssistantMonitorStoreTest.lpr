@@ -349,6 +349,98 @@ Begin
     (Status = 200) And (Pos('pinned-body', Body) > 0));
 End;
 
+Procedure TestOutlineRevision;
+Var
+  Turn: TAssistantMonitorTurn;
+  Snap: TMonitorSnapshot;
+  First, Closed, Added, Changed: QWord;
+Begin
+  Snap := TMonitorSnapshot.Create;
+  SetLength(Turn.Blocks, 1);
+  Turn.Blocks[0].BlockId := 'a';
+  Turn.Blocks[0].Kind := 'thinking';
+  Turn.Blocks[0].Running := True;
+  Turn.Blocks[0].Ok := True;
+  Turn.Blocks[0].Revision := 9;
+  Turn.Blocks[0].Body := 'one';
+  CopyMonitorTurn(Turn, Snap);
+  First := Snap.LiveRev;
+  Check('outline revision is not only the maximum item revision', First <> 9);
+  Turn.Blocks[0].Running := False;
+  CopyMonitorTurn(Turn, Snap);
+  Closed := Snap.LiveRev;
+  Check('closing an item changes the outline revision', (Closed <> 0) And (Closed <> First));
+  SetLength(Turn.Blocks, 2);
+  Turn.Blocks[1].BlockId := 'b';
+  Turn.Blocks[1].Kind := 'tool';
+  Turn.Blocks[1].Title := 'Search';
+  Turn.Blocks[1].ToolName := 'grep';
+  Turn.Blocks[1].Running := True;
+  Turn.Blocks[1].Ok := True;
+  Turn.Blocks[1].Revision := 1;
+  Turn.Blocks[1].DurationMs := 40;
+  CopyMonitorTurn(Turn, Snap);
+  Added := Snap.LiveRev;
+  Check('a new item changes the outline revision', Added <> Closed);
+  Turn.Blocks[1].Revision := 2;
+  CopyMonitorTurn(Turn, Snap);
+  Changed := Snap.LiveRev;
+  Check('a lower item revision changes the outline revision', Changed <> Added);
+  Snap.Release;
+End;
+
+Procedure TestItemSwitch;
+Var
+  Source: TFakeSource;
+  Body, Other, ETag: String;
+  Status: Integer;
+Begin
+  Source := TFakeSource.Create;
+  Source.Live := True;
+  Source.LiveId := 'turn-live';
+  Source.ItemId := 'item-a';
+  Source.ItemBody := 'alpha';
+  StartMonitorSnapshot(Source);
+  TouchAssistantMirror;
+  Pump;
+  Check('first live item is served', ServeMonitorRead('/v4/items/item-a', '/v4/items/item-a', '', Status, ETag, Body) And
+    (Status = 200) And (JsonField(Body, 'text') = 'alpha') And (JsonField(Body, 'id') = 'item-a'));
+  Source.ItemId := 'item-b';
+  Source.ItemBody := 'beta';
+  TouchAssistantMirror;
+  Pump;
+  Check('switched item is served', ServeMonitorRead('/v4/items/item-b', '/v4/items/item-b', '', Status, ETag, Other) And
+    (Status = 200) And (JsonField(Other, 'text') = 'beta'));
+  Check('old item is not the new body', ServeMonitorRead('/v4/items/item-a', '/v4/items/item-a', '', Status, ETag, Body) And
+    (Status = 404));
+  StopMonitorSnapshot;
+End;
+
+Procedure TestDisplayFieldsAndLegacyAnswer;
+Var
+  Root, Body, ETag: String;
+  Status: Integer;
+Begin
+  Root := MakeRoot;
+  WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
+    '{"id":"99999999-9999-9999-9999-999999999999"}');
+  WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation.jsonl',
+    '{"id":"turn-fields","mode":"build","prompt":"ask","created_at":"2026-01-01T00:00:00Z",' +
+    '"trace":[{"id":"item-fields","kind":"tool","state":"done","title":"Search","tool":"grep",' +
+    '"duration_ms":1200,"rev":4,"body":"found","images":[{"id":"img-1","name":"shot.png"}]}]}' + LineEnding +
+    '{"id":"turn-old","mode":"build","prompt":"ask","answer":"plain answer","created_at":"2026-01-01T00:00:00Z"}' +
+    LineEnding);
+  Check('display fields are served', ServeMonitorRead('/v4/turns/turn-fields', '/v4/turns/turn-fields?bodies=1', '',
+    Status, ETag, Body) And (Status = 200));
+  Check('title is carried', Pos('Search', Body) > 0);
+  Check('tool name is carried', Pos('grep', Body) > 0);
+  Check('timing is carried', Pos('1200', Body) > 0);
+  Check('image reference is carried', (Pos('img-1', Body) > 0) And (Pos('shot.png', Body) > 0));
+  Check('older answer line is served', ServeMonitorRead('/v4/turns/turn-old', '/v4/turns/turn-old?bodies=1', '',
+    Status, ETag, Body) And (Status = 200));
+  Check('older top-level answer text is an item', (Pos('plain answer', Body) > 0) And (Pos('answer', Body) > 0));
+End;
+
 Begin
   FailCount := 0;
   TempSerial := 0;
@@ -360,6 +452,9 @@ Begin
   TestArchiveAndProjectSwitch;
   TestPlanValidator;
   TestPinnedTurnSurvivesEviction;
+  TestOutlineRevision;
+  TestItemSwitch;
+  TestDisplayFieldsAndLegacyAnswer;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorStoreTest passed')
   Else
