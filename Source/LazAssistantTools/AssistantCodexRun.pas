@@ -33,7 +33,8 @@ Type
     Content, Thinking, ErrorText: String;
     Images: Array Of TCodexImageReservation;
     ContextUsage: TCodexContextUsage;
-    Done: Boolean;
+    ThreadId, TurnId, RuntimeVersion: String;
+    ContextCompacted, Done: Boolean;
   End;
   TAssistantCodexRun = Class(TThread)
   Private
@@ -522,6 +523,10 @@ Begin
     FSnapshot.Thinking := Client.Thinking;
     FSnapshot.ErrorText := Client.LastError;
     FSnapshot.ContextUsage := Client.ContextUsage;
+    FSnapshot.ThreadId := Client.ThreadId;
+    FSnapshot.TurnId := Client.TurnId;
+    FSnapshot.RuntimeVersion := Client.Compatibility.Version;
+    FSnapshot.ContextCompacted := Client.ContextCompacted;
   Finally
     LeaveCriticalSection(FLock);
   End;

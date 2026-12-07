@@ -55,6 +55,7 @@ Type
     FGeneratedImage: TAssistantGeneratedImage;
     FThreadId, FTurnId, FContent, FThinking, FError, FModels, FRateLimits: String;
     FTurnStartRejected: Boolean;
+    FContextCompacted: Boolean;
     FToolIsolationChecked: Boolean;
     FContextUsage: TCodexContextUsage;
     FModelItems: String;
@@ -112,6 +113,7 @@ Type
     { Image refs from read_image are the same store refs. They ride in contentItems when the frame can hold them. }
     Function CompleteTool(Const CallId, Text, ProjectRoot, AttachmentsJson: String; Success: Boolean): Boolean; Overload;
     Property ContextUsage: TCodexContextUsage Read FContextUsage;
+    Property ContextCompacted: Boolean Read FContextCompacted;
     Property Compatibility: TCodexCompatibility Read FCompatibility;
     Property ToolIsolationChecked: Boolean Read FToolIsolationChecked;
     Property State: TCodexRunState Read FState;
@@ -592,6 +594,7 @@ Begin
       Exit;
     End;
   FTurnStartRejected := False;
+  FContextCompacted := False;
   Result := Request('turn/start', CodexTurnBody(FThreadId, '', InputJson, Effort, True, FCompatibility.Support[ccSummary] = csSupported));
   If Result Then
     Begin
@@ -968,6 +971,11 @@ Begin
             If FTurnId <> '' Then FState := crsRunning;
           End;
         If Not (FState In [crsStartingTurn, crsRunning, crsCancelling]) Then Exit;
+        If Method = 'thread/compacted' Then
+          Begin
+            If (FTurnId <> '') And (Params.Get('turnId', FTurnId) = FTurnId) Then FContextCompacted := True;
+            Exit;
+          End;
         If Method = 'turn/completed' Then
           Begin
             Value := Params.Find('turn');
@@ -1030,6 +1038,8 @@ Begin
                             PendingImageItem := '';
                           End;
                       End
+                    Else If (Value Is TJSONObject) And (TJSONObject(Value).Get('type', '') = 'contextCompaction') Then
+                      FContextCompacted := True
                     Else If (Value Is TJSONObject) And (TJSONObject(Value).Get('type', '') = 'reasoning') Then
                       Begin
                         Parts := TJSONObject(Value).Find('summary');
