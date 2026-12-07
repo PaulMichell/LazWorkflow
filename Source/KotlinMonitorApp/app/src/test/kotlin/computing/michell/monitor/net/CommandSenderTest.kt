@@ -135,20 +135,19 @@ class CommandSenderTest {
   }
 
   @Test
-  fun stopIsSentWhileASendWaitsInTheOutbox() {
+  fun aPromptIsPostedWithoutWaitingForCanSend() {
     val types = ArrayList<String>()
     withSender(dispatcher = object : Dispatcher() {
       override fun dispatch(request: RecordedRequest): MockResponse {
         types += jsonType(request.body.readUtf8())
         return MockResponse().setBody("""{"state":"done"}""")
       }
-    }) { sender, server, database ->
+    }) { sender, server, _ ->
       sender.onPulse(pulse(canSend = false, live = null))
-      val sendId = sender.send("waiting")
-      assertEquals(0, server.requestCount)
+      sender.send("waiting")
+      assertEquals(1, server.requestCount)
       sender.stop()
-      assertEquals(listOf("stop"), types)
-      assertEquals(OutboxPending, database.monitor().outboxItem(sendId)?.state)
+      assertEquals(listOf("send", "stop"), types)
     }
   }
 

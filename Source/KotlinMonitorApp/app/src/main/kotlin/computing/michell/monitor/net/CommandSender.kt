@@ -4,9 +4,9 @@ package computing.michell.monitor.net
 
    Every action is written down with one id, then sent. Stop, steer, stop
    plan and approval go straight to the network and fail visibly if the link
-   is down. Prompts and run task wait in the outbox: the first leaves when a
-   pulse says can_send, and the next waits until that turn has finished. A
-   409 unsaved_edits asks the save question and resends the same id. A 409
+   is down. A prompt is posted as soon as the link is up. It does not wait for
+   a pulse to say can_send. The next prompt waits until that turn has finished.
+   A 409 unsaved_edits asks the save question and resends the same id. A 409
    busy waits for the next can_send. A queued prompt can be edited or deleted
    until it is sent. */
 
@@ -195,7 +195,7 @@ class CommandSender(
 
   private fun pump() {
     val row = lock.withLock {
-      if (posting || saveHoldId != null || awaitingTurn != null || busyHold || !linkUp || !canSend) return
+      if (posting || saveHoldId != null || awaitingTurn != null || busyHold || !linkUp) return
       val next = dao.outboxForAssistant(endpoint).firstOrNull { PromptTypes.contains(it.type) && it.state == OutboxPending } ?: return
       posting = true
       dao.replaceOutbox(next.copy(state = OutboxSending))
