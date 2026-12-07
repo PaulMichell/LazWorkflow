@@ -11,7 +11,7 @@ The contract is `Documents/MonitorProtocolV4.md`. Older monitor protocols are no
 The desktop holds one session. It does not keep a list of phones. With pairing codes off, which is the normal path, Connect does not need a code. A second client is refused while that session is held. After the link drops, the next client can connect.
 
 1. Open Assistant > Remote Monitor, choose the LAN endpoint and select Enable.
-2. On the phone, open Settings, enter that host address and port, and tap Connect.
+2. On the phone, open Settings, enter that host address, port, and optional pin, and tap Connect. An empty pin trusts the endpoint.
 
 Turn on Require pairing code only when a code should be required. The code is single-use and expires after two minutes.
 

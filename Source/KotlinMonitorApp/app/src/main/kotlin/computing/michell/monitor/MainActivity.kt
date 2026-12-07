@@ -148,6 +148,7 @@ private fun MonitorShell(model: MonitorViewModel) {
   val address by model.pairAddress.collectAsState()
   val port by model.pairPort.collectAsState()
   val pairCode by model.pairCode.collectAsState()
+  val pairPin by model.pairPin.collectAsState()
   val pairingActive by model.pairingActive.collectAsState()
   val pairingFeedback by model.pairingFeedback.collectAsState()
   val pairingCertificate by model.pairingCertificate.collectAsState()
@@ -232,11 +233,12 @@ private fun MonitorShell(model: MonitorViewModel) {
     if (showSettings) {
       Box(modifier) {
         SettingsScreen(
-          address, port, pairCode, ui.banner, link.phase, ui.disconnected, ui.showThinking, ui.showTools,
+          address, port, pairCode, pairPin, ui.banner, link.phase, ui.disconnected, ui.showThinking, ui.showTools,
           conversationCap, imageBudget, true,
           model::changePairAddress,
           model::changePairPort,
           { model.pairCode.value = it },
+          { model.pairPin.value = it },
           model::connectFromPair,
           model::setShowThinking,
           model::setShowTools,

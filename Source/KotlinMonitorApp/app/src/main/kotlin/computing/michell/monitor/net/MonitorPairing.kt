@@ -13,7 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -33,11 +32,8 @@ internal fun monitorEndpoint(address: String, port: Int): HttpUrl? {
 internal suspend fun requestPairing(
   client: OkHttpClient, url: HttpUrl, code: String, clientId: String, presentedPin: () -> String
 ): EndpointPairing {
-  val body = JSONObject()
-    .put("code", code)
-    .put("client_id", clientId)
-    .put("client_name", Build.MODEL.orEmpty())
-    .toString()
+  val model = runCatching { Build.MODEL }.getOrNull().orEmpty()
+  val body = """{"code":${jsonString(code)},"client_id":${jsonString(clientId)},"client_name":${jsonString(model)}}"""
   val request = Request.Builder().url(url.newBuilder().addPathSegments("v4/pair").build())
     .post(body.toRequestBody("application/json".toMediaType())).build()
   return exchange(client, request) { response, json ->
@@ -51,7 +47,7 @@ internal suspend fun requestPairing(
         "pair_used" -> "The pairing code was already used. Generate a new code."
         "pair_locked" -> "Pairing is locked. Generate a new code."
         "auth" -> "The desktop rejected the pairing code. Generate a new code."
-        else -> "The desktop could not pair. Check that Remote Monitor is enabled and up to date."
+        else -> "Protocol: pairing returned HTTP ${response.code}. Check that the desktop and Android app both support v4."
       })
     }
     val token = (json?.field("token") as? JsonValue.Str)?.text.orEmpty()
@@ -64,19 +60,19 @@ internal suspend fun requestPairing(
   }
 }
 
-internal suspend fun requestMonitorHello(client: OkHttpClient, url: HttpUrl, token: String): Boolean {
+internal suspend fun requestMonitorHello(client: OkHttpClient, url: HttpUrl, token: String): HelloStatus {
   val request = Request.Builder().url(url.newBuilder().addPathSegments("v4/hello").build())
     .header("Authorization", "Bearer $token").build()
   return exchange(client, request) { response, json ->
     when (response.code) {
-      401, 403 -> false
+      401 -> HelloStatus.Unauthorized
       200 -> {
         if (pulseCursor(json) == null || json?.field("capabilities") !is JsonValue.Arr) {
           throw PairingFailure("The desktop returned an invalid v4 hello response.")
         }
-        true
+        HelloStatus.Accepted
       }
-      else -> throw PairingFailure("The desktop could not start a v4 session. Check Remote Monitor and try Connect again.")
+      else -> throw PairingFailure("Protocol: v4 hello returned HTTP ${response.code}. Check that the desktop and Android app both support v4.")
     }
   }
 }

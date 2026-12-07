@@ -63,6 +63,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val pairingFeedback = session.feedback
   val pairingCertificate = session.certificate
   val pairCode = MutableStateFlow("")
+  val pairPin = MutableStateFlow(session.savedPin())
   val conversationCapText = MutableStateFlow(prompts.conversationCapText())
   val imageBudgetText = MutableStateFlow(prompts.imageBudgetText())
   val holdNotice = MutableStateFlow("")
@@ -202,7 +203,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val port = pairPort.value.trim().ifEmpty {
       computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()
     }.toIntOrNull() ?: 0
-    session.connect(pairAddress.value, port, pairCode.value.trim(), confirmedPin)
+    session.connect(pairAddress.value, port, pairCode.value.trim(), confirmedPin, pairPin.value.trim(), true)
     pairCode.value = ""
   }
 

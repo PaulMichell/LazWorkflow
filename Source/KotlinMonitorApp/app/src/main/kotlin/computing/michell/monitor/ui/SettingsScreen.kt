@@ -49,6 +49,7 @@ fun SettingsScreen(
   address: String,
   port: String,
   pairCode: String,
+  pin: String,
   errorText: String,
   phase: LinkPhase,
   disconnected: Boolean,
@@ -60,6 +61,7 @@ fun SettingsScreen(
   onAddress: (String) -> Unit,
   onPort: (String) -> Unit,
   onPairCode: (String) -> Unit,
+  onPin: (String) -> Unit,
   onConnect: () -> Unit,
   onThinking: (Boolean) -> Unit,
   onTools: (Boolean) -> Unit,
@@ -113,6 +115,14 @@ fun SettingsScreen(
         )
       }
       Text(EndpointHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      OutlinedTextField(
+        pin,
+        onPin,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Certificate pin") },
+        supportingText = { Text("Optional. Leave empty to trust this endpoint. A pin is 64 hex characters.") },
+        singleLine = true
+      )
       OutlinedTextField(
         pairCode,
         onPairCode,
