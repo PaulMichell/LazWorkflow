@@ -150,6 +150,69 @@ class SyncEngineTest {
   }
 
   @Test
+  fun aLaterPageIsRequestedByCursor() {
+    val host = scriptHost()
+    host.pageSize = 1
+    host.turnCount = 2
+    withEngine(host) { engine, server ->
+      engine.onPulse(host.pulse(rev = 1))
+      assertTrue(engine.awaitIdle())
+      val paths = drain(server).map { it.path.orEmpty() }
+      assertTrue(paths.any { it.contains("/conversations/c1/turns") && it.contains("from=0") && it.contains("max_bytes=") })
+      assertTrue(paths.any { it.contains("/conversations/c1/turns") && it.contains("from=1") })
+      assertEquals(listOf("t0", "t1"), engine.databaseTurns().map { it.id })
+    }
+  }
+
+  @Test
+  fun aNotModifiedPageLeavesTheCachedTurns() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val client = testClient()
+    try {
+      val dao = database.monitor()
+      dao.replaceHost(host("desk", rev = 1).copy(lastEpoch = "epoch-a"))
+      dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat", current = true).copy(
+        host = "desk", etag = "page-etag", turnCount = 1
+      ))
+      dao.replaceTurn(turn("t0", index = 0, prompt = "keep me", conversationId = "c1", host = "desk").copy(etag = "keep"))
+      dao.replaceItem(item("i0", ordinal = 0, title = "cached", turnId = "t0").copy(body = "cached-body", epoch = "epoch-a"))
+      server.start()
+      val script = scriptHost()
+      script.epoch = "epoch-b"
+      script.conversationEtag = "page-etag"
+      script.turnCount = 1
+      script.turns.clear()
+      script.turns += HostTurn("t0", 0, "keep", "replaced", "i0", "replaced-body", 1, "done")
+      server.dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+          val validator = request.getHeader("If-None-Match").orEmpty()
+          if (request.path.orEmpty().contains("/turns") && validator.contains("page-etag")) {
+            return MockResponse().setResponseCode(304)
+          }
+          return script.serve(request)
+        }
+      }
+      val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 1_000L })
+      try {
+        engine.onPulse(script.pulse(rev = 1))
+        assertTrue(engine.awaitIdle())
+        val paths = drain(server).map { it.path.orEmpty() }
+        assertTrue(paths.any { it.contains("/conversations/c1/turns") && it.contains("from=0") })
+        assertEquals("cached-body", dao.items("t0").single().body)
+        assertEquals("keep me", dao.turns("c1").single { it.id == "t0" }.prompt)
+        assertEquals("keep", dao.turn("t0")?.etag)
+      } finally {
+        engine.close()
+      }
+    } finally {
+      server.shutdown()
+      client.dispatcher.executorService.shutdown()
+      database.close()
+    }
+  }
+
+  @Test
   fun aFaultScriptEndsWithRoomMatchingTheHost() {
     val script = scriptHost()
     val pulses = ArrayList<String>()
@@ -326,6 +389,7 @@ private class ScriptHost {
   var listTasks = "lt"
   val turns = ArrayList<HostTurn>()
   var live: LiveView? = null
+  var pageSize = 0
   val turnsTemplate = listOf(
     HostTurn("t0", 0, "t0", "first", "i0", "one", 1, "done"),
     HostTurn("t1", 1, "t1", "second", "i1", "two", 6, "done")
@@ -378,8 +442,11 @@ private class ScriptHost {
 
   private fun pageJson(from: Int): String {
     val page = turns.drop(from)
-    val rendered = page.joinToString(",") { turnObject(it, bodies = true) }
-    return """{"id":${js(conversationId)},"etag":${js(conversationEtag)},"from":$from,"turns":[$rendered],"next":null}"""
+    val limited = if (pageSize > 0) page.take(pageSize) else page
+    val next = if (pageSize > 0 && from + limited.size < turns.size) from + limited.size else null
+    val nextJson = if (next == null) "null" else next.toString()
+    val rendered = limited.joinToString(",") { turnObject(it, bodies = true) }
+    return """{"id":${js(conversationId)},"etag":${js(conversationEtag)},"from":$from,"turns":[$rendered],"next":$nextJson}"""
   }
 
   private fun turnObject(turn: HostTurn, bodies: Boolean): String {

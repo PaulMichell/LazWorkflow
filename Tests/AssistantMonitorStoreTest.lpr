@@ -21,7 +21,7 @@ Var
 
 Type
   TFakeSource = Class(TMonitorSnapshotSource)
-    LiveId, ItemId, ItemBody: String;
+    LiveId, ItemId, ItemBody, PlanEtag: String;
     Live: Boolean;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
@@ -49,6 +49,8 @@ Begin
   Snap.Items[0].State := 'done';
   Snap.Items[0].Revision := 1;
   Snap.Items[0].Body := ItemBody;
+  Snap.PlanPath := 'Documents/Plan.md';
+  Snap.PlanEtag := PlanEtag;
   Result := True;
 End;
 
@@ -71,6 +73,19 @@ Begin
     Lines.SaveToFile(Path);
   Finally
     Lines.Free;
+  End;
+End;
+
+Procedure WriteRaw(Const Path, Text: String);
+Var
+  Stream: TFileStream;
+Begin
+  Stream := TFileStream.Create(Path, fmCreate);
+  Try
+    If Text <> '' Then
+      Stream.WriteBuffer(Text[1], Length(Text));
+  Finally
+    Stream.Free;
   End;
 End;
 
@@ -245,6 +260,95 @@ Begin
   Check('not modified has an empty body', Body = '');
 End;
 
+Procedure TestIncompleteFirstLine;
+Var
+  Root, Body, ETag: String;
+  Status: Integer;
+Begin
+  Root := MakeRoot;
+  WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
+    '{"id":"77777777-7777-7777-7777-777777777777"}');
+  WriteRaw(Root + PathDelim + '.assistant' + PathDelim + 'conversation.jsonl',
+    '{not-json' + LineEnding + TurnLine('turn-kept', 'kept-body') + LineEnding);
+  Check('incomplete first line is skipped', ServeMonitorRead('/v4/conversations/77777777-7777-7777-7777-777777777777/turns',
+    '/v4/conversations/77777777-7777-7777-7777-777777777777/turns', '', Status, ETag, Body) And (Status = 200));
+  Check('the complete turn is served', Pos('turn-kept', Body) > 0);
+  Check('the incomplete line is not a turn', Pos('not-json', Body) = 0);
+  Check('one complete turn is counted', JsonInt(Body, 'from') = 0);
+End;
+
+Procedure TestArchiveAndProjectSwitch;
+Var
+  OldRoot, NewRoot, Body, ETag: String;
+  Status: Integer;
+Begin
+  OldRoot := MakeRoot;
+  WriteText(OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
+    '{"id":"55555555-5555-5555-5555-555555555555"}');
+  WriteText(OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation.jsonl',
+    TurnLine('turn-old', 'old-body') + LineEnding);
+  WriteText(OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation-20260101T000000.identity.json',
+    '{"id":"66666666-6666-6666-6666-666666666666"}');
+  WriteText(OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation-20260101T000000.jsonl',
+    TurnLine('turn-stolen', 'stolen-body') + LineEnding);
+  Check('archived id is served from its file', ServeMonitorRead('/v4/conversations/66666666-6666-6666-6666-666666666666/turns',
+    '/v4/conversations/66666666-6666-6666-6666-666666666666/turns', '', Status, ETag, Body) And (Status = 200) And
+    (Pos('stolen-body', Body) > 0));
+  NewRoot := MakeRoot;
+  WriteText(NewRoot + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
+    '{"id":"66666666-6666-6666-6666-666666666666"}');
+  WriteText(NewRoot + PathDelim + '.assistant' + PathDelim + 'conversation.jsonl',
+    TurnLine('turn-new', 'new-body') + LineEnding);
+  Check('project switch reads the new store', ServeMonitorRead('/v4/conversations/66666666-6666-6666-6666-666666666666/turns',
+    '/v4/conversations/66666666-6666-6666-6666-666666666666/turns', '', Status, ETag, Body) And (Status = 200));
+  Check('project switch does not read the new id from the old store', Pos('new-body', Body) > 0);
+  Check('old store body is not returned', Pos('stolen-body', Body) = 0);
+  Check('old project id is not visible after the switch',
+    ServeMonitorRead('/v4/conversations/55555555-5555-5555-5555-555555555555/turns',
+    '/v4/conversations/55555555-5555-5555-5555-555555555555/turns', '', Status, ETag, Body) And (Status = 404));
+End;
+
+Procedure TestPlanValidator;
+Var
+  Source: TFakeSource;
+  Body, ETag: String;
+  Status: Integer;
+Begin
+  Source := TFakeSource.Create;
+  Source.PlanEtag := 'etag-plan';
+  StartMonitorSnapshot(Source);
+  TouchAssistantMirror;
+  Pump;
+  Check('plan validator is not modified', ServeMonitorRead('/v4/plan', '/v4/plan', '"etag-plan"', Status, ETag, Body) And
+    (Status = 304));
+  Check('plan not modified has an empty body', Body = '');
+  StopMonitorSnapshot;
+End;
+
+Procedure TestPinnedTurnSurvivesEviction;
+Var
+  Root, Body, ETag: String;
+  Status, Index: Integer;
+Begin
+  Root := MakeRoot;
+  WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
+    '{"id":"88888888-8888-8888-8888-888888888888"}');
+  WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation.jsonl',
+    TurnLine('turn-pin', 'pinned-body') + LineEnding);
+  Check('pinned turn is readable', ServeMonitorRead('/v4/turns/turn-pin', '/v4/turns/turn-pin?bodies=1', '', Status, ETag, Body) And
+    (Status = 200) And (Pos('pinned-body', Body) > 0));
+  For Index := 1 To 20 Do
+    Begin
+      WriteText(Root + PathDelim + '.assistant' + PathDelim + 'conversation-' + IntToStr(Index) + '.jsonl',
+        TurnLine('turn-other-' + IntToStr(Index), 'other-' + IntToStr(Index)) + LineEnding);
+      ServeMonitorRead('/v4/turns/turn-other-' + IntToStr(Index), '/v4/turns/turn-other-' + IntToStr(Index) + '?bodies=1',
+        '', Status, ETag, Body);
+    End;
+  Check('evicting the cache does not drop the serialised turn',
+    ServeMonitorRead('/v4/turns/turn-pin', '/v4/turns/turn-pin?bodies=1', '', Status, ETag, Body) And
+    (Status = 200) And (Pos('pinned-body', Body) > 0));
+End;
+
 Begin
   FailCount := 0;
   TempSerial := 0;
@@ -252,6 +356,10 @@ Begin
   TestTails;
   TestLiveThenStored;
   TestNotModified;
+  TestIncompleteFirstLine;
+  TestArchiveAndProjectSwitch;
+  TestPlanValidator;
+  TestPinnedTurnSurvivesEviction;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorStoreTest passed')
   Else

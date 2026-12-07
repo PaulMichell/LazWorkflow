@@ -26,6 +26,7 @@ import okhttp3.Request
 
 const val LiveTurnOutcome = "live"
 const val DefaultFollowMs = 250L
+const val TurnPageBytes = 512 * 1024
 
 private const val RankItem = 0
 private const val RankOutline = 1
@@ -278,9 +279,6 @@ class SyncEngine(
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
     val finishedLive = watchingLiveId?.takeIf { it.isNotEmpty() && it != pulse.liveTurnId }
     val becomingStored = finishedLive != null
-    val roomConversation = if (conversationId.isEmpty()) null else dao.conversation(endpoint, conversationId)
-    val etagDiffers = roomConversation?.etag != pulse.conversationEtag
-    val countDiffers = (roomConversation?.turnCount ?: 0) != pulse.turnCount
     if (pulse.liveTurnId != null && pulse.liveItemId != null && followHead && itemTailDiffers(pulse, epochChanged)) {
       want(itemJob(pulse))
     }
@@ -289,7 +287,8 @@ class SyncEngine(
     }
     if (finishedLive != null) want(storedTurnJob(pulse, finishedLive, watchingLiveIndex))
     val missing = pulse.turnCount - stored - if (becomingStored) 1 else 0
-    if (conversationId.isNotEmpty() && (epochChanged || missing > 0 || (etagDiffers || countDiffers) && !becomingStored)) {
+    // The pulse etag is not the stored-page etag. Fetch by the server cursor, not by comparing those hashes.
+    if (conversationId.isNotEmpty() && (epochChanged || missing > 0)) {
       val from = if (epochChanged) 0 else stored
       want(turnPageJob(pulse, from))
     }
@@ -338,7 +337,8 @@ class SyncEngine(
     want(FetchJob(
       key = "history:$conversationId:$from",
       rank = RankHistory,
-      url = resource("v4", "conversations", conversationId, "turns", query = listOf("from" to from.toString())),
+      url = resource("v4", "conversations", conversationId, "turns",
+        query = listOf("from" to from.toString(), "max_bytes" to TurnPageBytes.toString())),
       kind = FetchKind.History,
       epoch = dao.host(endpoint)?.lastEpoch ?: "",
       conversationId = conversationId,
@@ -398,9 +398,10 @@ class SyncEngine(
   }
 
   private fun turnPageJob(pulse: PulseView, from: Int): FetchJob {
-    return FetchJob("turns:${pulse.conversationId}", RankTurns,
-      resource("v4", "conversations", pulse.conversationId, "turns", query = listOf("from" to from.toString())),
-      FetchKind.TurnPage, pulse.epoch, pulse.conversationId, "", from, "", "", pulse.conversationEtag, 0L)
+    return FetchJob("turns:${pulse.conversationId}:$from", RankTurns,
+      resource("v4", "conversations", pulse.conversationId, "turns",
+        query = listOf("from" to from.toString(), "max_bytes" to TurnPageBytes.toString())),
+      FetchKind.TurnPage, pulse.epoch, pulse.conversationId, "", from, "", "", "", 0L)
   }
 
   private fun planJob(pulse: PulseView): FetchJob {
@@ -434,7 +435,9 @@ class SyncEngine(
   }
 
   private fun runJob(job: FetchJob) {
-    val body = httpGet(job.url) ?: return
+    val answer = httpGet(job.url, validatorFor(job)) ?: return
+    if (answer.code == 304) return
+    val body = answer.body
     inTransaction {
       when (job.kind) {
         FetchKind.ItemTail, FetchKind.ItemClose -> applyItem(job, body)
@@ -559,11 +562,20 @@ class SyncEngine(
       writeItems(parsed.id, parsed.items, job.epoch, replaceBodies = true)
     }
     val stored = storedCount(conversationId)
-    val caughtUp = page.next == null
+    val nextFrom = page.next
+    val caughtUp = nextFrom == null
     val etag = if (caughtUp && page.etag.isNotEmpty()) page.etag else dao.conversation(endpoint, conversationId)?.etag ?: ""
     val count = if (caughtUp && page.turns.isEmpty()) page.from else stored
     val title = dao.conversation(endpoint, conversationId)?.title ?: ""
     ensureConversation(conversationId, title, etag, count)
+    if (nextFrom != null) want(turnPageJob(conversationId, nextFrom, job.epoch))
+  }
+
+  private fun turnPageJob(conversationId: String, from: Int, epoch: String): FetchJob {
+    return FetchJob("turns:$conversationId:$from", RankTurns,
+      resource("v4", "conversations", conversationId, "turns",
+        query = listOf("from" to from.toString(), "max_bytes" to TurnPageBytes.toString())),
+      FetchKind.TurnPage, epoch, conversationId, "", from, "", "", "", 0L)
   }
 
   private fun applyPlan(job: FetchJob, body: String) {
@@ -705,12 +717,28 @@ class SyncEngine(
     dao.write(block)
   }
 
-  private fun httpGet(url: String): String? {
+  private fun validatorFor(job: FetchJob): String {
+    return when (job.kind) {
+      FetchKind.TurnPage, FetchKind.History ->
+        if (job.turnIndex == 0) dao.conversation(endpoint, job.conversationId)?.etag.orEmpty() else ""
+      FetchKind.ConversationList -> conversationsEtag
+      FetchKind.Plan -> dao.plan(endpoint, job.planPath)?.etag.orEmpty()
+      FetchKind.PlanDocument -> if (documentForEtag.isNotEmpty() && documentForEtag == job.planEtag) job.planEtag else ""
+      else -> ""
+    }
+  }
+
+  private fun httpGet(url: String, validator: String): HttpRead? {
     val builder = Request.Builder().url(url).get()
     if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+    if (validator.isNotEmpty()) builder.header("If-None-Match", "\"$validator\"")
     return try {
       client.newCall(builder.build()).execute().use { response ->
-        if (response.code !in 200..299) null else response.body?.string().orEmpty()
+        when (response.code) {
+          304 -> HttpRead(304, "")
+          in 200..299 -> HttpRead(response.code, response.body?.string().orEmpty())
+          else -> null
+        }
       }
     } catch (error: Exception) {
       null
@@ -724,6 +752,8 @@ class SyncEngine(
     return builder.build().toString()
   }
 }
+
+private class HttpRead(val code: Int, val body: String)
 
 internal fun monitorHash(bytes: ByteArray, start: Int = 0, count: Int = bytes.size - start): String {
   var hash = 14695981039346656037uL

@@ -3,7 +3,9 @@ Unit AssistantMonitorStore;
 { Thread-safe reader for monitor conversation files (c) 2026 Michell Computing.
 
   Reads conversation.jsonl and conversation-*.jsonl with a shared lock so the IDE
-  can append while a phone reads. Parsed turns are cached by content etag.
+  can append while a phone reads. Each read keeps the project directory it
+  started with. Parsed turns are cached by content etag and are not freed while
+  another read is still serialising them. An incomplete line is skipped.
   Archived conversations are read from their archive files and are not loaded
   into the form. A live turn is served from the published snapshot. }
 
@@ -41,12 +43,17 @@ Type
   TCachedTurn = Class
     ETag, Id, Mode, Prompt, Thinking, Response, CreatedAt, ErrorText: String;
     Items: Array Of TStoredItem;
+    Users: Integer;
+    Detached: Boolean;
   End;
 
 Var
   StoreLock: TRTLCriticalSection;
   StoreRoot: String;
   TurnCache: TList;
+
+ThreadVar
+  RequestDirectory: String;
 
 Function HashText(Const Text: AnsiString): String;
 Var
@@ -110,14 +117,30 @@ Begin
     End;
 End;
 
-Function StoreDirectory: String;
+Function CapturedDirectory: String;
+Var
+  Root: String;
 Begin
-  If StoreRoot <> '' Then
-    Result := IncludeTrailingPathDelimiter(StoreRoot) + AssistantStoreFolderName + PathDelim
+  EnterCriticalSection(StoreLock);
+  Try
+    Root := StoreRoot;
+  Finally
+    LeaveCriticalSection(StoreLock);
+  End;
+  If Root <> '' Then
+    Result := IncludeTrailingPathDelimiter(Root) + AssistantStoreFolderName + PathDelim
   Else If Assigned(ProjectAssistantConversation) And (ProjectAssistantConversation.ProjectRoot <> '') Then
     Result := ProjectAssistantConversation.AssistantDirectory
   Else
     Result := '';
+End;
+
+Function StoreDirectory: String;
+Begin
+  If RequestDirectory <> '' Then
+    Result := RequestDirectory
+  Else
+    Result := CapturedDirectory;
 End;
 
 Function ReadSharedText(Const Path: String; Out Text: AnsiString): Boolean;
@@ -156,6 +179,35 @@ Begin
     Dec(Result);
 End;
 
+Function JsonLineComplete(Const Line: String): Boolean;
+Var
+  Data: TJSONData;
+Begin
+  Result := False;
+  If Line = '' Then
+    Exit;
+  Data := Nil;
+  Try
+    Data := GetJSON(Line);
+    Result := Data Is TJSONObject;
+  Except
+    Result := False;
+  End;
+  Data.Free;
+End;
+
+Procedure DropIncompleteLines(Lines: TStringList);
+Var
+  Index: Integer;
+Begin
+  Index := 0;
+  While Index < Lines.Count Do
+    If Not JsonLineComplete(Lines[Index]) Then
+      Lines.Delete(Index)
+    Else
+      Inc(Index);
+End;
+
 Procedure SplitLines(Const Text: AnsiString; Lines: TStringList);
 Var
   StartAt, Index: Integer;
@@ -181,6 +233,7 @@ Begin
       If Trim(Line) <> '' Then
         Lines.Add(Line);
     End;
+  DropIncompleteLines(Lines);
 End;
 
 Function ItemStateOf(Obj: TJSONObject): String;
@@ -278,22 +331,44 @@ Begin
       End;
 End;
 
-Function CachedTurnForLine(Const Line: String): TCachedTurn;
+Procedure ReleaseTurn(Turn: TCachedTurn);
+Begin
+  If Not Assigned(Turn) Then
+    Exit;
+  EnterCriticalSection(StoreLock);
+  Try
+    If Turn.Users > 0 Then
+      Dec(Turn.Users);
+    If (Turn.Users = 0) And Turn.Detached Then
+      Turn.Free;
+  Finally
+    LeaveCriticalSection(StoreLock);
+  End;
+End;
+
+Function AcquireTurn(Const Line: String): TCachedTurn;
 Var
   ETag: String;
+  Oldest: TCachedTurn;
 Begin
   ETag := HashText(Line);
   EnterCriticalSection(StoreLock);
   Try
     Result := CacheFind(ETag);
-    If Assigned(Result) Then
-      Exit;
-    Result := ParseTurn(Line, ETag);
-    TurnCache.Insert(0, Result);
+    If Not Assigned(Result) Then
+      Begin
+        Result := ParseTurn(Line, ETag);
+        TurnCache.Insert(0, Result);
+      End;
+    Inc(Result.Users);
     While TurnCache.Count > MonitorTurnCacheLimit Do
       Begin
-        TCachedTurn(TurnCache[TurnCache.Count - 1]).Free;
+        Oldest := TCachedTurn(TurnCache[TurnCache.Count - 1]);
         TurnCache.Delete(TurnCache.Count - 1);
+        If Oldest.Users = 0 Then
+          Oldest.Free
+        Else
+          Oldest.Detached := True;
       End;
   Finally
     LeaveCriticalSection(StoreLock);
@@ -576,15 +651,19 @@ Begin
       Root.Add('from', FromIndex);
       For Index := FromIndex To Lines.Count - 1 Do
         Begin
-          Cached := CachedTurnForLine(Lines[Index]);
-          If (Turns.Count > 0) And (Used + TurnBytes(Cached) > Limit) Then
-            Begin
-              NextIndex := Index;
-              Break;
-            End;
-          Inc(Used, TurnBytes(Cached));
-          Turns.Add(TurnJson(Cached, True));
-          NextIndex := Index + 1;
+          Cached := AcquireTurn(Lines[Index]);
+          Try
+            If (Turns.Count > 0) And (Used + TurnBytes(Cached) > Limit) Then
+              Begin
+                NextIndex := Index;
+                Break;
+              End;
+            Inc(Used, TurnBytes(Cached));
+            Turns.Add(TurnJson(Cached, True));
+            NextIndex := Index + 1;
+          Finally
+            ReleaseTurn(Cached);
+          End;
         End;
       Root.Add('turns', Turns);
       If NextIndex >= Lines.Count Then
@@ -624,14 +703,18 @@ Begin
         SplitLines(Text, Lines);
         For LineIndex := 0 To Lines.Count - 1 Do
           Begin
-            Cached := CachedTurnForLine(Lines[LineIndex]);
-            If Cached.Id = TurnId Then
-              Begin
-                Line := Lines[LineIndex];
-                ETag := Cached.ETag;
-                Result := True;
-                Exit;
-              End;
+            Cached := AcquireTurn(Lines[LineIndex]);
+            Try
+              If Cached.Id = TurnId Then
+                Begin
+                  Line := Lines[LineIndex];
+                  ETag := Cached.ETag;
+                  Result := True;
+                  Exit;
+                End;
+            Finally
+              ReleaseTurn(Cached);
+            End;
           End;
       End;
   Finally
@@ -681,6 +764,7 @@ Function ServeOneTurn(Const TurnId: String; WithBodies: Boolean; Const IfNoneMat
 Var
   Line: String;
   Live, Obj: TJSONObject;
+  Cached: TCachedTurn;
   Found: Boolean;
 Begin
   Result := True;
@@ -705,7 +789,12 @@ Begin
       Body := '';
       Exit;
     End;
-  Obj := TurnJson(CachedTurnForLine(Line), WithBodies);
+  Cached := AcquireTurn(Line);
+  Try
+    Obj := TurnJson(Cached, WithBodies);
+  Finally
+    ReleaseTurn(Cached);
+  End;
   Try
     Status := 200;
     Body := Obj.AsJSON;
@@ -758,14 +847,18 @@ Begin
         SplitLines(Text, Lines);
         For LineIndex := 0 To Lines.Count - 1 Do
           Begin
-            Cached := CachedTurnForLine(Lines[LineIndex]);
-            For ItemIndex := 0 To High(Cached.Items) Do
-              If Cached.Items[ItemIndex].Id = ItemId Then
-                Begin
-                  Item := Cached.Items[ItemIndex];
-                  Found := True;
-                  Exit;
-                End;
+            Cached := AcquireTurn(Lines[LineIndex]);
+            Try
+              For ItemIndex := 0 To High(Cached.Items) Do
+                If Cached.Items[ItemIndex].Id = ItemId Then
+                  Begin
+                    Item := Cached.Items[ItemIndex];
+                    Found := True;
+                    Exit;
+                  End;
+            Finally
+              ReleaseTurn(Cached);
+            End;
           End;
       End;
   Finally
@@ -835,15 +928,46 @@ Begin
     Result := Copy(Path, Length(Prefix) + 1, Length(Path) - Length(Prefix) - Length(Suffix));
 End;
 
+Function ServePlanValidator(Const IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
+Var
+  Snap: TMonitorSnapshot;
+Begin
+  Result := False;
+  Status := 404;
+  ETag := '';
+  Body := '';
+  If IfNoneMatch = '' Then
+    Exit;
+  Snap := PublishedMonitorSnapshot;
+  If Not Assigned(Snap) Then
+    Exit;
+  Try
+    ETag := String(Snap.PlanEtag);
+    If (ETag = '') Or (Not SameText(StripQuotes(IfNoneMatch), ETag)) Then
+      Begin
+        ETag := '';
+        Exit;
+      End;
+    Status := 304;
+    Result := True;
+  Finally
+    Snap.Release;
+  End;
+End;
+
 Function ServeMonitorRead(Const Path, Uri, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
 Var
   Id: String;
   FromIndex, MaxBytes, FromByte: Integer;
   Bodies: Boolean;
 Begin
+  RequestDirectory := CapturedDirectory;
+  Try
   Status := 404;
   ETag := '';
   Body := '';
+  If SameText(Path, '/v4/plan') Then
+    Exit(ServePlanValidator(IfNoneMatch, Status, ETag, Body));
   If SameText(Path, '/v4/conversations') Then
     Exit(ServeConversations(IfNoneMatch, Status, ETag, Body));
   Id := PathId(Path, '/v4/conversations/', '/turns');
@@ -866,6 +990,9 @@ Begin
       Exit(ServeItem(Id, FromByte, QueryValue(Uri, 'check'), Status, ETag, Body));
     End;
   Result := False;
+  Finally
+    RequestDirectory := '';
+  End;
 End;
 
 Function MonitorAssistantDirectory: String;
