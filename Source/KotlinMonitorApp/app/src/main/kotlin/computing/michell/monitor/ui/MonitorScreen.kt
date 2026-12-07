@@ -102,6 +102,32 @@ fun linkFailureOf(kind: MonitorLink): String {
   }
 }
 
+/** Pulse fields paint at once. Rows belong only to that path, and a close shows nothing. */
+data class PlanTabDisplay(
+  val path: String,
+  val title: String,
+  val running: Boolean,
+  val item: String,
+  val rows: List<computing.michell.monitor.ui.model.PlanRow>,
+  val selected: Int,
+  val body: String
+)
+
+fun planTabDisplay(
+  path: String,
+  title: String,
+  running: Boolean,
+  item: String,
+  rows: List<computing.michell.monitor.ui.model.PlanRow>,
+  previousSelected: Int,
+  body: String
+): PlanTabDisplay {
+  if (path.isEmpty()) return PlanTabDisplay("", "", false, "", emptyList(), -1, "")
+  val matched = rows.indexOfFirst { row -> row.title == item || row.index.toString() == item }
+  val selected = if (matched >= 0) matched else previousSelected
+  return PlanTabDisplay(path, title, running, item, rows, selected, body)
+}
+
 /**
  * Build the screen from the cache and one pulse. [seenAtMs] is the phone time
  * when that pulse arrived. [nowMs] is not read: a later clock does not clear busy.
@@ -136,12 +162,18 @@ fun projectMonitor(
   val host = conversation?.host.orEmpty()
   val plans = (if (assistantEndpoint.isNotEmpty()) dao.plansForAssistant(assistantEndpoint)
     else dao.plans().filter { row -> host.isEmpty() || row.host == host }).filter { it.path != TaskCachePath }
-  val planPath = pulse?.planPath?.ifEmpty { null } ?: plans.firstOrNull()?.path.orEmpty()
-  val plan = plans.firstOrNull { it.path == planPath } ?: plans.firstOrNull()
-  val planRows = planRowsOf(plan?.rowsJson.orEmpty())
-  val planItem = root?.field("plan")?.text("item").orEmpty()
-  val matchedPlan = planRows.indexOfFirst { row -> row.title == planItem || row.index.toString() == planItem }
-  val selectedPlan = if (matchedPlan >= 0) matchedPlan else previous.selectedPlan
+  val pulsePath = if (pulse == null) plans.firstOrNull()?.path.orEmpty() else pulse.planPath
+  val plan = if (pulsePath.isEmpty()) null else plans.firstOrNull { it.path == pulsePath }
+  val planItem = if (pulsePath.isEmpty()) "" else root?.field("plan")?.text("item").orEmpty()
+  val shown = planTabDisplay(
+    pulsePath,
+    plan?.title.orEmpty(),
+    if (pulsePath.isEmpty()) false else status.planRunning || root?.field("plan")?.bool("running") == true,
+    planItem,
+    planRowsOf(plan?.rowsJson.orEmpty()),
+    if (pulsePath.isNotEmpty() && pulsePath == previous.planPath) previous.selectedPlan else -1,
+    if (pulsePath.isEmpty()) "" else plan?.documentText.orEmpty()
+  )
   val storedTurns = turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) }
   val live = liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images)
   val queued = queuedPrompts(if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint))
@@ -153,18 +185,18 @@ fun projectMonitor(
   val notice = approvalNotice(pulseJson, approvalDetail)
   val hostEpoch = pulse?.epoch ?: previous.hostEpoch
   val hostGeneration = if (hostEpoch.isNotEmpty() && hostEpoch != previous.hostEpoch) previous.hostGeneration + 1 else previous.hostGeneration
-  val runningPlan = status.planRunning || root?.field("plan")?.bool("running") == true
   val offline = paired && (kind == MonitorLink.Stopped || kind == MonitorLink.Retrying)
   val projected = previous.copy(
-    view = wireView(status, plan, planPath),
+    view = wireView(status, plan, shown.path),
     turns = storedTurns,
     live = live,
     history = emptyMap(),
-    planPath = plan?.path ?: planPath,
-    planTitle = plan?.title.orEmpty(),
-    planRunning = runningPlan,
-    planRows = planRows,
-    selectedPlan = selectedPlan,
+    planPath = shown.path,
+    planTitle = shown.title,
+    planRunning = shown.running,
+    planItem = shown.item,
+    planRows = shown.rows,
+    selectedPlan = shown.selected,
     planChoices = plans.map { row -> PlanChoice(row.path, row.title.ifEmpty { row.path }) },
     conversationChoices = conversations.map { row ->
       ConversationChoice(row.id, row.title, row.id == conversationId || row.current)
@@ -187,8 +219,8 @@ fun projectMonitor(
     sendWhileOffline = offline,
     reconnectable = kind == MonitorLink.Connected || kind == MonitorLink.Retrying,
     linkBanner = linkBannerOf(kind),
-    planBody = plan?.documentText.orEmpty(),
-    planRevision = plan?.etag.orEmpty(),
+    planBody = shown.body,
+    planRevision = if (shown.path.isEmpty()) "" else plan?.etag.orEmpty(),
     conversationId = conversationId,
     conversationTitle = conversation?.title ?: pulse?.conversationTitle.orEmpty(),
     hostEpoch = hostEpoch,

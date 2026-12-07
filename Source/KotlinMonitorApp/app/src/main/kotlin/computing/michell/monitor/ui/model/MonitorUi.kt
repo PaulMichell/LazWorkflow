@@ -11,6 +11,7 @@ data class MonitorUi(
   val planPath: String = "",
   val planTitle: String = "",
   val planRunning: Boolean = false,
+  val planItem: String = "",
   val planRows: List<PlanRow> = emptyList(),
   val selectedPlan: Int = -1,
   val planChoices: List<PlanChoice> = emptyList(),

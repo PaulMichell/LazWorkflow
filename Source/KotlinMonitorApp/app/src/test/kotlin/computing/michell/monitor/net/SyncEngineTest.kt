@@ -6,6 +6,8 @@ package computing.michell.monitor.net
    (c) 2026 Michell Computing. */
 
 import computing.michell.monitor.data.ItemRow
+import computing.michell.monitor.ui.model.PlanRow
+import computing.michell.monitor.ui.planTabDisplay
 import computing.michell.monitor.ui.approvalDelivery
 import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.data.TurnRow
@@ -455,6 +457,51 @@ class SyncEngineTest {
     }
   }
 
+  @Test
+  fun aPlanTabReloadUpdatesTheDisplayAndFetchesOnce() {
+    val before = planTabDisplay("Documents/Plan.md", "", true, "4.1", emptyList(), -1, "")
+    assertTrue(before.running)
+    assertEquals("4.1", before.item)
+    assertTrue(before.rows.isEmpty())
+    val tagged = planTabDisplay(
+      "Documents/Plan.md", "Plan", true, "4.1",
+      listOf(PlanRow(1, 2, "4.1", "", "in progress", true)), -1, ""
+    )
+    assertEquals("in progress", tagged.rows.single().status)
+    val switched = planTabDisplay("Documents/Other.md", "", true, "4.2", emptyList(), -1, "")
+    assertEquals("Documents/Other.md", switched.path)
+    assertEquals("4.2", switched.item)
+    assertTrue(switched.running)
+    assertTrue(switched.rows.isEmpty())
+    val closed = planTabDisplay("", "Plan", true, "4.1", tagged.rows, 0, "# old")
+    assertEquals("", closed.path)
+    assertEquals("", closed.item)
+    assertTrue(closed.rows.isEmpty())
+    assertFalse(closed.running)
+    val calls = AtomicInteger()
+    val rows = """[{"index":1,"level":2,"title":"4.1","status":"in progress","actionable":true}]"""
+    val plan = """{"path":"Documents/Plan.md","title":"Plan","etag":"etag-2","running":true,"rows":$rows}"""
+    withEngine(scriptHost(), dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty().substringBefore('?')
+        return when (path) {
+          "/v4/plan" -> {
+            calls.incrementAndGet()
+            MockResponse().setBody(plan).setBodyDelay(300, TimeUnit.MILLISECONDS)
+          }
+          "/v4/plan/document" -> MockResponse().setBody("# Plan\n")
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }) { engine, _ ->
+      engine.setPlanScreenOpen(true)
+      repeat(8) { engine.onPulse(planPulse("etag-2", true, "4.1")) }
+      assertTrue(engine.awaitIdle(8_000))
+      assertEquals(1, calls.get())
+      assertTrue(engine.database.monitor().plan("desk", "Documents/Plan.md")?.rowsJson.orEmpty().contains("in progress"))
+    }
+  }
+
   private fun assertRoomMatches(engine: EngineFixture, script: ScriptHost) {
     val dao = engine.database.monitor()
     val conversation = dao.conversations().single()
@@ -667,6 +714,11 @@ private fun cachePulse(approvalId: String): String {
   val approval = if (approvalId.isEmpty()) "null" else
     """{"id":"$approvalId","tool_name":"run_build","summary":"Run","mode":"Ask","decisions":true}"""
   return """{"epoch":"e1","rev":1,"server_time":"2026-11-24T10:15:02.120Z","status":{"busy":false},"conversation":{"id":"c1","title":"Chat","etag":"c","turn_count":0},"live":null,"plan":{"path":"Documents/Plan.md","etag":"etag-plan","running":true,"item":""},"lists":{"conversations":"lc","plans":"lp","tasks":"lt"},"approval":$approval}"""
+}
+
+private fun planPulse(etag: String, running: Boolean, item: String): String {
+  val flag = if (running) "true" else "false"
+  return """{"epoch":"e1","rev":2,"server_time":"2026-11-24T10:15:02.120Z","status":{"busy":false,"plan_running":$flag},"conversation":{"id":"c1","title":"Chat","etag":"c","turn_count":0},"live":null,"plan":{"path":"Documents/Plan.md","etag":"$etag","running":$flag,"item":"$item"},"lists":{"conversations":"lc","plans":"lp","tasks":"lt"},"approval":null}"""
 }
 
 private fun js(text: String): String {

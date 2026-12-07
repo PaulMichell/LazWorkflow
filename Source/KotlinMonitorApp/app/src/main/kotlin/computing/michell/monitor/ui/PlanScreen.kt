@@ -231,6 +231,9 @@ fun PlanScreen(
           PlanHeading(ui.planTitle, ui.planPath)
         }
       }
+      if (ui.planItem.isNotEmpty() && ui.planRows.none { it.title == ui.planItem || it.index.toString() == ui.planItem }) {
+        item { Text(ui.planItem) }
+      }
       items(ui.planRows) { row ->
         PlanRowLine(row.title, row.status, row.actionable, row.level, row.index == ui.selectedPlan, {
           onSelect(row.index)

@@ -8114,7 +8114,7 @@ Begin
     Exit;
   If Not ResolvePlanPath(PlanRel, Resolved, Err) Then
     Exit;
-  If SameFileName(ExpandFileName(FileName), ExpandFileName(Resolved)) Then
+  If PlanSaveReloadsActiveTab(FileName, Resolved) Then
     RefreshBuildTodos;
 End;
 
@@ -8128,11 +8128,9 @@ Begin
     Exit;
   If Not ResolvePlanPath(PlanRel, Resolved, Err) Then
     Exit;
-  If SameFileName(ExpandFileName(FileName), ExpandFileName(Resolved)) Then
-    Begin
-      RefreshActivePlanChoices(Nil);
-      RefreshBuildTodos;
-    End;
+  { The tab reload is the notice. Do not notice again on the write. }
+  If PlanSaveReloadsActiveTab(FileName, Resolved) Then
+    RefreshBuildTodos;
 End;
 
 Function AssistantModeForTask(Mode: TAssistantTaskMode): TAssistantMode;

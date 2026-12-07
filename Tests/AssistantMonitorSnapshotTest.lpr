@@ -16,10 +16,12 @@ Uses
 
 Var
   FailCount: Integer;
+  PlanWakes: Integer;
 
 Type
   TFakeSource = Class(TMonitorSnapshotSource)
-    Text: String;
+    Text, PlanPath, PlanEtag, PlanItem: String;
+    PlanRunning: Boolean;
     Hold: Boolean;
     Held, ReleaseBuild: PRTLEvent;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
@@ -60,6 +62,10 @@ Begin
   Snap.Items[0].State := 'running';
   Snap.Items[0].Revision := 1;
   Snap.Items[0].Body := Text;
+  Snap.PlanPath := PlanPath;
+  Snap.PlanEtag := PlanEtag;
+  Snap.PlanItem := PlanItem;
+  Snap.PlanItemRunning := PlanRunning;
   If Hold Then
     Begin
       Hold := False;
@@ -230,6 +236,48 @@ Begin
   StopMonitorSnapshot;
 End;
 
+Procedure CountPlanWake;
+Begin
+  Inc(PlanWakes);
+End;
+
+Procedure TestPlanTabReload;
+Var
+  Source: TFakeSource;
+  Before: Int64;
+  Index: Integer;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'plan';
+  Source.PlanPath := 'Documents/Plan.md';
+  Source.PlanEtag := 'etag-1';
+  SetMonitorPublishWake(@CountPlanWake);
+  StartMonitorSnapshot(Source);
+  PlanWakes := 0;
+  Before := MonitorSnapshotRev;
+  Source.PlanEtag := 'etag-2';
+  Source.PlanItem := '4.1';
+  Source.PlanRunning := True;
+  TouchAssistantMirror;
+  Pump(400);
+  Check('active plan reload wakes one pulse', (MonitorSnapshotRev = Before + 1) And (PlanWakes = 1));
+  PlanWakes := 0;
+  Before := MonitorSnapshotRev;
+  TouchAssistantMirror;
+  Pump(400);
+  Check('unchanged plan does not pulse', (MonitorSnapshotRev = Before) And (PlanWakes = 0));
+  Source.PlanEtag := 'etag-3';
+  PlanWakes := 0;
+  Before := MonitorSnapshotRev;
+  For Index := 1 To 20 Do
+    TouchAssistantMirror;
+  Pump(400);
+  Check('a burst of reloads is one pulse', (MonitorSnapshotRev > Before) And (MonitorSnapshotRev - Before <= 2) And
+    (PlanWakes >= 1) And (PlanWakes <= 2));
+  StopMonitorSnapshot;
+  SetMonitorPublishWake(Nil);
+End;
+
 Begin
   FailCount := 0;
   ReadersDone := False;
@@ -237,6 +285,7 @@ Begin
   TestChangeDuringBuild;
   TestReaders;
   TestApprovalDetailAdvancesRev;
+  TestPlanTabReload;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorSnapshotTest passed')
   Else
