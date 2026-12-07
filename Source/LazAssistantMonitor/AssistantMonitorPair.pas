@@ -1,6 +1,6 @@
 Unit AssistantMonitorPair;
 
-{ Pairing codes and hashed client tokens. Codes and tokens are never logged.
+{ One in-memory session token. Codes and tokens are never logged.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -11,7 +11,7 @@ Unit AssistantMonitorPair;
 Interface
 
 Uses
-  SysUtils, AssistantMonitorSettings;
+  SysUtils;
 
 Const
   MonitorPairCodeLength = 10;
@@ -19,23 +19,20 @@ Const
   MonitorPairLockoutAttempts = 3;
 
 Type
-  TMonitorAuth = (maAccepted, maUnknown, maRevoked);
+  TMonitorAuth = (maAccepted, maUnknown);
 
 Function IssueMonitorPairCode(Out Code: String): Boolean;
 Function MonitorPairCodeText: String;
 Procedure ExpireMonitorPairCode;
 Function ServeMonitorPair(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;
 Function MonitorAuthorize(Const Token: String; Out Status: Integer; Out Body: String): TMonitorAuth;
-Function MonitorTokenRevoked(Const Token: String): Boolean;
-Function RevokeMonitorPairedClient(Const ClientId: String; Out ErrorText: String): Boolean;
-Function RevokeAllMonitorPairedClients(Out ErrorText: String): Boolean;
-Procedure BeginMonitorPairFixture(RequireCode: Boolean = True);
+Procedure BeginMonitorPairFixture(RequireCode: Boolean = False);
 Procedure EndMonitorPairFixture;
 
 Implementation
 
 Uses
-  Classes, SyncObjs, fpjson, jsonparser, fpsha256, fphashutils, GrokOAuth, AssistantMonitorTls, AssistantMonitorPulse,
+  Classes, SyncObjs, fpjson, jsonparser, fpsha256, fphashutils, GrokOAuth, AssistantMonitorSettings, AssistantMonitorTls,
   AssistantMonitorCodec;
 
 Const
@@ -48,9 +45,8 @@ Var
   PairUsed: Boolean;
   PairFailures: Integer;
   PairLocked: Boolean;
-  RevokedHashes: Array Of String;
+  HeldHash: String;
   FixtureActive: Boolean;
-  FixtureClients: TMonitorClientArray;
   FixtureRequireCode: Boolean;
 
 Function ErrorJson(Const Reason, MessageText: String): String;
@@ -121,85 +117,16 @@ Begin
     Result := '';
 End;
 
-Procedure CopyClients(Const Source: TMonitorClientArray; Out Dest: TMonitorClientArray);
-Var
-  Index: Integer;
-Begin
-  SetLength(Dest, Length(Source));
-  For Index := 0 To High(Source) Do
-    Dest[Index] := Source[Index];
-End;
-
-Procedure LoadClients(Out Clients: TMonitorClientArray; Out RequireCode: Boolean);
+Function RequirePairCode: Boolean;
 Var
   Settings: TMonitorSettings;
   ErrorText: String;
 Begin
-  SetLength(Clients, 0);
-  RequireCode := True;
   If FixtureActive Then
-    Begin
-      CopyClients(FixtureClients, Clients);
-      RequireCode := FixtureRequireCode;
-      Exit;
-    End;
+    Exit(FixtureRequireCode);
   If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
-  CopyClients(Settings.Clients, Clients);
-  RequireCode := Settings.RequirePairCode;
-End;
-
-Function SaveClients(Const Clients: TMonitorClientArray; Out ErrorText: String): Boolean;
-Var
-  Settings: TMonitorSettings;
-Begin
-  ErrorText := '';
-  If FixtureActive Then
-    Begin
-      CopyClients(Clients, FixtureClients);
-      Result := True;
-      Exit;
-    End;
-  Result := LoadMonitorSettings(Settings, ErrorText);
-  If Not Result Then
-    Exit;
-  CopyClients(Clients, Settings.Clients);
-  Result := SaveMonitorSettings(Settings, ErrorText);
-End;
-
-Procedure RememberRevoked(Const TokenHash: String);
-Var
-  Index: Integer;
-Begin
-  If TokenHash = '' Then
-    Exit;
-  For Index := 0 To High(RevokedHashes) Do
-    If RevokedHashes[Index] = TokenHash Then
-      Exit;
-  SetLength(RevokedHashes, Length(RevokedHashes) + 1);
-  RevokedHashes[High(RevokedHashes)] := TokenHash;
-End;
-
-Function HashRevoked(Const TokenHash: String): Boolean;
-Var
-  Index: Integer;
-Begin
-  Result := False;
-  If TokenHash = '' Then
-    Exit;
-  For Index := 0 To High(RevokedHashes) Do
-    If RevokedHashes[Index] = TokenHash Then
-      Exit(True);
-End;
-
-Function ClientByHash(Const Clients: TMonitorClientArray; Const TokenHash: String): Integer;
-Var
-  Index: Integer;
-Begin
-  Result := -1;
-  For Index := 0 To High(Clients) Do
-    If Clients[Index].TokenHash = TokenHash Then
-      Exit(Index);
+    Exit(False);
+  Result := Settings.RequirePairCode;
 End;
 
 Function MonitorPairCodeText: String;
@@ -291,8 +218,17 @@ Begin
         MessageText := 'This pairing code expired. Generate a new code.';
         Exit;
       End;
-    PairUsed := True;
     Result := False;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
+End;
+
+Procedure MarkCodeUsed;
+Begin
+  EnterCriticalSection(PairLock);
+  Try
+    PairUsed := True;
   Finally
     LeaveCriticalSection(PairLock);
   End;
@@ -302,16 +238,11 @@ Function ServeMonitorPair(Const RequestBody: String; Out Status: Integer; Out An
 Var
   Data: TJSONData;
   Root: TJSONObject;
-  Code, ClientId, ClientName, Token, TokenHash, ErrorText, Reason: String;
-  Clients: TMonitorClientArray;
-  RequireCode: Boolean;
-  Index, Kept: Integer;
-  Obj: TJSONObject;
+  Code, Token, ErrorText, Reason: String;
 Begin
   Result := True;
   Status := 400;
   Answer := ErrorJson('protocol', 'The pairing request was not understood.');
-  SetLength(Clients, 0);
   Data := Nil;
   Try
     Data := GetJSON(RequestBody);
@@ -326,22 +257,23 @@ Begin
   Root := TJSONObject(Data);
   Try
     Code := Trim(Root.Get('code', ''));
-    ClientId := Trim(Root.Get('client_id', ''));
-    ClientName := Trim(Root.Get('client_name', ''));
-    If (ClientId = '') Or (Length(ClientId) > 80) Or (Pos('/', ClientId) > 0) Or (Pos('\', ClientId) > 0) Then
-      Begin
-        Answer := ErrorJson('protocol', 'The client id was not accepted.');
-        Exit;
-      End;
-    If ClientName = '' Then
-      ClientName := ClientId;
-    LoadClients(Clients, RequireCode);
-    If RequireCode And CodeRejected(Code, Reason, ErrorText) Then
+    If RequirePairCode And CodeRejected(Code, Reason, ErrorText) Then
       Begin
         Status := 401;
         Answer := ErrorJson(Reason, ErrorText);
         Exit;
       End;
+    EnterCriticalSection(PairLock);
+    Try
+      If HeldHash <> '' Then
+        Begin
+          Status := 409;
+          Answer := ErrorJson('occupied', 'Another client holds the link.');
+          Exit;
+        End;
+    Finally
+      LeaveCriticalSection(PairLock);
+    End;
     Token := RandomHex(32);
     If Length(Token) <> 64 Then
       Begin
@@ -349,29 +281,21 @@ Begin
         Answer := ErrorJson('no_session', 'Could not issue a token.');
         Exit;
       End;
-    TokenHash := HashToken(Token);
-    Kept := 0;
-    For Index := 0 To High(Clients) Do
-      If Clients[Index].Id <> ClientId Then
+    EnterCriticalSection(PairLock);
+    Try
+      If HeldHash <> '' Then
         Begin
-          Clients[Kept] := Clients[Index];
-          Inc(Kept);
-        End
-      Else
-        RememberRevoked(Clients[Index].TokenHash);
-    SetLength(Clients, Kept + 1);
-    Clients[Kept].Id := ClientId;
-    Clients[Kept].Name := ClientName;
-    Clients[Kept].TokenHash := TokenHash;
-    Clients[Kept].Fingerprint := HostFingerprint;
-    Clients[Kept].PairedAt := '';
-    If Not SaveClients(Clients, ErrorText) Then
-      Begin
-        Status := 503;
-        Answer := ErrorJson('no_session', 'Could not store the pairing.');
-        Exit;
-      End;
-    Answer := MonitorPairJson(Token, HostName, Clients[Kept].Fingerprint);
+          Status := 409;
+          Answer := ErrorJson('occupied', 'Another client holds the link.');
+          Exit;
+        End;
+      HeldHash := HashToken(Token);
+    Finally
+      LeaveCriticalSection(PairLock);
+    End;
+    If RequirePairCode Then
+      MarkCodeUsed;
+    Answer := MonitorPairJson(Token, HostName, HostFingerprint);
     Status := 200;
   Finally
     Root.Free;
@@ -380,8 +304,6 @@ End;
 
 Function MonitorAuthorize(Const Token: String; Out Status: Integer; Out Body: String): TMonitorAuth;
 Var
-  Clients: TMonitorClientArray;
-  RequireCode: Boolean;
   TokenHash: String;
 Begin
   Status := 401;
@@ -390,83 +312,49 @@ Begin
   If Token = '' Then
     Exit;
   TokenHash := HashToken(Token);
-  If HashRevoked(TokenHash) Then
-    Begin
-      Status := 403;
-      Body := ErrorJson('revoked', 'This phone was revoked.');
-      Result := maRevoked;
-      Exit;
-    End;
-  LoadClients(Clients, RequireCode);
-  If ClientByHash(Clients, TokenHash) >= 0 Then
-    Begin
-      Status := 200;
-      Body := '';
-      Result := maAccepted;
-    End;
-End;
-
-Function MonitorTokenRevoked(Const Token: String): Boolean;
-Begin
-  Result := (Token <> '') And HashRevoked(HashToken(Token));
-End;
-
-Function RevokeHashes(Const Clients: TMonitorClientArray; Const ClientId: String; All: Boolean): Boolean;
-Var
-  Index: Integer;
-Begin
-  Result := False;
-  For Index := 0 To High(Clients) Do
-    If All Or (Clients[Index].Id = ClientId) Then
+  EnterCriticalSection(PairLock);
+  Try
+    If (HeldHash <> '') And (TokenHash = HeldHash) Then
       Begin
-        RememberRevoked(Clients[Index].TokenHash);
-        Result := True;
+        Status := 200;
+        Body := '';
+        Result := maAccepted;
       End;
-End;
-
-Function RevokeMonitorPairedClient(Const ClientId: String; Out ErrorText: String): Boolean;
-Var
-  Clients: TMonitorClientArray;
-  RequireCode: Boolean;
-Begin
-  LoadClients(Clients, RequireCode);
-  RevokeHashes(Clients, ClientId, False);
-  RevokeMonitorClient(Clients, ClientId);
-  Result := SaveClients(Clients, ErrorText);
-  If Result Then
-    WakeMonitorPulse;
-End;
-
-Function RevokeAllMonitorPairedClients(Out ErrorText: String): Boolean;
-Var
-  Clients: TMonitorClientArray;
-  RequireCode: Boolean;
-Begin
-  LoadClients(Clients, RequireCode);
-  RevokeHashes(Clients, '', True);
-  SetLength(Clients, 0);
-  Result := SaveClients(Clients, ErrorText);
-  If Result Then
-    WakeMonitorPulse;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
 End;
 
 Procedure BeginMonitorPairFixture(RequireCode: Boolean);
 Begin
-  FixtureActive := True;
-  FixtureRequireCode := RequireCode;
-  SetLength(FixtureClients, 0);
-  SetLength(RevokedHashes, 0);
-  PairCode := '';
-  PairUsed := False;
-  PairFailures := 0;
-  PairLocked := False;
+  EnterCriticalSection(PairLock);
+  Try
+    FixtureActive := True;
+    FixtureRequireCode := RequireCode;
+    HeldHash := '';
+    PairCode := '';
+    PairUsed := False;
+    PairFailures := 0;
+    PairLocked := False;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
 End;
 
 Procedure EndMonitorPairFixture;
 Begin
-  FixtureActive := False;
-  SetLength(FixtureClients, 0);
-  SetLength(RevokedHashes, 0);
+  EnterCriticalSection(PairLock);
+  Try
+    FixtureActive := False;
+    FixtureRequireCode := False;
+    HeldHash := '';
+    PairCode := '';
+    PairUsed := False;
+    PairFailures := 0;
+    PairLocked := False;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
 End;
 
 Initialization

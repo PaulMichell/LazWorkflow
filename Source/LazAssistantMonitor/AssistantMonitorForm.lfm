@@ -81,10 +81,10 @@ object AssistantMonitorForm: TAssistantMonitorForm
       Top = 45
       Width = 160
       Caption = 'Require pairing code'
-      Checked = True
+      Checked = False
       ParentShowHint = False
       ShowHint = True
-      State = cbChecked
+      State = cbUnchecked
       TabOrder = 4
       OnClick = RequirePairCodeCheckClick
     end
@@ -100,7 +100,7 @@ object AssistantMonitorForm: TAssistantMonitorForm
     ChildSizing.TopBottomSpacing = 8
     ChildSizing.HorizontalSpacing = 4
     ChildSizing.Layout = cclLeftToRightThenTopToBottom
-    ChildSizing.ControlsPerLine = 6
+    ChildSizing.ControlsPerLine = 4
     ClientHeight = 44
     ClientWidth = 720
     TabOrder = 1
@@ -130,24 +130,6 @@ object AssistantMonitorForm: TAssistantMonitorForm
       Top = 8
       Width = 150
       Height = 28
-    end
-    object RevokeButton: TButton
-      Left = 172
-      Height = 28
-      Top = 8
-      Width = 58
-      Action = RevokeAction
-      AutoSize = True
-      TabOrder = 3
-    end
-    object RevokeAllButton: TButton
-      Left = 234
-      Height = 28
-      Top = 8
-      Width = 76
-      Action = RevokeAllAction
-      AutoSize = True
-      TabOrder = 4
     end
     object CloseButton: TButton
       Left = 314
@@ -195,20 +177,6 @@ object AssistantMonitorForm: TAssistantMonitorForm
     ScrollBars = ssVertical
     TabOrder = 2
   end
-  object ClientList: TListBox
-    Left = 8
-    Height = 257
-    Top = 295
-    Width = 704
-    Align = alClient
-    BorderSpacing.Left = 8
-    BorderSpacing.Right = 8
-    BorderSpacing.Bottom = 8
-    ItemHeight = 0
-    TabOrder = 3
-    TopIndex = -1
-    OnClick = ClientListClick
-  end
   object StatusTimer: TTimer
     OnTimer = StatusTimerTimer
     Left = 430
@@ -223,23 +191,13 @@ object AssistantMonitorForm: TAssistantMonitorForm
     end
     object EnableAction: TAction
       Caption = 'Enable'
-      Hint = 'Start the listener, then generate a code to pair a phone.'
+      Hint = 'Start the listener.'
       OnExecute = EnableActionExecute
     end
     object DisableAction: TAction
       Caption = 'Disable'
-      Hint = 'Stop the listener and leave connected clients in place.'
+      Hint = 'Stop the listener.'
       OnExecute = DisableActionExecute
-    end
-    object RevokeAction: TAction
-      Caption = 'Revoke'
-      Hint = 'Revoke the selected client.'
-      OnExecute = RevokeActionExecute
-    end
-    object RevokeAllAction: TAction
-      Caption = 'Revoke All'
-      Hint = 'Revoke every paired client.'
-      OnExecute = RevokeAllActionExecute
     end
   end
   object PairCodeEdit: TEdit

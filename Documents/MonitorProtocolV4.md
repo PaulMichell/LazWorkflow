@@ -1,7 +1,7 @@
 # Monitor protocol, version 4
 
-The wire contract between `LazAssistantMonitor` (the IDE host) and `KotlinMonitorApp` (the phone). It replaces
-catalogue 3. `Documents/MonitorProtocolV3.md` is superseded. The machine-readable examples are
+The wire contract between `LazAssistantMonitor` (the IDE host) and `KotlinMonitorApp` (the phone). Older monitor
+protocols are not accepted. The machine-readable examples are
 `Tests/Fixtures/Monitor/v4/*.json`. `Tests/AssistantMonitorFixtureTest.lpr` checks that the host encoders produce
 them. The Kotlin `MonitorFixtureTest` in the `protocol` module checks that the phone accepts them and that its
 command encoder produces the request fixtures. Changing a field in a fixture must fail at least one of those tests.
@@ -34,9 +34,8 @@ Errors use HTTP status codes with `{"reason":"...","message":"..."}`:
 |---|---|
 | 400 | `protocol` |
 | 401 | `auth` |
-| 403 | `revoked` |
 | 404 | `not_found` |
-| 409 | `busy` or `unsaved_edits` |
+| 409 | `occupied`, `busy`, or `unsaved_edits` |
 | 413 | `too_large` |
 | 503 | `no_session`, with `Retry-After` |
 
@@ -61,7 +60,7 @@ true until a priority stop has run on the IDE thread. See `pulse-live.json`, `pu
 
 | Request | Answer |
 |---|---|
-| `POST /v4/pair` | `{code, client_id, client_name}` in, `{token, host_name, fingerprint}` out. The only call without a token. |
+| `POST /v4/pair` | `{code}` in. `client_id` and `client_name` are ignored. `{token, host_name, fingerprint}` out. The only call without a token. |
 | `GET /v4/hello` | `{epoch, rev, capabilities}`. `capabilities` names exactly the command types that have handlers. |
 | `GET /v4/conversations` | `[{id, title, created_at, turn_count, etag, current}]` |
 | `GET /v4/conversations/{id}/turns?from=N&max_bytes=B` | Stored turns from index N, with items and bodies, up to about B bytes (default 512 KiB), and `next`. |
@@ -110,7 +109,8 @@ is inside a modal, the queued call runs when the modal closes.
 `save_first` is false unless the phone is resending a command the host refused with 409 `unsaved_edits`. The same
 command id is reused.
 
-Pairing uses a single-use 10-character code that expires after two minutes, the require-code option, and lockout
-after three failures. The host stores only the SHA-256 of the token. Revocation removes that hash. The next request
-gets 403 `revoked`, and a waiting pulse is answered at once with 403. Codes and tokens are never logged. Catalogue 3
-pairings do not carry over.
+The host holds one session. The token hash is kept in memory only. Settings do not store a clients array. With
+pairing codes off, which is the default, an empty code claims a free slot. A second pair while that token is held
+returns 409 `occupied` and stores nothing. The held token passes `GET /v4/hello`. Any other token is 401 `auth`.
+When the require-code option is on, pairing uses a single-use 10-character code that expires after two minutes, and
+locks out after three failures. Codes and tokens are never logged.

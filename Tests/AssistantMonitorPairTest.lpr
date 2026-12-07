@@ -1,6 +1,6 @@
 Program AssistantMonitorPairTest;
 
-{ Pairing, hashed tokens, and revocation. (c) 2026 Michell Computing. }
+{ One session slot, with no stored clients. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -11,19 +11,11 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorPair, AssistantMonitorPulse;
+  Interfaces, Classes, SysUtils, FileUtil, fpjson, jsonparser, AssistantMonitorPair, AssistantMonitorSettings,
+  WorkflowSettings;
 
 Var
   FailCount: Integer;
-
-Type
-  TPulseThread = Class(TThread)
-    Token: String;
-    Status: Integer;
-    Body: String;
-    FinishedTick: QWord;
-    Procedure Execute; Override;
-  End;
 
 Procedure Check(Const Title: String; Condition: Boolean);
 Begin
@@ -34,12 +26,6 @@ Begin
       WriteLn('FAIL ', Title);
       Inc(FailCount);
     End;
-End;
-
-Procedure TPulseThread.Execute;
-Begin
-  ServeMonitorPulse(Token, 'epoch-a', 0, 150, Status, Body);
-  FinishedTick := GetTickCount64;
 End;
 
 Function AnswerField(Const Answer, FieldName: String): String;
@@ -56,54 +42,87 @@ Begin
   End;
 End;
 
-Function Pair(Const Code, ClientId: String; Out Status: Integer; Out Answer: String): Boolean;
+Function Pair(Const Body: String; Out Status: Integer; Out Answer: String): Boolean;
 Begin
-  Result := ServeMonitorPair('{"code":"' + Code + '","client_id":"' + ClientId + '","client_name":"Phone"}', Status, Answer);
+  Result := ServeMonitorPair(Body, Status, Answer);
 End;
 
-Procedure TestPairAndRevoke;
+Function ReadText(Const Path: String): String;
 Var
-  Code, Answer, Token: String;
+  Lines: TStringList;
+Begin
+  Result := '';
+  If Not FileExists(Path) Then
+    Exit;
+  Lines := TStringList.Create;
+  Try
+    Lines.LoadFromFile(Path);
+    Result := Lines.Text;
+  Finally
+    Lines.Free;
+  End;
+End;
+
+Procedure TestSlot;
+Var
+  Answer, Token, Other: String;
   Status, HelloStatus: Integer;
   HelloBody: String;
-  Pulse: TPulseThread;
-  Started: QWord;
 Begin
-  BeginMonitorPairFixture;
-  SetMonitorPulseEpoch('epoch-a');
-  Check('code is issued', IssueMonitorPairCode(Code) And (Length(Code) = 10));
-  Check('good code pairs', Pair(Code, 'phone-1', Status, Answer) And (Status = 200));
-  Token := AnswerField(Answer, 'token');
-  Check('token is issued', Token <> '');
-  Check('reused code is refused', Pair(Code, 'phone-2', Status, Answer) And (Status = 401) And
-    (AnswerField(Answer, 'reason') = 'pair_used'));
-  Check('another code is issued', IssueMonitorPairCode(Code));
-  ExpireMonitorPairCode;
-  Check('expired code is refused', Pair(Code, 'phone-3', Status, Answer) And (Status = 401) And
-    (AnswerField(Answer, 'reason') = 'pair_expired'));
-  Check('fresh code is issued', IssueMonitorPairCode(Code));
-  Check('fresh code pairs', Pair(Code, 'phone-1', Status, Answer) And (Status = 200));
-  Token := AnswerField(Answer, 'token');
-  Check('hello is authorised', MonitorAuthorize(Token, HelloStatus, HelloBody) = maAccepted);
-  Pulse := TPulseThread.Create(True);
-  Pulse.FreeOnTerminate := False;
-  Pulse.Token := Token;
-  Pulse.Start;
-  Started := GetTickCount64;
-  While (MonitorPulseWaiting(Token) < 1) And (GetTickCount64 - Started < 2000) Do
-    CheckSynchronize(10);
-  Check('pulse is waiting', MonitorPulseWaiting(Token) = 1);
-  Started := GetTickCount64;
-  Check('revoke succeeds', RevokeMonitorPairedClient('phone-1', Answer));
-  While (Pulse.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
-    CheckSynchronize(1);
-  Check('waiting pulse answered within 50 ms', (Pulse.FinishedTick <> 0) And (Pulse.FinishedTick <= Started + 50));
-  Pulse.WaitFor;
-  Check('waiting pulse is 403', (Pulse.Status = 403) And (Pos('revoked', Pulse.Body) > 0));
-  Check('hello after revocation is 403', MonitorAuthorize(Token, HelloStatus, HelloBody) = maRevoked);
-  Pulse.Free;
+  BeginMonitorPairFixture(False);
+  Try
+    Check('first pair', Pair('{"code":"","client_id":"phone-1","client_name":"Phone"}', Status, Answer) And (Status = 200));
+    Token := AnswerField(Answer, 'token');
+    Check('token is issued', Length(Token) = 64);
+    Check('host name is returned', AnswerField(Answer, 'host_name') <> '');
+    Check('second pair is occupied', Pair('{"client_id":"phone-2"}', Status, Answer) And (Status = 409) And
+      (AnswerField(Answer, 'reason') = 'occupied'));
+    Check('hello with the held token', MonitorAuthorize(Token, HelloStatus, HelloBody) = maAccepted);
+    Check('other token is 401', (MonitorAuthorize('not-the-held-token', HelloStatus, HelloBody) = maUnknown) And
+      (HelloStatus = 401) And (AnswerField(HelloBody, 'reason') = 'auth'));
+    Other := AnswerField(Answer, 'token');
+    Check('occupied pair stored nothing', Other = '');
+  Finally
+    EndMonitorPairFixture;
+  End;
+End;
+
+Procedure TestEmptySettings;
+Var
+  Root, Path, Before, After, Answer: String;
+  Settings: TMonitorSettings;
+  ErrorText: String;
+  Status: Integer;
+Begin
+  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'monitor-pair-slot';
+  If DirectoryExists(Root) Then
+    DeleteDirectory(Root, False, True);
+  If Not ForceDirectories(Root) Then
+    Begin
+      Check('settings directory', False);
+      Exit;
+    End;
+  SetWorkflowSettingsDirectory(Root);
   EndMonitorPairFixture;
-  ResetMonitorPulseClients;
+  Try
+    Settings := DefaultMonitorSettings;
+    Check('default does not require a code', Not Settings.RequirePairCode);
+    Check('settings save', SaveMonitorSettings(Settings, ErrorText));
+    Path := WorkflowSettingsPath;
+    Before := ReadText(Path);
+    Check('empty settings file has no clients array', (Before <> '') And (Pos('"clients"', Before) = 0));
+    Check('first pair against settings', Pair('{}', Status, Answer) And (Status = 200));
+    Check('hello with the held token from settings', MonitorAuthorize(AnswerField(Answer, 'token'), Status, ErrorText) = maAccepted);
+    After := ReadText(Path);
+    Check('pair did not write a clients array', After = Before);
+    Check('second pair is occupied', Pair('{"client_id":"other"}', Status, Answer) And (Status = 409) And
+      (AnswerField(Answer, 'reason') = 'occupied'));
+    Check('occupied pair left the settings file empty of clients', ReadText(Path) = Before);
+  Finally
+    EndMonitorPairFixture;
+    SetWorkflowSettingsDirectory('');
+    DeleteDirectory(Root, False, True);
+  End;
 End;
 
 Procedure TestCodePolicy;
@@ -111,26 +130,18 @@ Var
   Code, Answer: String;
   Attempt, Status: Integer;
 Begin
-  BeginMonitorPairFixture;
+  BeginMonitorPairFixture(True);
   Try
-    Check('no active code asks for a new one', Pair('', 'phone', Status, Answer) And (Status = 401) And
+    Check('no active code asks for a new one', Pair('{"code":""}', Status, Answer) And (Status = 401) And
       (AnswerField(Answer, 'reason') = 'pair_required'));
     Check('code is issued for the lockout test', IssueMonitorPairCode(Code));
     For Attempt := 1 To MonitorPairLockoutAttempts - 1 Do
-      Check('wrong code is identified', Pair('wrong', 'phone', Status, Answer) And (Status = 401) And
+      Check('wrong code is identified', Pair('{"code":"wrong"}', Status, Answer) And (Status = 401) And
         (AnswerField(Answer, 'reason') = 'pair_wrong'));
-    Check('last wrong attempt reports lockout', Pair('wrong', 'phone', Status, Answer) And (Status = 401) And
+    Check('last wrong attempt reports lockout', Pair('{"code":"wrong"}', Status, Answer) And (Status = 401) And
       (AnswerField(Answer, 'reason') = 'pair_locked'));
-    Check('lockout refuses the correct code', Pair(Code, 'phone', Status, Answer) And (Status = 401) And
+    Check('lockout refuses the correct code', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 401) And
       (AnswerField(Answer, 'reason') = 'pair_locked'));
-  Finally
-    EndMonitorPairFixture;
-  End;
-
-  BeginMonitorPairFixture(False);
-  Try
-    Check('configured no-code mode issues a token', Pair('', 'phone', Status, Answer) And (Status = 200) And
-      (Length(AnswerField(Answer, 'token')) = 64));
   Finally
     EndMonitorPairFixture;
   End;
@@ -138,7 +149,8 @@ End;
 
 Begin
   FailCount := 0;
-  TestPairAndRevoke;
+  TestSlot;
+  TestEmptySettings;
   TestCodePolicy;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPairTest passed')

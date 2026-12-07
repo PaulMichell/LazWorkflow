@@ -4,17 +4,16 @@ The phone client for the Lazarus monitor. The IDE host is `LazAssistantMonitor`.
 
 ## Protocol
 
-Catalogue 3 is `Documents/MonitorProtocolV3.md`. The golden messages are `Tests/Fixtures/Monitor/`. Desktop and phone require catalogue 3; older experimental protocols and cache imports are unsupported. Rebuild both sides together. A saved TLS pin is 64 hex characters. An empty pin means endpoint-only trust. A nonempty pin that is not 64 hex characters is refused. Connect does not clear a saved pin.
+The contract is `Documents/MonitorProtocolV4.md`. Older monitor protocols are not accepted. Rebuild both sides together. A saved TLS pin is 64 hex characters. An empty pin means endpoint-only trust. A nonempty pin that is not 64 hex characters is refused. Connect does not clear a saved pin.
 
-## Pair a phone
+## Connect
 
-After rebuilding and restarting Lazarus and installing the updated phone app:
+The desktop holds one session. It does not keep a list of phones. With pairing codes off, which is the normal path, Connect does not need a code. A second client is refused while that session is held. After the link drops, the next client can connect.
 
 1. Open Assistant > Remote Monitor, choose the LAN endpoint and select Enable.
-2. Select Generate pairing code. The read-only field shows the ten-character code.
-3. On the phone, open Settings, enter that host address and port, enter the code in Pairing code, and tap Connect within two minutes.
+2. On the phone, open Settings, enter that host address and port, and tap Connect.
 
-A code is single-use. Generate another if it expires or is rejected. Saved-token connections do not need a new code. Only loopback connections may pair without an armed code.
+Turn on Require pairing code only when a code should be required. The code is single-use and expires after two minutes.
 
 ## Build and test
 

@@ -3,8 +3,8 @@ Unit AssistantMonitorMain;
 { IDE menu for the remote monitor (c) 2026 Michell Computing.
 
   Looks up the Assistant menu registered by LazAssistantTools. Does not create a
-  second top-level Assistant menu, and does not edit that package. Catalogue 3
-  is removed. The menu and the dialog start and stop the HTTPS listener.
+  second top-level Assistant menu, and does not edit that package. The menu and
+  the dialog start and stop the HTTPS listener.
   Unregister the menu commands before stopping the listener. Shutdown WaitFor
   pumps the main thread, and a command that still points here could re-enter stop. }
 
@@ -204,7 +204,6 @@ Begin
         ErrorText := 'The monitor port is not valid.';
         Exit;
       End;
-    SettleLegacyMonitorPairings(ErrorText);
     If Assigned(ProjectAssistantConversation) Then
       SetMonitorStoreRoot(ProjectAssistantConversation.ProjectRoot);
     RegisterMonitorFormCommands;

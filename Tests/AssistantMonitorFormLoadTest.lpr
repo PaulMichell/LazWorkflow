@@ -159,9 +159,9 @@ End;
 
 Procedure TestStreamedFields;
 Const
-  Kept: Array[0..9] Of String = (
-    'AddressEdit', 'PortEdit', 'PairCodeEdit', 'RequirePairCodeCheck', 'RemoteApprovalCheck', 'ClientList',
-    'RevokeButton', 'RevokeAllButton', 'EndpointLabel', 'FingerprintLabel');
+  Kept: Array[0..6] Of String = (
+    'AddressEdit', 'PortEdit', 'PairCodeEdit', 'RequirePairCodeCheck', 'RemoteApprovalCheck',
+    'EndpointLabel', 'FingerprintLabel');
 Var
   Root, TempRoot: String;
   Fields, Objects, Streamed: TStringList;
@@ -201,8 +201,7 @@ Begin
       (Pos('Listener ', Form.StatusMemo.Text) = 1) And (Pos('Frames sent', Form.StatusMemo.Text) = 0) And
       (Pos('Seconds since frame', Form.StatusMemo.Text) = 0));
     Check('pairing code control is present', Form.PairCodeEdit.Text <> '');
-    Check('client list is present', Assigned(Form.ClientList));
-    Check('revoke is present', Assigned(Form.RevokeAction) And Assigned(Form.RevokeAllAction));
+    Check('pairing code is not required by default', Not Form.RequirePairCodeCheck.Checked);
   Finally
     Form.Free;
     SetWorkflowSettingsDirectory('');

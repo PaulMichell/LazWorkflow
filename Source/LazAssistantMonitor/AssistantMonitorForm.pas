@@ -5,11 +5,9 @@ Unit AssistantMonitorForm;
   Static layout. The listener outlives the dialog. The phone connects to the
   shown endpoint, which is the default-route address rather than a virtual
   adapter such as WSL. The certificate fingerprint is the SHA-256 of that host
-  certificate, grouped in pairs. Pairing codes are single-use and expire after
-  two minutes. Require pairing code, on by default, can be turned off so any
-  phone that reaches the endpoint pairs without one. The pairing store reads the
-  saved choice on the next attempt. Start and Stop open and close the HTTPS
-  listener. Catalogue 3 frame counters are not shown.
+  certificate, grouped in pairs. Pairing codes are optional and off by default.
+  While one client holds the link, another pair is refused. The session token
+  is not stored. Start and Stop open and close the HTTPS listener.
   LCL has no adapter list. Adapter enumeration lives in AssistantMonitorSettings.
 
   LoadFields sets FieldsLoading while it fills the controls. Setting
@@ -31,8 +29,6 @@ Type
     ActionList: TActionList;
     EnableAction: TAction;
     DisableAction: TAction;
-    RevokeAction: TAction;
-    RevokeAllAction: TAction;
     BindGroup: TGroupBox;
     AddressLabel: TLabel;
     AddressEdit: TComboBox;
@@ -44,13 +40,10 @@ Type
     ButtonStrip: TPanel;
     EnableButton: TButton;
     DisableButton: TButton;
-    RevokeButton: TButton;
-    RevokeAllButton: TButton;
     CloseButton: TButton;
     EndpointLabel: TLabel;
     FingerprintLabel: TLabel;
     StatusMemo: TMemo;
-    ClientList: TListBox;
     StatusTimer: TTimer;
     PairCodeEdit: TEdit;
     PairButton: TButton;
@@ -60,19 +53,13 @@ Type
     Procedure FormClose(Sender: TObject; Var CloseAction: TCloseAction);
     Procedure EnableActionExecute(Sender: TObject);
     Procedure DisableActionExecute(Sender: TObject);
-    Procedure RevokeActionExecute(Sender: TObject);
-    Procedure RevokeAllActionExecute(Sender: TObject);
     Procedure RemoteApprovalCheckClick(Sender: TObject);
     Procedure RequirePairCodeCheckClick(Sender: TObject);
     Procedure StatusTimerTimer(Sender: TObject);
-    Procedure ClientListClick(Sender: TObject);
     Procedure BindAllCheckClick(Sender: TObject);
 
     Procedure PairActionExecute(Sender: TObject);
   Private
-    ClientIds: TStringList;
-    ClientsRevision: LongInt;
-    ClientsLoaded: Boolean;
     { True while LoadFields fills the controls. Control events do not save then. }
     FieldsLoading: Boolean;
     Procedure LoadFields;
@@ -82,8 +69,6 @@ Type
       clear it merely because the listener is stopped. }
     Procedure SaveFields(WriteEnabled, NewEnabled: Boolean);
     Procedure RefreshState;
-    Procedure RefreshClients;
-    Function SelectedClientId: String;
   Public
     Destructor Destroy; Override;
   End;
@@ -224,64 +209,10 @@ Begin
   ApplyMonitorRemoteApproval(Settings.RemoteApproval);
 End;
 
-Function TAssistantMonitorForm.SelectedClientId: String;
-Begin
-  Result := '';
-  If (ClientList.ItemIndex >= 0) And (ClientList.ItemIndex < ClientIds.Count) Then
-    Result := ClientIds[ClientList.ItemIndex];
-End;
-
-Procedure TAssistantMonitorForm.RefreshClients;
-Var
-  Settings: TMonitorSettings;
-  ErrorText, Line, Selected: String;
-  I, Keep, Revision, PreviousTop: Integer;
-  Ids, Names: TStringList;
-Begin
-  Revision := MonitorSettingsRevision;
-  If ClientsLoaded And (ClientsRevision = Revision) Then
-    Exit;
-  ClientsRevision := Revision;
-  ClientsLoaded := True;
-  If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
-  Ids := TStringList.Create;
-  Names := TStringList.Create;
-  Try
-    For I := 0 To High(Settings.Clients) Do
-      Begin
-        Ids.Add(Settings.Clients[I].Id);
-        Line := Settings.Clients[I].Name;
-        If Line = '' Then
-          Line := Settings.Clients[I].Id;
-        Names.Add(Line);
-      End;
-    If (ClientIds.Text = Ids.Text) And (ClientList.Items.Text = Names.Text) Then
-      Exit;
-    Selected := SelectedClientId;
-    PreviousTop := ClientList.TopIndex;
-    ClientList.Items.BeginUpdate;
-    Try
-      ClientIds.Assign(Ids);
-      ClientList.Items.Assign(Names);
-      Keep := ClientIds.IndexOf(Selected);
-      ClientList.ItemIndex := Keep;
-      If ClientList.Count > 0 Then
-        ClientList.TopIndex := PreviousTop;
-    Finally
-      ClientList.Items.EndUpdate;
-    End;
-  Finally
-    Names.Free;
-    Ids.Free;
-  End;
-End;
-
 Procedure TAssistantMonitorForm.RefreshState;
 Var
-  Status, NoteError, Fingerprint, FingerprintError: String;
+  Status, Fingerprint, FingerprintError: String;
   Running: Boolean;
-  NoteSettings: TMonitorSettings;
 Begin
   Running := ListenerRunning;
   EnableAction.Enabled := Not Running;
@@ -293,8 +224,6 @@ Begin
     PairCodeEdit.Text := MonitorPairCodeText
   Else
     PairCodeEdit.Text := 'Generate a pairing code, then enter it on the phone. Codes expire after two minutes.';
-  RevokeAction.Enabled := SelectedClientId <> '';
-  RevokeAllAction.Enabled := ClientIds.Count > 0;
   AddressEdit.Enabled := Not Running;
   PortEdit.Enabled := Not Running;
   BindAllCheck.Enabled := Not Running;
@@ -313,21 +242,12 @@ Begin
       If AssistantMonitorStartError <> '' Then
         Status := Status + LineEnding + AssistantMonitorStartError;
     End;
-  If Not LoadMonitorSettings(NoteSettings, NoteError) Then
-    Status := Status + LineEnding + NoteError
-  Else If NoteSettings.LegacyNote Then
-    Status := Status + LineEnding + MonitorLegacyPairingNote;
   StatusMemo.Text := Status;
 End;
 
 Procedure TAssistantMonitorForm.FormCreate(Sender: TObject);
-Var
-  ErrorText: String;
 Begin
-  ClientIds := TStringList.Create;
-  SettleLegacyMonitorPairings(ErrorText);
   LoadFields;
-  RefreshClients;
   RefreshState;
 End;
 
@@ -341,8 +261,6 @@ Begin
   If Not ListenerRunning Then
     If LoadMonitorSettings(Settings, ErrorText) And Settings.Enabled Then
       StartAssistantMonitorListener(ErrorText);
-  ClientsLoaded := False;
-  RefreshClients;
   RefreshState;
 End;
 
@@ -354,7 +272,6 @@ End;
 
 Destructor TAssistantMonitorForm.Destroy;
 Begin
-  FreeAndNil(ClientIds);
   Inherited Destroy;
 End;
 
@@ -392,32 +309,6 @@ Begin
   End;
 End;
 
-Procedure TAssistantMonitorForm.RevokeActionExecute(Sender: TObject);
-Var
-  ClientId, ErrorText: String;
-Begin
-  ClientId := SelectedClientId;
-  If ClientId = '' Then
-    Exit;
-  If Not RevokeMonitorPairedClient(ClientId, ErrorText) Then
-    Begin
-      StatusMemo.Text := ErrorText;
-      Exit;
-    End;
-  RefreshClients;
-  RefreshState;
-End;
-
-Procedure TAssistantMonitorForm.RevokeAllActionExecute(Sender: TObject);
-Var
-  ErrorText: String;
-Begin
-  If Not RevokeAllMonitorPairedClients(ErrorText) Then
-    StatusMemo.Text := ErrorText;
-  RefreshClients;
-  RefreshState;
-End;
-
 Procedure TAssistantMonitorForm.RemoteApprovalCheckClick(Sender: TObject);
 Begin
   { LoadFields setting Checked fires this. The loaded value is not a user change. }
@@ -437,12 +328,6 @@ Begin
 End;
 
 Procedure TAssistantMonitorForm.StatusTimerTimer(Sender: TObject);
-Begin
-  RefreshClients;
-  RefreshState;
-End;
-
-Procedure TAssistantMonitorForm.ClientListClick(Sender: TObject);
 Begin
   RefreshState;
 End;
