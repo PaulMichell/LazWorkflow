@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import okhttp3.HttpUrl
 import java.util.concurrent.atomic.AtomicReference
@@ -163,7 +164,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           occupiedFailures = 0
           needsPairing.remove(url)
           capabilities = result.capabilities
-          attach(result.url, result.http, result.pairing.token, scope, route)
+          // CommandSender recovers a stuck outbox row. Room rejects that query on the main thread.
+          withContext(Dispatchers.IO) {
+            attach(result.url, result.http, result.pairing.token, scope, route)
+          }
         }
         is ConnectResult.Occupied -> holdOccupied(address, port, code, confirmedPin, settingsPin, applyPin, result.message)
         is ConnectResult.PinRejected -> {
