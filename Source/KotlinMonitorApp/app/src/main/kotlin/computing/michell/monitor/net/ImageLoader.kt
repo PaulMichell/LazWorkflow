@@ -11,6 +11,7 @@ package computing.michell.monitor.net
 
 import android.graphics.BitmapFactory
 import computing.michell.monitor.data.ImageRow
+import computing.michell.monitor.data.MonitorDao
 import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.ui.bitmapBoundsPlan
 import java.io.File
@@ -29,6 +30,7 @@ class ImageLoader(
   val images: OkHttpClient,
   private val baseUrl: HttpUrl,
   private val storage: File,
+  private val assistantKey: String = "",
   private val token: String = "",
   private val clock: () -> Long = { System.currentTimeMillis() }
 ) : AutoCloseable {
@@ -155,7 +157,8 @@ class ImageLoader(
       }
       if (response.code !in 200..299) return
       val bytes = response.body?.bytes() ?: return
-      val file = File(storage, safeImageFile(request.id))
+      val file = cachedImageFile(storage, assistantKey, request.id)
+      file.parentFile?.mkdirs()
       file.writeBytes(bytes)
       decodeOffCaller(file)
       recordFile(request, file, bytes.size.toLong())
@@ -165,9 +168,9 @@ class ImageLoader(
   private fun needsFetch(request: ImageRequest): Boolean {
     val failedAt = lock.withLock { missingEtag[request.id] }
     if (failedAt != null && failedAt == request.turnEtag) return false
-    val row = readImage(request.id) ?: return true
-    if (row.localPath.isEmpty()) return failedAt == null
-    return !File(row.localPath).isFile
+    val row = readImage(request.id)
+    if (row != null && row.localPath.isNotEmpty() && File(row.localPath).isFile) return false
+    return true
   }
 
   private fun recordMissing(request: ImageRequest, reason: String) {
@@ -222,6 +225,29 @@ internal fun missingReasonText(body: String, code: Int): String {
 private fun safeImageFile(id: String): String {
   val cleaned = id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
   return cleaned.ifEmpty { "image" }
+}
+
+private fun safeAssistantKey(key: String): String {
+  val cleaned = key.filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
+  return cleaned.ifEmpty { "assistant" }
+}
+
+/** The file for this image id under the assistant key. Display reads it and does not open a socket. */
+fun cachedImageFile(storage: File, assistantKey: String, imageId: String): File {
+  return File(File(storage, safeAssistantKey(assistantKey)), safeImageFile(imageId))
+}
+
+/** True when the cached file can be shown with the link down. */
+fun cachedImageDisplaysOffline(file: File): Boolean = file.isFile
+
+/** Deletes the turn and the image files stored for it. */
+fun deleteCachedTurn(dao: MonitorDao, turnId: String) {
+  if (turnId.isEmpty()) return
+  for (image in dao.images()) {
+    if (image.turnId != turnId || image.localPath.isEmpty()) continue
+    File(image.localPath).delete()
+  }
+  dao.deleteTurn(turnId)
 }
 
 /** Bounds are checked before the pixel buffer is allocated. Failures stay off the caller. */

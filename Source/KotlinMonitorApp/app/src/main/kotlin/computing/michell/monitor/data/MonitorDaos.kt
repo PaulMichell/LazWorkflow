@@ -149,12 +149,16 @@ abstract class MonitorDao {
   @Transaction
   open fun retain(endpoint: String, limits: RetentionLimits): RetentionRemoval {
     val droppedConversations = conversationsToDrop(conversationsForAssistant(endpoint), limits.conversationCap, endpoint)
-    val conversationIds = droppedConversations.map { it.id }
-    if (conversationIds.isNotEmpty()) deleteConversations(endpoint, conversationIds)
+    val conversationIds = droppedConversations.map { it.id }.toSet()
+    val conversationImages = if (conversationIds.isEmpty()) emptyList() else images().filter { image ->
+      val owner = turn(image.turnId)
+      owner != null && owner.host == endpoint && owner.conversationId in conversationIds
+    }
+    if (conversationIds.isNotEmpty()) deleteConversations(endpoint, conversationIds.toList())
     val droppedImages = imagesToDrop(imagesForAssistant(endpoint), limits.imageBudgetBytes)
     val imageIds = droppedImages.map { it.id }
     if (imageIds.isNotEmpty()) deleteImages(imageIds)
-    return RetentionRemoval(droppedConversations, droppedImages)
+    return RetentionRemoval(droppedConversations, conversationImages + droppedImages)
   }
 
   @Transaction

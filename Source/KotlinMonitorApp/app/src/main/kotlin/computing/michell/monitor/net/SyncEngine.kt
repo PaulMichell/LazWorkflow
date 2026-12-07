@@ -553,7 +553,7 @@ class SyncEngine(
       if (watchingLiveId == turnId) watchingLiveId = null
       return
     }
-    if (job.turnId.isNotEmpty() && job.turnId != turnId) dao.deleteTurn(job.turnId)
+    if (job.turnId.isNotEmpty() && job.turnId != turnId) deleteCachedTurn(dao, job.turnId)
     dao.deleteItemsForTurn(turnId)
     saveTurn(TurnRow(
       id = turnId,
