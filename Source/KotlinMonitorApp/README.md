@@ -13,7 +13,7 @@ The desktop holds one session. It does not keep a list of phones. With pairing c
 1. Open Assistant > Remote Monitor, choose the LAN endpoint and select Enable.
 2. On the phone, open Settings, enter that host address, port, and optional pin, and tap Connect. An empty pin trusts the endpoint.
 
-Turn on Require pairing code only when a code should be required. The code is single-use and expires after two minutes.
+Turn on Require pairing code only when a code should be required. The code is ten characters, single-use, and expires after two minutes. Three wrong attempts lock pairing until a new code is generated. A saved connection does not need a new code.
 
 ## Build and test
 

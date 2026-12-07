@@ -330,9 +330,10 @@ Begin
     Finally
       LeaveCriticalSection(PairLock);
     End;
+    { The code is consumed only after the pair response is ready to send. }
+    Answer := MonitorPairJson(Token, HostName, HostFingerprint);
     If RequirePairCode Then
       MarkCodeUsed;
-    Answer := MonitorPairJson(Token, HostName, HostFingerprint);
     Status := 200;
   Finally
     Root.Free;

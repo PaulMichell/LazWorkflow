@@ -12,7 +12,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, fpjson, jsonparser, AssistantMonitorPair, AssistantMonitorSettings,
-  AssistantMonitorServer, WorkflowSettings;
+  AssistantMonitorServer, AssistantMonitorPulse, WorkflowSettings;
 
 Var
   FailCount: Integer;
@@ -174,6 +174,44 @@ Begin
       (AnswerField(Answer, 'reason') = 'pair_locked'));
     Check('lockout refuses the correct code', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 401) And
       (AnswerField(Answer, 'reason') = 'pair_locked'));
+    Check('a new code follows lockout', IssueMonitorPairCode(Code) And (Length(Code) = MonitorPairCodeLength));
+    ExpireMonitorPairCode;
+    Check('expired code is identified', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 401) And
+      (AnswerField(Answer, 'reason') = 'pair_expired'));
+  Finally
+    EndMonitorPairFixture;
+  End;
+End;
+
+Procedure TestFreshCodeThenEmpty;
+Var
+  Code, Answer, Token, PulseBody: String;
+  Status: Integer;
+Begin
+  BeginMonitorPairFixture(True);
+  Try
+    SetMonitorSlotNow(1000);
+    Check('first code claims the slot', IssueMonitorPairCode(Code) And Pair('{"code":"' + Code + '"}', Status, Answer) And
+      (Status = 200));
+    Token := AnswerField(Answer, 'token');
+    Check('reused code is identified', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 401) And
+      (AnswerField(Answer, 'reason') = 'pair_used'));
+    Check('held token does not need a new code', MonitorAuthorize(Token, Status, Answer) = maAccepted);
+    SetMonitorPulseEpoch('epoch-a');
+    ServeMonitorPulse(Token, 'other', 0, 0, Status, PulseBody);
+    Check('held token receives a pulse', (Status = 200) And (Pos('"epoch":', PulseBody) > 0));
+    Check('a new code is ready while the slot is held', IssueMonitorPairCode(Code));
+    Check('occupied pair leaves the code unused', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 409) And
+      (AnswerField(Answer, 'reason') = 'occupied'));
+    ReleaseMonitorSlot;
+    Check('the same code works after the slot is free', Pair('{"code":"' + Code + '"}', Status, Answer) And (Status = 200));
+  Finally
+    EndMonitorPairFixture;
+  End;
+  BeginMonitorPairFixture(False);
+  Try
+    Check('option off accepts an empty code', Pair('{"code":""}', Status, Answer) And (Status = 200) And
+      (Length(AnswerField(Answer, 'token')) = 64));
   Finally
     EndMonitorPairFixture;
   End;
@@ -185,6 +223,7 @@ Begin
   TestEmptySettings;
   TestSlotRelease;
   TestCodePolicy;
+  TestFreshCodeThenEmpty;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPairTest passed')
   Else
