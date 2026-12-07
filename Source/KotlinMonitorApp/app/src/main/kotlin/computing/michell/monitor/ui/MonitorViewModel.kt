@@ -96,7 +96,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         dao.observeOutbox()
       ).collect { publish() }
     }
-    viewModelScope.launch(Dispatchers.IO) { session.link.collect { publish() } }
+    viewModelScope.launch(Dispatchers.IO) {
+      session.link.collect { state ->
+        if (tabState.value == AppTab.Plan) session.planOpen(state is LinkState.Connected)
+        publish()
+      }
+    }
     viewModelScope.launch(Dispatchers.IO) {
       session.pulseJson.collect { publish(observePulse = true) }
     }

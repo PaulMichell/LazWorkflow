@@ -5,7 +5,10 @@ package computing.michell.monitor.net
    cached turns. Dropped and reordered pulses still settle on the host.
    (c) 2026 Michell Computing. */
 
+import computing.michell.monitor.data.HostRow
 import computing.michell.monitor.data.ItemRow
+import computing.michell.monitor.data.PlanCacheRow
+import computing.michell.monitor.ui.projectMonitor
 import computing.michell.monitor.ui.model.PlanRow
 import computing.michell.monitor.ui.planTabDisplay
 import computing.michell.monitor.ui.approvalDelivery
@@ -499,6 +502,65 @@ class SyncEngineTest {
       assertTrue(engine.awaitIdle(8_000))
       assertEquals(1, calls.get())
       assertTrue(engine.database.monitor().plan("desk", "Documents/Plan.md")?.rowsJson.orEmpty().contains("in progress"))
+    }
+  }
+
+  @Test
+  fun openingThePlanTabRefreshesEvenWhenTheEtagMatches() {
+    val offline = openTestDatabase()
+    offline.monitor().replaceHost(HostRow("desk", "", "desk", "e1", 1))
+    offline.monitor().replacePlan(PlanCacheRow(
+      "desk", "Documents/Plan.md", "Plan", "etag-1",
+      """[{"index":1,"title":"Cached","status":"blocked","actionable":true}]""", "# Cached"
+    ))
+    val shown = projectMonitor(offline.monitor(), "", LinkState.Stopped, 0L, false, assistantEndpoint = "desk")
+    assertEquals("Cached", shown.planRows.single().title)
+    offline.close()
+    var rows = """[{"index":1,"title":"Old","status":"not started","actionable":true}]"""
+    val planCalls = AtomicInteger()
+    val documentCalls = AtomicInteger()
+    val planArrived = CountDownLatch(1)
+    val releasePlan = CountDownLatch(1)
+    var hold = false
+    withEngine(scriptHost(), dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty().substringBefore('?')
+        return when (path) {
+          "/v4/plan" -> {
+            planCalls.incrementAndGet()
+            if (hold) {
+              planArrived.countDown()
+              releasePlan.await(5, TimeUnit.SECONDS)
+            }
+            MockResponse().setBody("""{"path":"Documents/Plan.md","title":"Plan","etag":"etag-1","running":false,"rows":$rows}""")
+          }
+          "/v4/plan/document" -> {
+            documentCalls.incrementAndGet()
+            MockResponse().setBody("# Plan\n")
+          }
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }) { engine, _ ->
+      engine.onPulse(planPulse("etag-1", false, ""))
+      assertTrue(engine.awaitIdle())
+      val seeded = planCalls.get()
+      assertTrue(seeded >= 1)
+      assertEquals(0, documentCalls.get())
+      rows = """[{"index":1,"title":"Fresh","status":"in progress","actionable":true}]"""
+      engine.setPlanScreenOpen(true)
+      assertTrue(engine.awaitIdle())
+      assertTrue(planCalls.get() > seeded)
+      assertEquals(1, documentCalls.get())
+      assertTrue(engine.database.monitor().plan("desk", "Documents/Plan.md")?.rowsJson.orEmpty().contains("Fresh"))
+      engine.setPlanScreenOpen(false)
+      hold = true
+      engine.setPlanScreenOpen(true)
+      assertTrue(planArrived.await(5, TimeUnit.SECONDS))
+      engine.setPlanScreenOpen(false)
+      releasePlan.countDown()
+      assertTrue(engine.awaitIdle())
+      assertEquals(1, documentCalls.get())
     }
   }
 

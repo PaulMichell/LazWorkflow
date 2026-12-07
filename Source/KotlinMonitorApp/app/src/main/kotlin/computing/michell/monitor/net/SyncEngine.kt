@@ -67,7 +67,8 @@ private class FetchJob(
   val itemId: String,
   val planPath: String,
   val planEtag: String,
-  val seq: Long
+  val seq: Long,
+  val forceBody: Boolean = false
 )
 
 class SyncEngine(
@@ -87,9 +88,13 @@ class SyncEngine(
   @Volatile var planScreenOpen: Boolean = false
     set(value) {
       field = value
-      if (!value) return
       lock.withLock {
-        openPlan = true
+        if (!value) {
+          openPlan = false
+          pending.entries.removeAll { it.value.kind == FetchKind.PlanDocument }
+        } else {
+          openPlan = true
+        }
         ready.signalAll()
       }
     }
@@ -211,7 +216,7 @@ class SyncEngine(
       if (lock.withLock { openPlan }) {
         lock.withLock { openPlan = false }
         try {
-          scheduleOpenDocument()
+          scheduleShownPlan()
         } catch (error: Exception) {
           // The next pulse fetches the document if it is still missing.
         }
@@ -356,24 +361,13 @@ class SyncEngine(
     ))
   }
 
-  private fun scheduleOpenDocument() {
+  private fun scheduleShownPlan() {
     if (!planScreenOpen || knownPlanPath.isEmpty()) return
-    if (documentForEtag == knownPlanEtag && dao.plan(endpoint, knownPlanPath)?.documentText?.isNotEmpty() == true) return
-    val host = dao.host(endpoint)
-    want(FetchJob(
-      key = "plan-document:$knownPlanPath",
-      rank = RankPlan,
-      url = resource("v4", "plan", "document"),
-      kind = FetchKind.PlanDocument,
-      epoch = host?.lastEpoch ?: "",
-      conversationId = "",
-      turnId = "",
-      turnIndex = 0,
-      itemId = "",
-      planPath = knownPlanPath,
-      planEtag = knownPlanEtag,
-      seq = 0L
-    ))
+    val epoch = dao.host(endpoint)?.lastEpoch ?: ""
+    want(FetchJob("plan:$knownPlanPath", RankPlan, resource("v4", "plan"), FetchKind.Plan, epoch, "", "", 0, "",
+      knownPlanPath, knownPlanEtag, 0L, forceBody = true), replace = true)
+    want(FetchJob("plan-document:$knownPlanPath", RankPlan, resource("v4", "plan", "document"), FetchKind.PlanDocument,
+      epoch, "", "", 0, "", knownPlanPath, knownPlanEtag, 0L, forceBody = true), replace = true)
   }
 
   private fun itemJob(pulse: PulseView): FetchJob {
@@ -451,13 +445,14 @@ class SyncEngine(
       pulse.epoch, pulse.conversationId, "", 0, "", "", approvalId, 0L)
   }
 
-  private fun want(job: FetchJob) {
+  private fun want(job: FetchJob, replace: Boolean = false) {
     lock.withLock {
-      if (job.key in inflight || job.key in pending) return
+      if (job.key in inflight) return
+      if (!replace && job.key in pending) return
       val seq = jobSeq
       jobSeq += 1
       pending[job.key] = FetchJob(job.key, job.rank, job.url, job.kind, job.epoch, job.conversationId, job.turnId,
-        job.turnIndex, job.itemId, job.planPath, job.planEtag, seq)
+        job.turnIndex, job.itemId, job.planPath, job.planEtag, seq, job.forceBody)
       ready.signalAll()
     }
   }
@@ -473,7 +468,7 @@ class SyncEngine(
         FetchKind.StoredTurn -> applyStoredTurn(job, body)
         FetchKind.TurnPage, FetchKind.History -> applyTurnPage(job, body)
         FetchKind.Plan -> applyPlan(job, body)
-        FetchKind.PlanDocument -> applyDocument(job, body)
+        FetchKind.PlanDocument -> if (planScreenOpen) applyDocument(job, body)
         FetchKind.ConversationList -> applyConversationList(job, body)
         FetchKind.PlanList -> applyPlanList(job, body)
         FetchKind.TaskList -> applyTaskList(job, body)
@@ -813,6 +808,7 @@ class SyncEngine(
   }
 
   private fun validatorFor(job: FetchJob): String {
+    if (job.forceBody) return ""
     return when (job.kind) {
       FetchKind.TurnPage, FetchKind.History ->
         if (job.turnIndex == 0) dao.conversation(endpoint, job.conversationId)?.etag.orEmpty() else ""

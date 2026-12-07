@@ -229,7 +229,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   }
 
   fun planOpen(open: Boolean) {
-    sync?.planScreenOpen = open
+    val engine = sync ?: return
+    engine.planScreenOpen = open && linkState.value is LinkState.Connected
   }
 
   fun followHead(following: Boolean) {
