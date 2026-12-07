@@ -535,6 +535,7 @@ Procedure StopMonitorHttps;
 Var
   Host: TMonitorHttps;
 Begin
+  ReleaseMonitorSlot;
   Host := Live;
   If Not Assigned(Host) Then
     Exit;

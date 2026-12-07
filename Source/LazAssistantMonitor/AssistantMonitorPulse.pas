@@ -38,7 +38,8 @@ Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; I
 Implementation
 
 Uses
-  Classes, DateUtils, SyncObjs, fpjson, AssistantMonitorSnapshot, AssistantMonitorCommands, AssistantMonitorCodec;
+  Classes, DateUtils, SyncObjs, fpjson, AssistantMonitorSnapshot, AssistantMonitorCommands, AssistantMonitorCodec,
+  AssistantMonitorPair;
 
 Type
   TPulseWaiter = Class
@@ -329,6 +330,7 @@ Begin
   Finally
     LeaveCriticalSection(PulseLock);
   End;
+  NoteMonitorSlotPulse(Token, True);
   Try
     Repeat
       NowTick := GetTickCount64;
@@ -346,7 +348,10 @@ Begin
         Else
           Remaining := -1;
         If (Remaining < 0) And (Not Stopping) Then
-          NoteAnswer(Token, NowTick);
+          Begin
+            NoteAnswer(Token, NowTick);
+            NoteMonitorSlotAnswered(Token);
+          End;
       Finally
         LeaveCriticalSection(PulseLock);
       End;
@@ -373,6 +378,7 @@ Begin
     Try
       Waiters.Remove(Waiter);
       Dec(PulseInFlight);
+      NoteMonitorSlotPulse(Token, False);
     Finally
       LeaveCriticalSection(PulseLock);
     End;

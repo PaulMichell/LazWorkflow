@@ -17,7 +17,7 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal class PairingFailure(message: String) : IOException(message)
+internal class PairingFailure(message: String, val occupied: Boolean = false) : IOException(message)
 
 internal fun monitorEndpoint(address: String, port: Int): HttpUrl? {
   val host = address.trim()
@@ -41,15 +41,19 @@ internal suspend fun requestPairing(
   val request = Request.Builder().url(url.newBuilder().addPathSegments("v4/pair").build())
     .post(body.toRequestBody("application/json".toMediaType())).build()
   return exchange(client, request) { response, json ->
-    if (response.code != 200) throw PairingFailure(when (json?.text("reason")) {
-      "pair_required" -> "Generate a pairing code on the desktop."
-      "pair_wrong" -> "Check the pairing code displayed on the desktop."
-      "pair_expired" -> "The pairing code expired. Generate a new code."
-      "pair_used" -> "The pairing code was already used. Generate a new code."
-      "pair_locked" -> "Pairing is locked. Generate a new code."
-      "auth" -> "The desktop rejected the pairing code. Generate a new code."
-      else -> "The desktop could not pair. Check that Remote Monitor is enabled and up to date."
-    })
+    if (response.code != 200) {
+      val reason = json?.text("reason")
+      if (reason == "occupied") throw PairingFailure(OccupiedMessage, occupied = true)
+      throw PairingFailure(when (reason) {
+        "pair_required" -> "Generate a pairing code on the desktop."
+        "pair_wrong" -> "Check the pairing code displayed on the desktop."
+        "pair_expired" -> "The pairing code expired. Generate a new code."
+        "pair_used" -> "The pairing code was already used. Generate a new code."
+        "pair_locked" -> "Pairing is locked. Generate a new code."
+        "auth" -> "The desktop rejected the pairing code. Generate a new code."
+        else -> "The desktop could not pair. Check that Remote Monitor is enabled and up to date."
+      })
+    }
     val token = (json?.field("token") as? JsonValue.Str)?.text.orEmpty()
     val pin = (json?.field("fingerprint") as? JsonValue.Str)?.text.orEmpty().lowercase()
     if (!HexCredential.matches(token) || !HexCredential.matches(pin) || pin != presentedPin() ||

@@ -12,7 +12,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, fpjson, jsonparser, AssistantMonitorPair, AssistantMonitorSettings,
-  WorkflowSettings;
+  AssistantMonitorServer, WorkflowSettings;
 
 Var
   FailCount: Integer;
@@ -125,6 +125,38 @@ Begin
   End;
 End;
 
+Procedure TestSlotRelease;
+Var
+  Answer, Token: String;
+  Status: Integer;
+  Body: String;
+Begin
+  BeginMonitorPairFixture(False);
+  Try
+    SetMonitorSlotNow(1000);
+    Check('claim at the fake clock', Pair('{}', Status, Answer) And (Status = 200));
+    Token := AnswerField(Answer, 'token');
+    SetMonitorSlotNow(1000 + MonitorSlotSilenceMs - 1);
+    Check('resume before 20 seconds', MonitorAuthorize(Token, Status, Body) = maAccepted);
+    Check('new claim inside the window is occupied', Pair('{}', Status, Answer) And (Status = 409) And
+      (AnswerField(Answer, 'reason') = 'occupied'));
+    NoteMonitorSlotPulse(Token, True);
+    SetMonitorSlotNow(1000 + MonitorSlotSilenceMs + 30000);
+    Check('a pulse in flight keeps the slot', MonitorAuthorize(Token, Status, Body) = maAccepted);
+    NoteMonitorSlotPulse(Token, False);
+    Check('a dropped pulse starts the window', MonitorAuthorize(Token, Status, Body) = maAccepted);
+    SetMonitorSlotNow(1000 + MonitorSlotSilenceMs + 30000 + MonitorSlotSilenceMs);
+    Check('old token is 401 after 20 seconds', (MonitorAuthorize(Token, Status, Body) = maUnknown) And (Status = 401));
+    Check('new claim succeeds after 20 seconds', Pair('{}', Status, Answer) And (Status = 200));
+    Token := AnswerField(Answer, 'token');
+    StopMonitorHttps;
+    Check('listener stop frees the slot at once', (MonitorAuthorize(Token, Status, Body) = maUnknown) And (Status = 401));
+    Check('a new claim follows listener stop', Pair('{}', Status, Answer) And (Status = 200));
+  Finally
+    EndMonitorPairFixture;
+  End;
+End;
+
 Procedure TestCodePolicy;
 Var
   Code, Answer: String;
@@ -151,6 +183,7 @@ Begin
   FailCount := 0;
   TestSlot;
   TestEmptySettings;
+  TestSlotRelease;
   TestCodePolicy;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPairTest passed')

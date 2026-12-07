@@ -17,6 +17,7 @@ Const
   MonitorPairCodeLength = 10;
   MonitorPairLifetimeMs = 120000;
   MonitorPairLockoutAttempts = 3;
+  MonitorSlotSilenceMs = 20000;
 
 Type
   TMonitorAuth = (maAccepted, maUnknown);
@@ -26,6 +27,10 @@ Function MonitorPairCodeText: String;
 Procedure ExpireMonitorPairCode;
 Function ServeMonitorPair(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;
 Function MonitorAuthorize(Const Token: String; Out Status: Integer; Out Body: String): TMonitorAuth;
+Procedure SetMonitorSlotNow(Tick: QWord);
+Procedure ReleaseMonitorSlot;
+Procedure NoteMonitorSlotPulse(Const Token: String; Starting: Boolean);
+Procedure NoteMonitorSlotAnswered(Const Token: String);
 Procedure BeginMonitorPairFixture(RequireCode: Boolean = False);
 Procedure EndMonitorPairFixture;
 
@@ -46,8 +51,36 @@ Var
   PairFailures: Integer;
   PairLocked: Boolean;
   HeldHash: String;
+  LastActivity: QWord;
+  SlotPulses: Integer;
+  ClockOverride: Boolean;
+  ClockTick: QWord;
   FixtureActive: Boolean;
   FixtureRequireCode: Boolean;
+
+Function SlotNow: QWord;
+Begin
+  If ClockOverride Then
+    Result := ClockTick
+  Else
+    Result := GetTickCount64;
+End;
+
+{ The lock is already held. A pulse in flight keeps the slot. Silence starts at the last answer or drop. }
+Procedure ExpireSlotIfSilent;
+Var
+  NowTick: QWord;
+Begin
+  If (HeldHash = '') Or (SlotPulses > 0) Then
+    Exit;
+  NowTick := SlotNow;
+  If NowTick < LastActivity Then
+    Exit;
+  If NowTick - LastActivity < MonitorSlotSilenceMs Then
+    Exit;
+  HeldHash := '';
+  SlotPulses := 0;
+End;
 
 Function ErrorJson(Const Reason, MessageText: String): String;
 Begin
@@ -265,6 +298,7 @@ Begin
       End;
     EnterCriticalSection(PairLock);
     Try
+      ExpireSlotIfSilent;
       If HeldHash <> '' Then
         Begin
           Status := 409;
@@ -283,6 +317,7 @@ Begin
       End;
     EnterCriticalSection(PairLock);
     Try
+      ExpireSlotIfSilent;
       If HeldHash <> '' Then
         Begin
           Status := 409;
@@ -290,6 +325,8 @@ Begin
           Exit;
         End;
       HeldHash := HashToken(Token);
+      LastActivity := SlotNow;
+      SlotPulses := 0;
     Finally
       LeaveCriticalSection(PairLock);
     End;
@@ -314,12 +351,76 @@ Begin
   TokenHash := HashToken(Token);
   EnterCriticalSection(PairLock);
   Try
+    ExpireSlotIfSilent;
     If (HeldHash <> '') And (TokenHash = HeldHash) Then
       Begin
         Status := 200;
         Body := '';
         Result := maAccepted;
       End;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
+End;
+
+Procedure SetMonitorSlotNow(Tick: QWord);
+Begin
+  EnterCriticalSection(PairLock);
+  Try
+    ClockOverride := True;
+    ClockTick := Tick;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
+End;
+
+Procedure ReleaseMonitorSlot;
+Begin
+  EnterCriticalSection(PairLock);
+  Try
+    HeldHash := '';
+    LastActivity := 0;
+    SlotPulses := 0;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
+End;
+
+Procedure NoteMonitorSlotPulse(Const Token: String; Starting: Boolean);
+Var
+  TokenHash: String;
+Begin
+  If Token = '' Then
+    Exit;
+  TokenHash := HashToken(Token);
+  EnterCriticalSection(PairLock);
+  Try
+    If (HeldHash = '') Or (TokenHash <> HeldHash) Then
+      Exit;
+    If Starting Then
+      Inc(SlotPulses)
+    Else
+      Begin
+        If SlotPulses > 0 Then
+          Dec(SlotPulses);
+        LastActivity := SlotNow;
+      End;
+  Finally
+    LeaveCriticalSection(PairLock);
+  End;
+End;
+
+Procedure NoteMonitorSlotAnswered(Const Token: String);
+Var
+  TokenHash: String;
+Begin
+  If Token = '' Then
+    Exit;
+  TokenHash := HashToken(Token);
+  EnterCriticalSection(PairLock);
+  Try
+    If (HeldHash <> '') And (TokenHash = HeldHash) Then
+      LastActivity := SlotNow;
   Finally
     LeaveCriticalSection(PairLock);
   End;
@@ -332,6 +433,10 @@ Begin
     FixtureActive := True;
     FixtureRequireCode := RequireCode;
     HeldHash := '';
+    LastActivity := 0;
+    SlotPulses := 0;
+    ClockOverride := False;
+    ClockTick := 0;
     PairCode := '';
     PairUsed := False;
     PairFailures := 0;
@@ -348,6 +453,10 @@ Begin
     FixtureActive := False;
     FixtureRequireCode := False;
     HeldHash := '';
+    LastActivity := 0;
+    SlotPulses := 0;
+    ClockOverride := False;
+    ClockTick := 0;
     PairCode := '';
     PairUsed := False;
     PairFailures := 0;

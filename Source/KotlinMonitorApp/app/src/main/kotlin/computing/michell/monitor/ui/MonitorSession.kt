@@ -19,6 +19,8 @@ import computing.michell.monitor.net.PairingFailure
 import computing.michell.monitor.net.PinSource
 import computing.michell.monitor.net.monitorEndpoint
 import computing.michell.monitor.net.EndpointPairing
+import computing.michell.monitor.net.OccupiedMessage
+import computing.michell.monitor.net.pulseRetryDelayMs
 import computing.michell.monitor.net.mismatchFingerprint
 import computing.michell.monitor.net.requestMonitorHello
 import computing.michell.monitor.net.requestPairing
@@ -38,6 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
@@ -68,6 +71,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private var certificateEndpoint: HttpUrl? = null
   private val needsPairing = mutableSetOf<HttpUrl>()
   private var target: HttpUrl? = null
+  private var occupiedUntil = 0L
+  private var occupiedFailures = 0
   private var loop: PulseLoop? = null
   private var wifiObserver: AutoCloseable? = null
   private val publication = Any()
@@ -110,6 +115,12 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   }.getOrNull()
 
   fun connect(address: String, port: Int, code: String? = null, confirmedPin: String = "") {
+    val now = System.currentTimeMillis()
+    if (occupiedUntil > now) {
+      feedbackState.value = OccupiedMessage
+      linkState.value = LinkState.Retrying(occupiedUntil)
+      return
+    }
     val url = monitorEndpoint(address, port)
     if (url != null && target == url &&
       (connectingState.value || linkState.value is LinkState.Connected)) return
@@ -144,10 +155,18 @@ class MonitorSession(private val application: Application) : AutoCloseable {
         val replace = replacementPin.isNotEmpty() || url in needsPairing
         val route = application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute)
         val sockets = WifiSocketFactory(route ?: WifiSample { })
-        val credentials = if (record.paired && !replace) {
-          record
-        } else {
-          if (code == null) {
+        var credentials = record
+        if (record.paired && !replace) {
+          val probe = MonitorHttp(PinSource { host, port ->
+            if (host == url.host && port == url.port) record.pin else "invalid"
+          }, sockets)
+          if (!requestMonitorHello(probe.commands, url, record.token)) {
+            store.save(record.copy(token = ""))
+            credentials = record.copy(token = "")
+          }
+        }
+        if (credentials.token.isEmpty()) {
+          if (!record.paired && code == null) {
             connectingState.value = false
             return@launch
           }
@@ -158,14 +177,33 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           }
           val expectedPin = replacementPin.ifEmpty { record.pin }
           val bootstrap = MonitorHttp(PinSource { _, _ -> expectedPin }, sockets, presented::set)
-          requestPairing(bootstrap.commands, url, code, clientId, presented::get).also {
-            savePairing(store, it)
+          try {
+            credentials = requestPairing(bootstrap.commands, url, code.orEmpty(), clientId, presented::get).also {
+              savePairing(store, it)
+            }
+            occupiedUntil = 0L
+            occupiedFailures = 0
+          } catch (error: PairingFailure) {
+            if (!error.occupied) throw error
+            val delay = pulseRetryDelayMs(occupiedFailures, 999)
+            occupiedFailures += 1
+            occupiedUntil = System.currentTimeMillis() + delay
+            feedbackState.value = error.message.orEmpty()
+            linkState.value = LinkState.Retrying(occupiedUntil)
+            connectingState.value = false
+            val retryAt = occupiedUntil
+            CoroutineScope(lifetime).launch {
+              delay(delay)
+              if (occupiedUntil == retryAt) connect(address, port, code, confirmedPin)
+            }
+            return@launch
           }
         }
         val http = MonitorHttp(PinSource { host, port ->
           if (host == url.host && port == url.port) credentials.pin else "invalid"
         }, sockets)
         if (!requestMonitorHello(http.commands, url, credentials.token)) {
+          store.save(credentials.copy(token = ""))
           needsPairing.add(url)
           throw PairingFailure("The saved pairing was revoked or rejected. Pair again from Settings.")
         }
