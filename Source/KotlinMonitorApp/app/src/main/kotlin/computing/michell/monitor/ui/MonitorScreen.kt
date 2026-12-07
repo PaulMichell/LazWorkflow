@@ -114,20 +114,26 @@ fun projectMonitor(
   previous: MonitorUi = MonitorUi(),
   @Suppress("UNUSED_PARAMETER") nowMs: Long = seenAtMs,
   reviewedId: String = "",
-  approvalDetail: String = ""
+  approvalDetail: String = "",
+  assistantEndpoint: String = ""
 ): MonitorUi {
   val kind = monitorLinkOf(link, paired)
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
-  val conversations = dao.conversations()
+  val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
   val conversation = conversations.firstOrNull { it.id == conversationId }
-  val turns = if (conversationId.isEmpty()) emptyList() else dao.turns(conversationId)
+  val turns = when {
+    conversationId.isEmpty() -> emptyList()
+    assistantEndpoint.isNotEmpty() -> dao.turnsForAssistant(assistantEndpoint, conversationId)
+    else -> dao.turns(conversationId)
+  }
   val liveId = pulse?.liveTurnId
   val images = dao.images()
   val host = conversation?.host.orEmpty()
-  val plans = dao.plans().filter { row -> host.isEmpty() || row.host == host }
+  val plans = if (assistantEndpoint.isNotEmpty()) dao.plansForAssistant(assistantEndpoint)
+    else dao.plans().filter { row -> host.isEmpty() || row.host == host }
   val planPath = pulse?.planPath?.ifEmpty { null } ?: plans.firstOrNull()?.path.orEmpty()
   val plan = plans.firstOrNull { it.path == planPath } ?: plans.firstOrNull()
   val planRows = planRowsOf(plan?.rowsJson.orEmpty())
@@ -136,7 +142,7 @@ fun projectMonitor(
   val selectedPlan = if (matchedPlan >= 0) matchedPlan else previous.selectedPlan
   val storedTurns = turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) }
   val live = liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images)
-  val queued = queuedPrompts(dao.outbox())
+  val queued = queuedPrompts(if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint))
   val continuing = previous.pendingPrompts.isNotEmpty() || previous.pendingPrompt.isNotEmpty()
   val baseline = queueBaseline(queued.isNotEmpty(), continuing, previous.promptBaseline, live, storedTurns)
   val seenCommands = turns.map { it.clientCommandId }.filter { it.isNotEmpty() }.toSet()
@@ -198,7 +204,7 @@ fun projectMonitor(
  * The chip says Offline. Send stays available only when a paired link can queue.
  */
 fun openCachedConversation(dao: MonitorDao, row: ConversationRecord, previous: MonitorUi = MonitorUi()): MonitorUi {
-  val seeded = projectMonitor(dao, "", LinkState.Stopped, row.updatedAt, false, previous, reviewedId = row.id)
+  val seeded = projectMonitor(dao, "", LinkState.Stopped, row.updatedAt, false, previous, reviewedId = row.id, assistantEndpoint = row.host)
   val document = offlineDocument(seeded).copy(planBody = seeded.planBody)
   val browsed = applyOfflineCache(previous, document, false)
   return withCachedPlan(

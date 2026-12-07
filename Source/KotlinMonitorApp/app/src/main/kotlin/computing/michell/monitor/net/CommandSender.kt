@@ -183,7 +183,7 @@ class CommandSender(
   private fun pump() {
     val row = lock.withLock {
       if (posting || saveHoldId != null || awaitingTurn != null || busyHold || !linkUp || !canSend) return
-      val next = dao.outbox().firstOrNull { PromptTypes.contains(it.type) && it.state == OutboxPending } ?: return
+      val next = dao.outboxForAssistant(endpoint).firstOrNull { PromptTypes.contains(it.type) && it.state == OutboxPending } ?: return
       posting = true
       dao.replaceOutbox(next.copy(state = OutboxSending))
       next

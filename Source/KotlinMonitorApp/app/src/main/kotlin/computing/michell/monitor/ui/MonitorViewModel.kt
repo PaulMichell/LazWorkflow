@@ -368,7 +368,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
   fun deleteCached(row: ConversationRecord) {
     viewModelScope.launch(Dispatchers.IO) {
-      dao.deleteConversations(listOf(row.id))
+      dao.deleteConversations(row.host, listOf(row.id))
       synchronized(pinnedIds) {
         pinnedIds.remove(row.id)
         preferences.edit().putStringSet(PinnedKey, pinnedIds.toSet()).apply()
@@ -415,7 +415,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       session.paired,
       uiState.value,
       reviewedId = if (connection is LinkState.Connected) "" else reviewedId,
-      approvalDetail = session.approvalDetail()
+      approvalDetail = session.approvalDetail(),
+      assistantEndpoint = configuredEndpoint()
     )
     withContext(Dispatchers.Main) {
       if (session.attempt !== attempt || !attempt.isActive) return@withContext
@@ -440,14 +441,19 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun refreshCacheRows() {
-    val rows = dao.conversations()
-    val endpoint = pairAddress.value.trim() + ":" + savedMonitorPort(pairPort.value)
-    val host = if (rows.any { it.host == endpoint }) endpoint else rows.firstOrNull()?.host.orEmpty()
+    val endpoint = configuredEndpoint()
+    val rows = if (endpoint.isEmpty()) emptyList() else dao.conversationsForAssistant(endpoint)
     val pinned = synchronized(pinnedIds) { pinnedIds.toSet() }
     val records = rows.map { row ->
       ConversationRecord(row.id, row.host, "", row.title, "", 0L, row.updatedAt, row.id in pinned)
     }
-    cacheRows.value = conversationsForHost(records, host)
+    cacheRows.value = conversationsForHost(records, endpoint)
+  }
+
+  private fun configuredEndpoint(): String {
+    val address = pairAddress.value.trim()
+    if (address.isEmpty()) return ""
+    return address + ":" + savedMonitorPort(pairPort.value)
   }
 }
 

@@ -77,9 +77,9 @@ internal fun conversation(id: String, updatedAt: Long, title: String, current: B
   return ConversationRow(id, "10.0.0.8:56122", title, etag = "e-$id", turnCount = 1, current = current, updatedAt = updatedAt)
 }
 
-internal fun turn(id: String, index: Int, prompt: String, conversationId: String = "c-old"): TurnRow {
+internal fun turn(id: String, index: Int, prompt: String, conversationId: String = "c-old", host: String = "10.0.0.8:56122"): TurnRow {
   return TurnRow(id, conversationId, index, etag = "t-$id", prompt, mode = "build", createdAt = index.toLong(),
-    outcome = "ok", duration = 0, errorText = "", clientCommandId = "")
+    outcome = "ok", duration = 0, errorText = "", clientCommandId = "", host = host)
 }
 
 internal fun item(id: String, ordinal: Int, title: String, turnId: String = "t-0"): ItemRow {

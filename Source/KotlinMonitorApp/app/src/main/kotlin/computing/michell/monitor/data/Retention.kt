@@ -2,10 +2,12 @@ package computing.michell.monitor.data
 
 /* How many conversations and image bytes the phone keeps (c) 2026 Michell Computing.
 
-   The cap applies to conversations that are not current, newest first, per host.
-   The image budget is the whole phone. Oldest files go first. The current
-   conversation and unsent outbox rows are never removed. Both numbers are
-   settings. These defaults are used when a setting is absent. */
+   Retention runs for the configured assistant only. Inactive rows are left
+   untouched. The cap applies to that assistant's conversations that are not
+   current, newest first. The image budget is that assistant's files. Oldest
+   files go first. The current conversation and unsent outbox rows are never
+   removed. Both numbers are settings. These defaults are used when a setting
+   is absent. */
 
 import java.io.File
 
@@ -20,9 +22,9 @@ data class RetentionRemoval(
   val images: List<ImageRow>
 )
 
-fun conversationsToDrop(rows: List<ConversationRow>, cap: Int): List<ConversationRow> {
-  if (cap < 0) return emptyList()
-  return rows.groupBy { it.host }.values.flatMap { group -> dropHost(group, cap) }
+fun conversationsToDrop(rows: List<ConversationRow>, cap: Int, endpoint: String): List<ConversationRow> {
+  if (cap < 0 || endpoint.isEmpty()) return emptyList()
+  return dropHost(rows.filter { it.host == endpoint }, cap)
 }
 
 private fun dropHost(rows: List<ConversationRow>, cap: Int): List<ConversationRow> {
@@ -46,9 +48,9 @@ fun imagesToDrop(images: List<ImageRow>, budgetBytes: Long): List<ImageRow> {
   return drop
 }
 
-/** Deletes rows past the limits. Does not delete the current conversation or any outbox row. */
-fun MonitorDatabase.retain(limits: RetentionLimits): RetentionRemoval {
-  val removed = monitor().retain(limits)
+/** Deletes rows past the limits for one assistant. Does not delete that assistant's current conversation or any outbox row. */
+fun MonitorDatabase.retain(endpoint: String, limits: RetentionLimits): RetentionRemoval {
+  val removed = monitor().retain(endpoint, limits)
   for (image in removed.images) {
     if (image.localPath.isNotEmpty()) File(image.localPath).delete()
   }

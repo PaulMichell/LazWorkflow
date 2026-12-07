@@ -159,7 +159,7 @@ private class FakeEngine {
   }
 
   fun turn(id: String, outcome: String, prompt: String) {
-    dao.replaceTurn(TurnRow(id, "c1", 1, "t-$id", prompt, "build", 0L, outcome, 0, "", ""))
+    dao.replaceTurn(TurnRow(id, "c1", 1, "t-$id", prompt, "build", 0L, outcome, 0, "", "", Endpoint))
   }
 
   fun item(id: String, kind: String, state: String, title: String, toolName: String, body: String) {

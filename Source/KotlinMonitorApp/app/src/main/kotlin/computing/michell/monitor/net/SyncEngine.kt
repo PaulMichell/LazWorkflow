@@ -278,7 +278,7 @@ class SyncEngine(
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
     val finishedLive = watchingLiveId?.takeIf { it.isNotEmpty() && it != pulse.liveTurnId }
     val becomingStored = finishedLive != null
-    val roomConversation = if (conversationId.isEmpty()) null else dao.conversation(conversationId)
+    val roomConversation = if (conversationId.isEmpty()) null else dao.conversation(endpoint, conversationId)
     val etagDiffers = roomConversation?.etag != pulse.conversationEtag
     val countDiffers = (roomConversation?.turnCount ?: 0) != pulse.turnCount
     if (pulse.liveTurnId != null && pulse.liveItemId != null && followHead && itemTailDiffers(pulse, epochChanged)) {
@@ -493,7 +493,8 @@ class SyncEngine(
       outcome = LiveTurnOutcome,
       duration = 0,
       errorText = parsed.error,
-      clientCommandId = parsed.clientCommandId
+      clientCommandId = parsed.clientCommandId,
+      host = endpoint
     ))
     mergeOutlineItems(parsed.id.ifEmpty { job.turnId }, parsed.items, job.epoch)
     liveOutlineTurnId = parsed.id.ifEmpty { job.turnId }
@@ -524,7 +525,8 @@ class SyncEngine(
       outcome = if (parsed.error.isEmpty()) "" else "failed",
       duration = existing?.duration ?: 0,
       errorText = parsed.error,
-      clientCommandId = parsed.clientCommandId.ifEmpty { existing?.clientCommandId ?: "" }
+      clientCommandId = parsed.clientCommandId.ifEmpty { existing?.clientCommandId ?: "" },
+      host = endpoint
     ))
     writeItems(turnId, parsed.items, job.epoch, replaceBodies = true)
     ensureConversation(job.conversationId, "", job.planEtag, storedCount(job.conversationId))
@@ -551,15 +553,16 @@ class SyncEngine(
         outcome = if (parsed.live) LiveTurnOutcome else if (parsed.error.isEmpty()) "" else "failed",
         duration = 0,
         errorText = parsed.error,
-        clientCommandId = parsed.clientCommandId
+        clientCommandId = parsed.clientCommandId,
+        host = endpoint
       ))
       writeItems(parsed.id, parsed.items, job.epoch, replaceBodies = true)
     }
     val stored = storedCount(conversationId)
     val caughtUp = page.next == null
-    val etag = if (caughtUp && page.etag.isNotEmpty()) page.etag else dao.conversation(conversationId)?.etag ?: ""
+    val etag = if (caughtUp && page.etag.isNotEmpty()) page.etag else dao.conversation(endpoint, conversationId)?.etag ?: ""
     val count = if (caughtUp && page.turns.isEmpty()) page.from else stored
-    val title = dao.conversation(conversationId)?.title ?: ""
+    val title = dao.conversation(endpoint, conversationId)?.title ?: ""
     ensureConversation(conversationId, title, etag, count)
   }
 
@@ -604,16 +607,16 @@ class SyncEngine(
     for (row in rows) {
       val id = row.text("id")
       if (id.isEmpty()) continue
-      val existing = dao.conversation(id)
+      val existing = dao.conversation(endpoint, id)
       val current = row.bool("current")
       if (existing == null) {
         dao.replaceConversation(ConversationRow(
           id, endpoint, row.text("title"), "", 0, current, parseMonitorTime(row.text("created_at")).takeIf { it > 0L } ?: clock()
         ))
       } else if (id == job.conversationId) {
-        dao.updateConversation(id, row.text("title").ifEmpty { existing.title }, existing.etag, existing.turnCount, current, existing.updatedAt)
+        dao.updateConversation(endpoint, id, row.text("title").ifEmpty { existing.title }, existing.etag, existing.turnCount, current, existing.updatedAt)
       } else {
-        dao.updateConversation(id, row.text("title"), row.text("etag"), row.int("turn_count"), current, existing.updatedAt)
+        dao.updateConversation(endpoint, id, row.text("title"), row.text("etag"), row.int("turn_count"), current, existing.updatedAt)
       }
     }
     conversationsEtag = job.planEtag
@@ -662,24 +665,24 @@ class SyncEngine(
 
   private fun ensureTurn(turnId: String, conversationId: String, index: Int, outcome: String) {
     if (turnId.isEmpty() || dao.turn(turnId) != null) return
-    dao.replaceTurn(TurnRow(turnId, conversationId, index, "", "", "", 0L, outcome, 0, "", ""))
+    dao.replaceTurn(TurnRow(turnId, conversationId, index, "", "", "", 0L, outcome, 0, "", "", endpoint))
   }
 
   private fun saveTurn(row: TurnRow) {
-    if (dao.turn(row.id) == null) dao.replaceTurn(row)
+    if (dao.turn(row.id) == null) dao.replaceTurn(row.copy(host = endpoint))
     else dao.updateTurn(row.id, row.index, row.etag, row.prompt, row.mode, row.createdAt, row.outcome, row.duration, row.errorText, row.clientCommandId)
   }
 
   private fun ensureConversation(id: String, title: String, etag: String, turnCount: Int, keepCounts: Boolean = false) {
     if (id.isEmpty()) return
     ensureHost(dao.host(endpoint)?.lastEpoch ?: "", dao.host(endpoint)?.lastRev ?: 0L)
-    val existing = dao.conversation(id)
+    val existing = dao.conversation(endpoint, id)
     val nextEtag = if (keepCounts && existing != null) existing.etag else etag
     val nextCount = if (keepCounts && existing != null) existing.turnCount else turnCount
     if (existing == null) {
       dao.replaceConversation(ConversationRow(id, endpoint, title, nextEtag, nextCount, true, clock()))
     } else {
-      dao.updateConversation(id, title.ifEmpty { existing.title }, nextEtag, nextCount, true, existing.updatedAt)
+      dao.updateConversation(endpoint, id, title.ifEmpty { existing.title }, nextEtag, nextCount, true, existing.updatedAt)
     }
     dao.clearCurrentExcept(endpoint, id)
   }
@@ -695,7 +698,7 @@ class SyncEngine(
   }
 
   private fun storedCount(conversationId: String): Int {
-    return dao.turns(conversationId).count { it.outcome != LiveTurnOutcome }
+    return dao.turnsForAssistant(endpoint, conversationId).count { it.outcome != LiveTurnOutcome }
   }
 
   private fun inTransaction(block: () -> Unit) {

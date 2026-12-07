@@ -112,7 +112,7 @@ class SyncEngineTest {
       dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat", current = true).copy(
         host = "desk", etag = "c-same", turnCount = 1
       ))
-      dao.replaceTurn(turn("t0", index = 0, prompt = "keep me", conversationId = "c1").copy(etag = "keep"))
+      dao.replaceTurn(turn("t0", index = 0, prompt = "keep me", conversationId = "c1", host = "desk").copy(etag = "keep"))
       dao.replaceItem(item("i0", ordinal = 0, title = "cached", turnId = "t0").copy(body = "cached-body", epoch = "epoch-a"))
       server.start()
       val script = scriptHost()
