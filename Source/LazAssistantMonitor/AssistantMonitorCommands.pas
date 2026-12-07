@@ -48,6 +48,10 @@ Procedure SetMonitorCommandHost(Host: TMonitorCommandHost);
 Procedure SetMonitorCommandStopPending(Value: Boolean);
 Function MonitorCommandStopPending: Boolean;
 Procedure ResetMonitorCommands;
+/// Drops accepted jobs from the previous listener. A queued job from that generation does not run.
+Procedure AdvanceMonitorCommandGeneration;
+Procedure RegisterMonitorCommandTurn(Const CommandId, TurnId: String);
+Function LookupMonitorCommandTurn(Const CommandId: String; Out TurnId: String): Boolean;
 Procedure AddMonitorCommandCapabilities(List: TStrings);
 Function ServeMonitorCommand(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;
 
@@ -69,6 +73,7 @@ Type
     SaveFirst: Boolean;
     SectionIndex: Integer;
     Priority: Boolean;
+    Generation: QWord;
     Event: PRTLEvent;
     Refs: Integer;
     Procedure Execute;
@@ -81,6 +86,7 @@ Var
   CommandStopPending: Boolean;
   CommandTable: Array[0..MonitorCommandTableLimit - 1] Of TCommandRecord;
   CommandTableNext: Integer;
+  CommandGeneration: QWord;
 
 Function BusyAnswer(Const MessageText: String): TMonitorHostAnswer;
 Begin
@@ -252,6 +258,84 @@ Begin
       End;
 End;
 
+Function StoredAnswerRetries(Const Kind, Answer: String): Boolean;
+Begin
+  Result := UsesStoreIdentity(Kind) And ((Pos('"reason":"busy"', Answer) > 0) Or (Pos('"reason":"unsaved_edits"', Answer) > 0));
+End;
+
+Procedure Forget(Const CommandId: String);
+Var
+  Index: Integer;
+Begin
+  If CommandId = '' Then
+    Exit;
+  For Index := 0 To MonitorCommandTableLimit - 1 Do
+    If CommandTable[Index].Used And (CommandTable[Index].Id = CommandId) Then
+      CommandTable[Index].Used := False;
+End;
+
+Function RetryableIdentity(Const Kind: String; Const HostAnswer: TMonitorHostAnswer): Boolean;
+Begin
+  Result := UsesStoreIdentity(Kind) And (Not HostAnswer.Ok) And
+    ((HostAnswer.Reason = '') Or (HostAnswer.Reason = 'busy') Or (HostAnswer.Reason = 'unsaved_edits'));
+End;
+
+Procedure AdvanceMonitorCommandGeneration;
+Var
+  Index: Integer;
+Begin
+  SetMonitorCommandStopPending(False);
+  EnterCriticalSection(CommandLock);
+  Try
+    Inc(CommandGeneration);
+    CommandTableNext := 0;
+    For Index := 0 To MonitorCommandTableLimit - 1 Do
+      CommandTable[Index].Used := False;
+  Finally
+    LeaveCriticalSection(CommandLock);
+  End;
+End;
+
+Procedure RegisterMonitorCommandTurn(Const CommandId, TurnId: String);
+Begin
+  If (Trim(CommandId) = '') Or (Trim(TurnId) = '') Then
+    Exit;
+  EnterCriticalSection(CommandLock);
+  Try
+    Remember(CommandId, 200, DoneJson('done', TurnId));
+  Finally
+    LeaveCriticalSection(CommandLock);
+  End;
+End;
+
+Function LookupMonitorCommandTurn(Const CommandId: String; Out TurnId: String): Boolean;
+Var
+  Status: Integer;
+  Answer: String;
+  Data: TJSONData;
+Begin
+  TurnId := '';
+  Result := False;
+  EnterCriticalSection(CommandLock);
+  Try
+    Result := Recall(CommandId, Status, Answer);
+  Finally
+    LeaveCriticalSection(CommandLock);
+  End;
+  If Not Result Or (Status <> 200) Then
+    Exit(False);
+  Data := Nil;
+  Try
+    Data := GetJSON(Answer);
+    If Data Is TJSONObject Then
+      TurnId := TJSONObject(Data).Get('turn_id', '');
+  Except
+    TurnId := '';
+  End;
+  Data.Free;
+  Result := TurnId <> '';
+End;
+
 Procedure SetMonitorCommandStopPending(Value: Boolean);
 Var
   Changed: Boolean;
@@ -279,7 +363,26 @@ Var
   HostAnswer: TMonitorHostAnswer;
   Status: Integer;
   Answer: String;
+  CurrentGeneration: QWord;
 Begin
+  EnterCriticalSection(CommandLock);
+  Try
+    CurrentGeneration := CommandGeneration;
+  Finally
+    LeaveCriticalSection(CommandLock);
+  End;
+  If CurrentGeneration <> Generation Then
+    Begin
+      EnterCriticalSection(CommandLock);
+      Try
+        If Assigned(Event) Then
+          RTLEventSetEvent(Event);
+      Finally
+        LeaveCriticalSection(CommandLock);
+      End;
+      Release;
+      Exit;
+    End;
   If AssistantModalDepth > 0 Then
     Begin
       TThread.Queue(Nil, @Execute);
@@ -317,7 +420,7 @@ Begin
     SetMonitorCommandStopPending(False);
   EnterCriticalSection(CommandLock);
   Try
-    If Not IsIdempotent(Kind) Then
+    If (Not IsIdempotent(Kind)) Or RetryableIdentity(Kind, HostAnswer) Then
       Remember(CommandId, Status, Answer);
     If Assigned(Event) Then
       RTLEventSetEvent(Event);
@@ -376,6 +479,7 @@ Var
   Job: TCommandJob;
   Host: TMonitorCommandHost;
   Wake: PRTLEvent;
+  AcceptedGeneration: QWord;
 Begin
   Result := True;
   Status := 400;
@@ -436,8 +540,13 @@ Begin
         EnterCriticalSection(CommandLock);
         Try
           If Recall(CommandId, Status, Answer) Then
-            Exit;
+            Begin
+              If Not StoredAnswerRetries(Kind, Answer) Then
+                Exit;
+              Forget(CommandId);
+            End;
           Remember(CommandId, 200, DoneJson('accepted', ''));
+          AcceptedGeneration := CommandGeneration;
         Finally
           LeaveCriticalSection(CommandLock);
         End;
@@ -465,6 +574,14 @@ Begin
     If Assigned(Args) And Assigned(Args.Find('section')) Then
       Job.SectionIndex := Args.Get('section', 0);
     Job.Priority := IsPriority(Kind);
+    EnterCriticalSection(CommandLock);
+    Try
+      If IsIdempotent(Kind) Then
+        AcceptedGeneration := CommandGeneration;
+      Job.Generation := AcceptedGeneration;
+    Finally
+      LeaveCriticalSection(CommandLock);
+    End;
     Job.Refs := 1;
     If (Kind = 'stop') Or (Kind = 'stop_plan') Then
       SetMonitorCommandStopPending(True);

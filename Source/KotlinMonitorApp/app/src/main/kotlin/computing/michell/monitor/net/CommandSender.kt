@@ -66,6 +66,19 @@ class CommandSender(
   private var posting = false
   private var ticks = 0L
 
+  init {
+    recoverInterrupted()
+  }
+
+  /** A process death must not leave a prompt stuck in Sending. */
+  private fun recoverInterrupted() {
+    lock.withLock {
+      dao.outboxForAssistant(endpoint).filter { it.state == OutboxSending }.forEach { row ->
+        dao.replaceOutbox(row.copy(state = OutboxPending))
+      }
+    }
+  }
+
   /** A reconnect must try the outbox. Setting the flag alone does not. */
   fun noteLink(up: Boolean) {
     lock.withLock { linkUp = up }
@@ -265,8 +278,12 @@ class CommandSender(
       if (queued) {
         lock.withLock {
           posting = false
-          dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = reason.ifEmpty { answer.code.toString() })) }
+          dao.outboxItem(row.commandId)?.let {
+            dao.replaceOutbox(it.copy(state = OutboxFailed, lastError = reason.ifEmpty { answer.code.toString() }))
+          }
         }
+        report(CommandResult(row.commandId, row.type, false, "failed", reason, message, ""))
+        pump()
       } else {
         fail(row, message.ifEmpty { reason.ifEmpty { "The command was refused." } })
       }

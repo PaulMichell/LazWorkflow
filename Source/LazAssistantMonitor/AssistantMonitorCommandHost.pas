@@ -57,15 +57,27 @@ Begin
 End;
 
 Function TFormCommandHost.KnownTurn(Const CommandId: String; Out TurnId: String): Boolean;
+Begin
+  { The HTTP thread may call this. It must not touch the form. }
+  Result := LookupMonitorCommandTurn(CommandId, TurnId);
+End;
+
+Function ClaimExistingTurn(Const CommandId: String; Out TurnId: String): Boolean;
 Var
   Form: TProjectAssistantForm;
   Turn: TConversationTurn;
 Begin
   TurnId := '';
+  Result := False;
   Form := OpenProjectAssistantForm;
-  Result := Assigned(Form) And Form.TurnForClientCommand(CommandId, Turn);
+  If Not Assigned(Form) Then
+    Exit;
+  Result := Form.TurnForClientCommand(CommandId, Turn);
   If Result Then
-    TurnId := Turn.Id;
+    Begin
+      TurnId := Turn.Id;
+      RegisterMonitorCommandTurn(CommandId, TurnId);
+    End;
 End;
 
 Function TFormCommandHost.Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer;
@@ -73,12 +85,14 @@ Var
   Form: TProjectAssistantForm;
   ErrorText, TurnId: String;
 Begin
+  If ClaimExistingTurn(CommandId, TurnId) Then
+    Exit(MapFormAnswer(True, '', TurnId));
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
   Result := MapFormAnswer(Form.RemoteSubmit(Text, SaveFirst, ErrorText, CommandId), ErrorText, '');
-  If Result.Ok And KnownTurn(CommandId, TurnId) Then
-    Result.TurnId := TurnId;
+  If Result.Ok Then
+    ClaimExistingTurn(CommandId, Result.TurnId);
 End;
 
 Function TFormCommandHost.Steer(Const Text: String): TMonitorHostAnswer;
@@ -207,12 +221,14 @@ Var
   Form: TProjectAssistantForm;
   ErrorText, TurnId: String;
 Begin
+  If ClaimExistingTurn(CommandId, TurnId) Then
+    Exit(MapFormAnswer(True, '', TurnId));
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
   Result := MapFormAnswer(Form.RemoteRunTask(TaskId, Note, SaveFirst, ErrorText, CommandId), ErrorText, '');
-  If Result.Ok And KnownTurn(CommandId, TurnId) Then
-    Result.TurnId := TurnId;
+  If Result.Ok Then
+    ClaimExistingTurn(CommandId, Result.TurnId);
 End;
 
 Function TFormCommandHost.InsertTask(Const TaskId, Note: String): TMonitorHostAnswer;
@@ -230,6 +246,7 @@ End;
 
 Procedure RegisterMonitorFormCommands;
 Begin
+  AdvanceMonitorCommandGeneration;
   If Not Assigned(FormHost) Then
     FormHost := TFormCommandHost.Create;
   SetMonitorCommandHost(FormHost);
@@ -237,6 +254,7 @@ End;
 
 Procedure UnregisterMonitorFormCommands;
 Begin
+  AdvanceMonitorCommandGeneration;
   SetMonitorCommandHost(Nil);
   FreeAndNil(FormHost);
 End;

@@ -4,7 +4,10 @@ package computing.michell.monitor.net
    resends the same id. Stop does not wait. The save question keeps the id.
    (c) 2026 Michell Computing. */
 
+import computing.michell.monitor.data.OutboxFailed
 import computing.michell.monitor.data.OutboxPending
+import computing.michell.monitor.data.OutboxSending
+import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.data.openTestDatabase
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
@@ -123,6 +126,87 @@ class CommandSenderTest {
       assertTrue(bodies[1].contains(id))
       assertFalse(bodies[0].contains("\"save_first\":true"))
       assertTrue(bodies[1].contains("\"save_first\":true"))
+    }
+  }
+
+  @Test
+  fun aBusyRefusalIsRetriedWithTheSameId() {
+    val ids = ArrayList<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val raw = request.body.readUtf8()
+        ids += jsonId(raw)
+        if (ids.size == 1) {
+          return MockResponse().setResponseCode(409).setBody("""{"reason":"busy","message":"Busy."}""")
+        }
+        return MockResponse().setBody("""{"state":"done","turn_id":"t-busy"}""")
+      }
+    }) { sender, server, _ ->
+      sender.onPulse(pulse(canSend = true, live = null))
+      sender.send("later")
+      assertEquals(1, server.requestCount)
+      sender.onPulse(pulse(canSend = false, live = null))
+      assertEquals(1, server.requestCount)
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(2, server.requestCount)
+      assertEquals(ids[0], ids[1])
+    }
+  }
+
+  @Test
+  fun aTerminalErrorDoesNotBlockTheNextPrompt() {
+    val texts = ArrayList<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val raw = request.body.readUtf8()
+        texts += raw
+        if (raw.contains("bad")) return MockResponse().setResponseCode(400).setBody("""{"reason":"protocol","message":"No."}""")
+        return MockResponse().setBody("""{"state":"done","turn_id":"t-next"}""")
+      }
+    }) { sender, server, database ->
+      sender.linkUp = false
+      val bad = sender.send("bad")
+      val next = sender.send("next")
+      sender.linkUp = true
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(2, server.requestCount)
+      assertTrue(texts[0].contains("bad"))
+      assertTrue(texts[1].contains("next"))
+      assertEquals(OutboxFailed, database.monitor().outboxItem(bad)?.state)
+      assertEquals(OutboxSent, database.monitor().outboxItem(next)?.state)
+    }
+  }
+
+  @Test
+  fun shutdownDuringAQueuedSendResumesTheSamePrompt() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+    val bodies = ArrayList<String>()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        bodies += request.body.readUtf8()
+        return MockResponse().setBody("""{"state":"done","turn_id":"t-resumed"}""")
+      }
+    }
+    server.start()
+    try {
+      val first = CommandSender(database, client, server.url("/"), "desk", clock = { 1_000L })
+      first.linkUp = false
+      val id = first.send("queued")
+      val row = database.monitor().outboxItem(id)
+      database.monitor().replaceOutbox(row!!.copy(state = OutboxSending))
+      val resumed = CommandSender(database, client, server.url("/"), "desk", clock = { 2_000L })
+      assertEquals(OutboxPending, database.monitor().outboxItem(id)?.state)
+      resumed.linkUp = true
+      resumed.onPulse(pulse(canSend = true, live = null))
+      assertEquals(1, server.requestCount)
+      assertTrue(bodies.single().contains(id))
+      assertTrue(bodies.single().contains("queued"))
+    } finally {
+      server.shutdown()
+      client.dispatcher.executorService.shutdownNow()
+      database.close()
     }
   }
 }

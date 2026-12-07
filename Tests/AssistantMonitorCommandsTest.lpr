@@ -19,7 +19,7 @@ Var
 
 Type
   TFakeHost = Class(TMonitorCommandHost)
-    Sends: Integer;
+    Sends, Stops: Integer;
     StoredId, StoredTurn: String;
     Unsaved: Boolean;
     Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
@@ -75,6 +75,7 @@ End;
 
 Function TFakeHost.Stop: TMonitorHostAnswer;
 Begin
+  Inc(Stops);
   Result.Ok := True;
   Result.Reason := '';
   Result.Message := '';
@@ -209,12 +210,76 @@ Begin
   Host.Free;
 End;
 
+Procedure TestSameIdRetriesAfterUnsaved;
+Var
+  Host: TFakeHost;
+  Worker: TSendThread;
+Begin
+  Host := TFakeHost.Create;
+  Host.Unsaved := True;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Worker := TSendThread.Create(True);
+  Worker.FreeOnTerminate := False;
+  Worker.Start;
+  PumpUntil(Worker);
+  Check('unsaved does not start a turn', (Host.Sends = 0) And (Worker.Status = 409));
+  Worker.Free;
+  Host.Unsaved := False;
+  Worker := TSendThread.Create(True);
+  Worker.FreeOnTerminate := False;
+  Worker.Start;
+  PumpUntil(Worker);
+  Check('same id retries after unsaved', Host.Sends = 1);
+  Check('retried id is done', (Worker.Status = 200) And (Pos('turn-1', Worker.Answer) > 0));
+  Worker.Free;
+  Host.Free;
+End;
+
+Procedure TestRegisteredTurn;
+Var
+  Host: TFakeHost;
+  Status: Integer;
+  Answer: String;
+Begin
+  Host := TFakeHost.Create;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  RegisterMonitorCommandTurn('cmd-known', 'turn-known');
+  ServeMonitorCommand('{"id":"cmd-known","type":"send","args":{"text":"again"}}', Status, Answer);
+  Check('registered id starts no turn', (Host.Sends = 0) And (Status = 200) And (Pos('turn-known', Answer) > 0));
+  Host.Free;
+End;
+
+Procedure TestOldGeneration;
+Var
+  Host: TFakeHost;
+  Worker: TStopThread;
+Begin
+  Host := TFakeHost.Create;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Worker := TStopThread.Create(True);
+  Worker.FreeOnTerminate := False;
+  Worker.Start;
+  Sleep(800);
+  AdvanceMonitorCommandGeneration;
+  CheckSynchronize(50);
+  Worker.WaitFor;
+  Check('old listener generation does not run', Host.Stops = 0);
+  Worker.Free;
+  Host.Free;
+End;
+
 Begin
   FailCount := 0;
   TestOneSend;
   TestRestart;
   TestStop;
   TestUnsavedAndUnknown;
+  TestSameIdRetriesAfterUnsaved;
+  TestRegisteredTurn;
+  TestOldGeneration;
   ResetMonitorCommands;
   SetMonitorCommandHost(Nil);
   If FailCount = 0 Then
