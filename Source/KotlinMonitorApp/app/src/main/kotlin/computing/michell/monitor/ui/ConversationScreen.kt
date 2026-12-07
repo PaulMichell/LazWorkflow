@@ -221,10 +221,12 @@ private fun ConversationPane(
   val reportReading = rememberUpdatedState(onReading)
   var anchorKey by remember { mutableStateOf("") }
   var anchorOffset by remember { mutableStateOf(0) }
-  // Pending bubbles are drawn after the rows, so the head is the last of them while any show.
-  val pendingMarks = visiblePendingMarks(ui)
-  val pendingShown = pendingMarks.isNotEmpty()
-  val headIndex = if (pendingShown) rows.size + pendingMarks.lastIndex else rows.lastIndex
+  // A local bubble after live work would put the prompt after the desktop's reply. Wait instead.
+  val pendingMarks = orderedPendingMarks(ui)
+  val pendingAt = rows.size
+  val beforeRows = rows.subList(0, pendingAt.coerceIn(0, rows.size))
+  val afterRows = rows.subList(pendingAt.coerceIn(0, rows.size), rows.size)
+  val headIndex = rows.size + pendingMarks.size - 1
   LaunchedEffect(ui.pendingEpoch) {
     if (ui.pendingEpoch <= 0) return@LaunchedEffect
     // The user's own prompt brings the reader to the head at once, wherever they had scrolled.
@@ -301,7 +303,7 @@ private fun ConversationPane(
     },
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    items(rows, key = { row -> row.key }) { row ->
+    items(beforeRows, key = { row -> row.key }) { row ->
       if (row.block != null) {
         RoleBlock(
           row.block,
@@ -336,6 +338,19 @@ private fun ConversationPane(
             }
           }
         }
+      }
+    }
+    items(afterRows, key = { row -> row.key }) { row ->
+      if (row.block != null) {
+        RoleBlock(
+          row.block,
+          bitmaps,
+          ui.imageReasons,
+          ui.hostGeneration,
+          foldBlockKey(ui.conversationGeneration, row.turnId, row.block.blockId, 0),
+          !ui.disconnected,
+          ui.showThinking
+        )
       }
     }
   }
@@ -533,6 +548,17 @@ private fun PromptField(value: TextFieldValue, disconnected: Boolean, onPrompt: 
     enabled = promptFieldEnabled(disconnected),
     label = { Text("Prompt") }
   )
+}
+
+/** A local bubble after live work would put the prompt after the desktop's reply. Wait instead. */
+fun orderedPendingMarks(ui: MonitorUi): List<PendingPromptMark> {
+  val marks = visiblePendingMarks(ui)
+  if (marks.isEmpty()) return marks
+  val later = displayBlocks(ui.live).any { block ->
+    block.body.isNotEmpty() && marks.none { mark -> samePromptText(mark.text, block.body) }
+  }
+  if (later) return emptyList()
+  return marks
 }
 
 /** The queue when the screen has one, otherwise the single pending prompt the older pages set. */

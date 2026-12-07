@@ -57,6 +57,7 @@ Type
     HasLive: Boolean;
     LiveTurnId: AnsiString;
     LiveTurnIndex: Integer;
+    Prompt, ClientCommandId: AnsiString;
     LiveRev: QWord;
     Items: Array Of TMonitorSnapshotItem;
     PlanPath, PlanEtag, PlanItem, PlanTitle, PlanRowsJson, PlanDocument: AnsiString;
@@ -258,6 +259,7 @@ Begin
     (Left.ConversationTitle = Right.ConversationTitle) And (Left.ConversationEtag = Right.ConversationEtag) And
     (Left.TurnCount = Right.TurnCount) And (Left.HasLive = Right.HasLive) And (Left.LiveTurnId = Right.LiveTurnId) And
     (Left.LiveTurnIndex = Right.LiveTurnIndex) And (Left.LiveRev = Right.LiveRev) And
+    (Left.Prompt = Right.Prompt) And (Left.ClientCommandId = Right.ClientCommandId) And
     (Left.PlanPath = Right.PlanPath) And (Left.PlanEtag = Right.PlanEtag) And (Left.PlanItem = Right.PlanItem) And
     (Left.PlanItemRunning = Right.PlanItemRunning) And (Left.ListConversations = Right.ListConversations) And
     (Left.ListPlans = Right.ListPlans) And (Left.ListTasks = Right.ListTasks) And

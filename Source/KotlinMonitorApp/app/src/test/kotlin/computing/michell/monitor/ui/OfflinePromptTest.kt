@@ -10,7 +10,6 @@ import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.net.CommandSender
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.ui.model.MonitorLink
-import computing.michell.monitor.ui.model.waitingPromptBanner
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -66,7 +65,7 @@ class OfflinePromptTest {
       dao.replaceTurn(TurnRow("t-2", "c1", 2, "e2", "second prompt", "build", 2L, "", 0, "", "", "desk"))
       screen = projectMonitor(dao, "", LinkState.Connected(2L), 2L, paired = true, previous = screen)
       assertEquals("", screen.pendingPrompt)
-      assertFalse(waitingPromptBanner(screen.banner))
+      assertFalse(screen.banner.contains("prompt waiting") || screen.banner.contains("prompts waiting"))
       assertEquals(listOf("first prompt", "second prompt"), bodies.map { textOf(it) })
     } finally {
       server.shutdown()
@@ -91,7 +90,7 @@ class OfflinePromptTest {
       assertEquals("Start", screen.planRows.single().title)
       assertEquals(MonitorLink.Unpaired, screen.linkKind)
       assertTrue(screen.disconnected)
-      assertEquals(listOf("c1"), cacheRecords(dao.conversations()).map { it.id })
+      assertEquals(listOf("c1"), dao.conversations().map { it.id })
     } finally {
       database.close()
     }

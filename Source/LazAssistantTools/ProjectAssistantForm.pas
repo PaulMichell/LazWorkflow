@@ -8577,6 +8577,7 @@ Var
     Turn.CreatedAt := '';
     Turn.DurationMs := 0;
     Turn.PromptPreview := '';
+    Turn.ClientCommandId := '';
     Turn.Live := False;
     SetLength(Turn.Blocks, 0);
     SetLength(Turn.Images, 0);
@@ -8693,6 +8694,7 @@ Begin
         If FSending Then
           Turn.DurationMs := CurrentStreamDurationMs;
         Turn.PromptPreview := ShortPreview(Turn.Prompt);
+        Turn.ClientCommandId := LiveClientCommandId;
         CopyTrace(FTrace);
         Result := True;
         Exit;
@@ -8705,6 +8707,7 @@ Begin
     Turn.Id := Stored.Id;
     Turn.Mode := Stored.Mode;
     Turn.Prompt := Stored.Prompt;
+    Turn.ClientCommandId := Stored.ClientCommandId;
     Turn.Thinking := Stored.Thinking;
     Turn.Response := Stored.Response;
     Turn.ErrorText := Stored.ErrorText;

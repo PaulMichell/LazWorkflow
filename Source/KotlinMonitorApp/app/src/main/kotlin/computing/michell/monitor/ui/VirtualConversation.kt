@@ -27,7 +27,7 @@ fun liveHasContent(turn: WireTurn?): Boolean {
 }
 
 fun virtualSlots(turns: List<WireTurn>, live: WireTurn?, sending: Boolean): List<VirtualSlot> {
-  val stored = turns.filter { !it.live }.map { turn ->
+  val stored = turns.filter { !it.live }.sortedBy { turn -> turn.turnIndex }.map { turn ->
     VirtualSlot(turn.turnIndex, turn.promptPreview.ifEmpty { "Turn ${turn.turnIndex}" }, false)
   }
   if (live == null) return stored
@@ -37,7 +37,18 @@ fun virtualSlots(turns: List<WireTurn>, live: WireTurn?, sending: Boolean): List
   val label = live.promptPreview.ifEmpty { if (live.turnIndex < 0) "Live" else "Turn ${live.turnIndex}" }
   val liveSlot = VirtualSlot(live.turnIndex, label, true)
   if (live.turnIndex < 0) return stored + liveSlot
-  return stored.filterNot { slot -> slot.turnIndex == live.turnIndex } + liveSlot
+  val without = stored.filterNot { slot -> slot.turnIndex == live.turnIndex }
+  val at = without.indexOfFirst { slot -> slot.turnIndex > live.turnIndex }
+  if (at < 0) return without + liveSlot
+  return without.subList(0, at) + liveSlot + without.subList(at, without.size)
+}
+
+/** A prompt the desktop has not placed yet belongs immediately before that live turn, never after its later blocks. */
+fun pendingInsertIndex(rows: List<ConversationRow>, liveTurnId: String): Int {
+  if (liveTurnId.isEmpty()) return rows.size
+  val at = rows.indexOfFirst { row -> row.turnId == liveTurnId }
+  if (at < 0) return rows.size
+  return at
 }
 
 fun recentFetches(slots: List<VirtualSlot>, loaded: Set<Int>, window: Int = RecentTurnWindow): List<Int> {

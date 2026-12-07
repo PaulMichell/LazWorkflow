@@ -21,6 +21,15 @@ fun promptBlockKey(turnId: String, block: WireBlock): String {
   return identity + "\u0000" + block.kind + "\u0000" + block.body.trim()
 }
 
+/** The desktop may append an IDE-context note. That is the same prompt, not a later message. */
+fun samePromptText(sent: String, shown: String): Boolean {
+  val wanted = sent.trim()
+  val body = shown.trim()
+  if (wanted.isEmpty() || body.isEmpty()) return false
+  if (body == wanted) return true
+  return body.startsWith(wanted) && body.getOrNull(wanted.length)?.isWhitespace() == true
+}
+
 /** A user or steer block that arrived after this submission, even if the desktop added a context note. */
 fun hostHasLaterUserBlock(state: MonitorUi): Boolean {
   val live = state.live ?: return false
@@ -70,7 +79,7 @@ fun pendingPromptMarks(
   val left = queued.filter { mark -> mark.id.isEmpty() || mark.id !in seenCommandIds }.toMutableList()
   val state = MonitorUi(turns = turns, live = live, promptBaseline = baseline)
   for (body in laterUserBodies(state)) {
-    val index = left.indexOfFirst { mark -> mark.text.trim() == body }
+    val index = left.indexOfFirst { mark -> samePromptText(mark.text, body) }
     if (index >= 0) left.removeAt(index)
   }
   return left
@@ -93,7 +102,7 @@ fun promptShown(state: MonitorUi, text: String): Boolean {
   return (state.turns + listOfNotNull(state.live)).any { turn ->
     displayBlocks(turn).any { block ->
       (block.kind == "user" || block.kind == "steer") &&
-        block.body.trim() == wanted &&
+        samePromptText(wanted, block.body) &&
         promptBlockKey(turn.id, block) !in state.promptBaseline
     }
   }

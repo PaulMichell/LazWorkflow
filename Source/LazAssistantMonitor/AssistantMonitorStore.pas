@@ -47,7 +47,7 @@ Type
   End;
 
   TCachedTurn = Class
-    ETag, Id, Mode, Prompt, Thinking, Response, CreatedAt, ErrorText: String;
+    ETag, Id, Mode, Prompt, Thinking, Response, CreatedAt, ErrorText, ClientCommandId: String;
     Items: Array Of TStoredItem;
     Users: Integer;
     Detached: Boolean;
@@ -379,6 +379,7 @@ Begin
           Result.Response := Obj.Get('answer', '');
         Result.CreatedAt := Obj.Get('created_at', '');
         Result.ErrorText := Obj.Get('error', '');
+        Result.ClientCommandId := Obj.Get('client_command_id', '');
         If Assigned(Obj.Find('trace')) Then
           ParseItems(Result, Obj.Find('trace').AsJSON)
         Else If Obj.Find('items') Is TJSONArray Then
@@ -506,6 +507,7 @@ Begin
   Result.Add('live', False);
   Result.Add('mode', Turn.Mode);
   Result.Add('prompt', Turn.Prompt);
+  Result.Add('client_command_id', Turn.ClientCommandId);
   Result.Add('created_at', Turn.CreatedAt);
   Result.Add('error', Turn.ErrorText);
   Items := TJSONArray.Create;
@@ -857,6 +859,8 @@ Begin
     Result.Add('id', String(Snap.LiveTurnId));
     Result.Add('live', True);
     Result.Add('mode', String(Snap.Mode));
+    Result.Add('prompt', String(Snap.Prompt));
+    Result.Add('client_command_id', String(Snap.ClientCommandId));
     Items := TJSONArray.Create;
     Item := Default(TStoredItem);
     For Index := 0 To High(Snap.Items) Do

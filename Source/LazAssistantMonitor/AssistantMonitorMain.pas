@@ -106,6 +106,8 @@ Begin
           Snap.HasLive := Turn.Id <> '';
           Snap.LiveTurnId := Turn.Id;
           Snap.LiveTurnIndex := Turn.TurnIndex;
+          Snap.Prompt := Turn.Prompt;
+          Snap.ClientCommandId := Turn.ClientCommandId;
           CopyMonitorTurn(Turn, Snap);
         End;
     End;

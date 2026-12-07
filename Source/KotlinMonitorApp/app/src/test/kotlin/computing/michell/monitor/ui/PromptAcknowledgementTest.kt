@@ -37,4 +37,10 @@ class PromptAcknowledgementTest {
     val answer = turn("new", "fix this").let { row -> row.copy(blocks = row.blocks.map { it.copy(kind = "answer") }) }
     assertFalse(promptShown(MonitorUi(turns = listOf(answer)), "fix this"))
   }
+
+  @Test
+  fun desktopContextNoteDoesNotKeepThePromptWaiting() {
+    val noted = "fix this\n\n*(IDE context attached for the model: selected target + relevant editor.)*"
+    assertTrue(promptShown(MonitorUi(turns = listOf(turn("new", noted))), "fix this"))
+  }
 }

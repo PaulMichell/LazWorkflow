@@ -68,6 +68,7 @@ Type
     CreatedAt: String;
     DurationMs: Integer;
     PromptPreview: String;
+    ClientCommandId: String;
     Live: Boolean;
     Blocks: Array Of TAssistantMonitorBlock;
     Images: Array Of TAssistantMonitorImage;
