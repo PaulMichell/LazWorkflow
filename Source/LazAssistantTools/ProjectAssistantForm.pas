@@ -2140,8 +2140,8 @@ End;
 
 Function TProjectAssistantForm.ModeChipCaption(Mode: TAssistantMode): String;
 Begin
+  { amChat stays in Else. A complete Case Else is unreachable and crashes this FPC. }
   Case Mode Of
-    amChat: Result := 'Chat';
     amInspect: Result := 'Inspect';
     amDocument: Result := 'Document';
     amPlan: Result := 'Plan';
