@@ -114,6 +114,7 @@ class SyncEngine(
   private var lastItemFetchAt = Long.MIN_VALUE / 4
   private var watchingLiveId: String? = null
   private var watchingLiveIndex = 0
+  private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
   private val awaitingStored = LinkedHashMap<String, Int>()
   private var liveOutlineTurnId = ""
@@ -297,11 +298,14 @@ class SyncEngine(
     if (finishedLive != null) noteAwaitingStored(finishedLive, watchingLiveIndex)
     retryAwaitingStored(pulse)
     val missing = pulse.turnCount - stored - if (becomingStored) 1 else 0
+    val switched = conversationId.isNotEmpty() && watchingConversationId.isNotEmpty() &&
+      watchingConversationId != conversationId
     // The pulse etag is not the stored-page etag. Fetch by the server cursor, not by comparing those hashes.
-    if (conversationId.isNotEmpty() && (epochChanged || missing > 0)) {
-      val from = if (epochChanged) 0 else stored
+    if (conversationId.isNotEmpty() && (epochChanged || switched || missing > 0)) {
+      val from = if (epochChanged || switched) 0 else stored
       want(turnPageJob(pulse, from))
     }
+    if (conversationId.isNotEmpty()) watchingConversationId = conversationId
     if (pulse.planPath.isNotEmpty() && planDiffers(pulse)) want(planJob(pulse))
     if (pulse.planPath.isNotEmpty() && planScreenOpen && documentDiffers(pulse)) want(documentJob(pulse))
     if (pulse.listConversations != conversationsEtag) {

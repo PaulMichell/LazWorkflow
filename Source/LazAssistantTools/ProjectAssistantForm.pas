@@ -7997,6 +7997,8 @@ Begin
   ApplyLoadedConversationToUi('Loaded conversation from History. Model context restored from its turns.');
   PersistSession;
   WorkflowLogger.Info('ProjectAssistant', 'History activated: ' + ArchiveId);
+  { ApplyLoadedConversationToUi does not publish a snapshot. The phone must replace the transcript. }
+  AssistantSessionObserve.AssistantSessionObserve(asnSnapshot);
 End;
 
 Procedure TProjectAssistantForm.ExportHistoryActionExecute(Sender: TObject);

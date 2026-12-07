@@ -56,4 +56,17 @@ class WifiRouteTest {
     assertEquals("", usableBssid("  "))
     assertEquals("80:72:15:e3:15:5d", usableBssid("80:72:15:E3:15:5D"))
   }
+
+  @Test
+  fun aLinkPropertyTickDoesNotCancelUnlessTheAddressChanges() {
+    val current = RouteIdentity(7, "80:72:15:e3:15:5d", 5180, "192.168.0.5")
+    val first = linkPropertyUpdate(null, 7, "192.168.0.5")
+    assertFalse(first.second)
+    val same = linkPropertyUpdate(current, 7, "192.168.0.5")
+    assertFalse(same.second)
+    assertEquals(current.bssid, same.first.bssid)
+    val moved = linkPropertyUpdate(current, 7, "192.168.0.9")
+    assertTrue(moved.second)
+    assertEquals(current.bssid, moved.first.bssid)
+  }
 }

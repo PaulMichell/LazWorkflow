@@ -12,6 +12,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import computing.michell.monitor.MonitorWatchService
+import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.watchSnapshotOf
 import computing.michell.monitor.ui.model.ConversationRecord
@@ -421,6 +422,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   private suspend fun publish(observePulse: Boolean = false) {
     val attempt = session.attempt
     val connection = session.link.value
+    val previousId = uiState.value.conversationId
     val projected = projectMonitor(
       dao,
       session.pulseJson.value,
@@ -433,6 +435,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       assistantEndpoint = configuredEndpoint(),
       capabilities = session.capabilities
     )
+    if (projected.conversationId.isNotEmpty() && previousId.isNotEmpty() && projected.conversationId != previousId) {
+      dropSentPromptsLeftBehind()
+    }
     if (projected.approval == null) deliveredApprovalId = ""
     var chosen = pendingMode
     if (chosen.isNotEmpty() && projected.view.mode == chosen) {
@@ -476,6 +481,15 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val address = pairAddress.value.trim()
     if (address.isEmpty()) return ""
     return address + ":" + savedMonitorPort(pairPort.value)
+  }
+
+  /** A sent prompt belongs to the chat that was open. It must not stay Waiting after a switch. */
+  private fun dropSentPromptsLeftBehind() {
+    val endpoint = configuredEndpoint()
+    if (endpoint.isEmpty()) return
+    dao.outboxForAssistant(endpoint).forEach { row ->
+      if ((row.type == "send" || row.type == "run_task") && row.state == OutboxSent) dao.deleteOutbox(row.commandId)
+    }
   }
 }
 

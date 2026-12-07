@@ -61,6 +61,9 @@ class CommandSender(
   private var pulseGeneration = 0
   private var acceptedGeneration = -1
   private var awaitingTurn: String? = null
+  /** A send started before this pulse must not be treated as missed by the pulse already opening. */
+  private var sparePulse = false
+  private var pulsePump = false
   private var saveHoldId: String? = null
   private var busyHold = false
   private var posting = false
@@ -117,7 +120,8 @@ class CommandSender(
   fun deletePrompt(id: String): Boolean {
     return lock.withLock {
       val row = dao.outboxItem(id) ?: return false
-      if (!PromptTypes.contains(row.type) || row.state != OutboxPending || id == saveHoldId) return false
+      if (!PromptTypes.contains(row.type) || id == saveHoldId) return false
+      if (row.state != OutboxPending && row.state != OutboxSent) return false
       dao.deleteOutbox(id)
       true
     }
@@ -153,8 +157,13 @@ class CommandSender(
       canSend = status?.bool("can_send") ?: false
       if (canSend) busyHold = false
       releaseFinishedTurn(live)
+      pulsePump = true
     }
-    pump()
+    try {
+      pump()
+    } finally {
+      pulsePump = false
+    }
   }
 
   private fun enqueue(type: String, argsJson: String): String {
@@ -330,6 +339,7 @@ class CommandSender(
       if (queued && state != "done") {
         awaitingTurn = turnId.ifEmpty { row.commandId }
         acceptedGeneration = pulseGeneration
+        sparePulse = !pulsePump
       }
     }
     report(CommandResult(row.commandId, row.type, true, state.ifEmpty { "done" }, "", message, turnId))
@@ -339,6 +349,10 @@ class CommandSender(
   private fun releaseFinishedTurn(liveTurnId: String?) {
     val waiting = awaitingTurn ?: return
     if (pulseGeneration <= acceptedGeneration) return
+    if (sparePulse) {
+      sparePulse = false
+      return
+    }
     if (liveTurnId != waiting) awaitingTurn = null
   }
 

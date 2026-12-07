@@ -331,9 +331,9 @@ private fun ConversationPane(
             !ui.disconnected,
             ui.showThinking
           )
-          if (mark.editable && mark.id.isNotEmpty()) {
+          if (mark.id.isNotEmpty() && (mark.editable || mark.dismissable)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
+              if (mark.editable) TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
               TextButton(onClick = { onDeletePending(mark.id) }) { Text("Delete") }
             }
           }

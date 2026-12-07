@@ -95,4 +95,9 @@ fun shellUi(): MonitorUi {
 }
 
 /** One prompt waiting in the outbox, or already sent and not yet on screen. */
-data class PendingPromptMark(val id: String, val text: String, val editable: Boolean = false)
+data class PendingPromptMark(
+  val id: String,
+  val text: String,
+  val editable: Boolean = false,
+  val dismissable: Boolean = false
+)

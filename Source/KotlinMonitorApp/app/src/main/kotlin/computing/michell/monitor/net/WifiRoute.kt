@@ -38,6 +38,16 @@ data class RouteIdentity(
   val addresses: String
 )
 
+/**
+ * A link-property tick updates addresses only. The first sighting does not cancel
+ * a long poll, and a DNS-only tick is not a route change.
+ */
+fun linkPropertyUpdate(previous: RouteIdentity?, handle: Long, addresses: String): Pair<RouteIdentity, Boolean> {
+  if (previous == null) return RouteIdentity(handle, "", 0, addresses) to false
+  val next = previous.copy(handle = handle, addresses = addresses)
+  return next to routeIdentityChanged(previous, next)
+}
+
 /** A redacted or missing station address is not an association id. */
 fun usableBssid(raw: String?): String {
   val value = raw?.trim()?.lowercase().orEmpty()
@@ -97,8 +107,14 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
         onChange()
       }
       override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-        remember(network, linkProperties)
-        onChange()
+        val addresses = formatAddresses(linkProperties)
+        val wake = synchronized(seenAssociations) {
+          val previous = seenAssociations[network.networkHandle]
+          val (next, changed) = linkPropertyUpdate(previous, network.networkHandle, addresses)
+          seenAssociations[network.networkHandle] = next
+          changed
+        }
+        if (wake) onChange()
       }
       override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
         val next = routeIdentity(network, networkCapabilities, linkAddresses(network))

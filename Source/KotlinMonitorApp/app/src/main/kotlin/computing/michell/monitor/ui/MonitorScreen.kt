@@ -521,6 +521,6 @@ private fun queuedPrompts(rows: List<OutboxRow>): List<PendingPromptMark> {
     val parsed = parseJson(row.argsJson)
     val text = parsed?.text("text").orEmpty().ifEmpty { parsed?.text("note").orEmpty() }
     if (text.isEmpty()) return@mapNotNull null
-    PendingPromptMark(row.commandId, text, row.state == OutboxPending)
+    PendingPromptMark(row.commandId, text, row.state == OutboxPending, row.state == OutboxPending || row.state == OutboxSent)
   }
 }
