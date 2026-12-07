@@ -31,7 +31,7 @@ Implementation
 
 Uses
   Classes, SyncObjs, LazFileUtils, fpjson, jsonparser, AssistantPlanDocument, AssistantProjectPaths,
-  AssistantConversation, AssistantMonitorSnapshot;
+  AssistantConversation, AssistantMonitorSnapshot, AssistantMonitorCodec;
 
 Type
   TStoredImage = Record
@@ -1035,27 +1035,60 @@ Begin
     Result := Copy(Path, Length(Prefix) + 1, Length(Path) - Length(Prefix) - Length(Suffix));
 End;
 
-Function ServePlanValidator(Const IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
+Function ServePlanRoute(Const Path, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
 Var
   Snap: TMonitorSnapshot;
+  Rows, Items: String;
 Begin
   Result := False;
   Status := 404;
   ETag := '';
   Body := '';
-  If IfNoneMatch = '' Then
-    Exit;
   Snap := PublishedMonitorSnapshot;
   If Not Assigned(Snap) Then
     Exit;
   Try
-    ETag := String(Snap.PlanEtag);
-    If (ETag = '') Or (Not SameText(StripQuotes(IfNoneMatch), ETag)) Then
+    If SameText(Path, '/v4/plan/document') Then
       Begin
-        ETag := '';
-        Exit;
+        Body := String(Snap.PlanDocument);
+        If Body = '' Then
+          Exit;
+        Status := 200;
+        ETag := String(Snap.PlanEtag);
+        Exit(True);
       End;
-    Status := 304;
+    If SameText(Path, '/v4/plans') Then
+      Begin
+        Items := String(Snap.PlansJson);
+        If Items = '' Then
+          Items := '[]';
+        Status := 200;
+        Body := MonitorChoiceListJson('plans', Items);
+        Exit(True);
+      End;
+    If SameText(Path, '/v4/tasks') Then
+      Begin
+        Items := String(Snap.TasksJson);
+        If Items = '' Then
+          Items := '[]';
+        Status := 200;
+        Body := MonitorChoiceListJson('tasks', Items);
+        Exit(True);
+      End;
+    ETag := String(Snap.PlanEtag);
+    If (IfNoneMatch <> '') And (ETag <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
+      Begin
+        Status := 304;
+        Body := '';
+        Exit(True);
+      End;
+    If Snap.PlanPath = '' Then
+      Exit;
+    Rows := String(Snap.PlanRowsJson);
+    If Rows = '' Then
+      Rows := '[]';
+    Status := 200;
+    Body := MonitorPlanJson(String(Snap.PlanPath), String(Snap.PlanTitle), ETag, Snap.PlanItemRunning, Rows);
     Result := True;
   Finally
     Snap.Release;
@@ -1073,8 +1106,9 @@ Begin
   Status := 404;
   ETag := '';
   Body := '';
-  If SameText(Path, '/v4/plan') Then
-    Exit(ServePlanValidator(IfNoneMatch, Status, ETag, Body));
+  If SameText(Path, '/v4/plan') Or SameText(Path, '/v4/plan/document') Or SameText(Path, '/v4/plans') Or
+    SameText(Path, '/v4/tasks') Then
+    Exit(ServePlanRoute(Path, IfNoneMatch, Status, ETag, Body));
   If SameText(Path, '/v4/conversations') Then
     Exit(ServeConversations(IfNoneMatch, Status, ETag, Body));
   Id := PathId(Path, '/v4/conversations/', '/turns');

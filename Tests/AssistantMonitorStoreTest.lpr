@@ -21,7 +21,8 @@ Var
 
 Type
   TFakeSource = Class(TMonitorSnapshotSource)
-    LiveId, ItemId, ItemBody, PlanEtag: String;
+    LiveId, ItemId, ItemBody, PlanEtag, PlanTitle, PlanRows, PlanDocument, PlansJson, TasksJson: String;
+    PlanRunning: Boolean;
     Live: Boolean;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
@@ -51,6 +52,12 @@ Begin
   Snap.Items[0].Body := ItemBody;
   Snap.PlanPath := 'Documents/Plan.md';
   Snap.PlanEtag := PlanEtag;
+  Snap.PlanTitle := PlanTitle;
+  Snap.PlanRowsJson := PlanRows;
+  Snap.PlanDocument := PlanDocument;
+  Snap.PlansJson := PlansJson;
+  Snap.TasksJson := TasksJson;
+  Snap.PlanItemRunning := PlanRunning;
   Result := True;
 End;
 
@@ -325,6 +332,35 @@ Begin
   StopMonitorSnapshot;
 End;
 
+Procedure TestPlanRoutes;
+Var
+  Source: TFakeSource;
+  Body, ETag, Rows: String;
+  Status: Integer;
+Begin
+  Source := TFakeSource.Create;
+  Source.PlanEtag := 'etag-plan';
+  Source.PlanTitle := 'Plan';
+  Source.PlanRunning := True;
+  Rows := '[{"index":1,"level":2,"title":"Review","parent_title":"","status":"not started","actionable":true}]';
+  Source.PlanRows := Rows;
+  Source.PlanDocument := '# Plan' + LineEnding;
+  Source.PlansJson := '[{"path":"Documents/Plan.md","title":"Plan"}]';
+  Source.TasksJson := '[{"id":"task-1","title":"Review","needs_note":false}]';
+  StartMonitorSnapshot(Source);
+  TouchAssistantMirror;
+  Pump;
+  Check('plan route is served', ServeMonitorRead('/v4/plan', '/v4/plan', '', Status, ETag, Body) And (Status = 200) And
+    (ETag = 'etag-plan') And (Pos('"title":"Plan"', Body) > 0) And (Pos('Review', Body) > 0));
+  Check('plan document is the preview', ServeMonitorRead('/v4/plan/document', '/v4/plan/document', '', Status, ETag, Body) And
+    (Status = 200) And (Body = '# Plan' + LineEnding));
+  Check('plans route lists choices', ServeMonitorRead('/v4/plans', '/v4/plans', '', Status, ETag, Body) And (Status = 200) And
+    (Pos('"kind":"plans"', Body) > 0) And (Pos('Documents/Plan.md', Body) > 0));
+  Check('tasks route lists choices', ServeMonitorRead('/v4/tasks', '/v4/tasks', '', Status, ETag, Body) And (Status = 200) And
+    (Pos('"kind":"tasks"', Body) > 0) And (Pos('task-1', Body) > 0));
+  StopMonitorSnapshot;
+End;
+
 Procedure TestPinnedTurnSurvivesEviction;
 Var
   Root, Body, ETag: String;
@@ -451,6 +487,7 @@ Begin
   TestIncompleteFirstLine;
   TestArchiveAndProjectSwitch;
   TestPlanValidator;
+  TestPlanRoutes;
   TestPinnedTurnSurvivesEviction;
   TestOutlineRevision;
   TestItemSwitch;

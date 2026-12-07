@@ -54,6 +54,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
   var paired: Boolean = false
     private set
+  var capabilities: Set<String> = emptySet()
+    private set
 
   private val lifetime = SupervisorJob()
   @Volatile private var generation = SupervisorJob(lifetime)
@@ -160,6 +162,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           occupiedUntil = 0L
           occupiedFailures = 0
           needsPairing.remove(url)
+          capabilities = result.capabilities
           attach(result.url, result.http, result.pairing.token, scope, route)
         }
         is ConnectResult.Occupied -> holdOccupied(address, port, code, confirmedPin, settingsPin, applyPin, result.message)

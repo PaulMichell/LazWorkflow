@@ -59,9 +59,9 @@ Type
     LiveTurnIndex: Integer;
     LiveRev: QWord;
     Items: Array Of TMonitorSnapshotItem;
-    PlanPath, PlanEtag, PlanItem: AnsiString;
+    PlanPath, PlanEtag, PlanItem, PlanTitle, PlanRowsJson, PlanDocument: AnsiString;
     PlanItemRunning: Boolean;
-    ListConversations, ListPlans, ListTasks: AnsiString;
+    ListConversations, ListPlans, ListTasks, PlansJson, TasksJson: AnsiString;
     ApprovalActive: Boolean;
     ApprovalId, ApprovalTool, ApprovalSummary, ApprovalMode: AnsiString;
     ApprovalDecisions: Boolean;

@@ -20,6 +20,7 @@ import computing.michell.monitor.data.TurnRow
 import computing.michell.monitor.net.JsonValue
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.net.LiveTurnOutcome
+import computing.michell.monitor.net.TaskCachePath
 import computing.michell.monitor.net.array
 import computing.michell.monitor.net.bool
 import computing.michell.monitor.net.field
@@ -115,7 +116,8 @@ fun projectMonitor(
   @Suppress("UNUSED_PARAMETER") nowMs: Long = seenAtMs,
   reviewedId: String = "",
   approvalDetail: String = "",
-  assistantEndpoint: String = ""
+  assistantEndpoint: String = "",
+  capabilities: Set<String> = emptySet()
 ): MonitorUi {
   val kind = monitorLinkOf(link, paired)
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
@@ -132,8 +134,8 @@ fun projectMonitor(
   val liveId = pulse?.liveTurnId
   val images = dao.images()
   val host = conversation?.host.orEmpty()
-  val plans = if (assistantEndpoint.isNotEmpty()) dao.plansForAssistant(assistantEndpoint)
-    else dao.plans().filter { row -> host.isEmpty() || row.host == host }
+  val plans = (if (assistantEndpoint.isNotEmpty()) dao.plansForAssistant(assistantEndpoint)
+    else dao.plans().filter { row -> host.isEmpty() || row.host == host }).filter { it.path != TaskCachePath }
   val planPath = pulse?.planPath?.ifEmpty { null } ?: plans.firstOrNull()?.path.orEmpty()
   val plan = plans.firstOrNull { it.path == planPath } ?: plans.firstOrNull()
   val planRows = planRowsOf(plan?.rowsJson.orEmpty())
@@ -193,7 +195,8 @@ fun projectMonitor(
     hostCursor = pulse?.rev ?: previous.hostCursor,
     hostGeneration = hostGeneration,
     generation = previous.generation + 1,
-    linkKind = kind
+    linkKind = kind,
+    capabilities = if (capabilities.isEmpty()) previous.capabilities else capabilities
   )
   val storedPlan = StoredPlan(projected.planPath, projected.planTitle, projected.planRows, projected.selectedPlan, projected.planBody)
   return withCachedPlan(projected, storedPlan)
@@ -430,6 +433,20 @@ private fun planRowsOf(json: String): List<PlanRow> {
       actionable = row.bool("actionable")
     )
   }
+}
+
+/** A control is offered only when its command type is in the hello capabilities. An empty set has not been read yet. */
+fun commandWired(capabilities: Set<String>, command: String, ready: Boolean): Boolean {
+  if (capabilities.isNotEmpty() && command !in capabilities) return false
+  return ready
+}
+
+/** The first matching answer is delivered. A mismatched id does not change the active request. */
+fun approvalDelivery(activeId: String, deliveredId: String, toolId: String, decision: String): String? {
+  if (toolId.isEmpty() || activeId.isEmpty() || toolId != activeId) return null
+  if (deliveredId == toolId) return null
+  if (decision != "allow" && decision != "deny") return null
+  return decision
 }
 
 /** Pulse id opens the sheet. GET /v4/approval fills the summary and whether the phone may answer. */

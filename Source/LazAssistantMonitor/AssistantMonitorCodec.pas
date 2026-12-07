@@ -24,6 +24,7 @@ Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: Strin
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;
 Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Const RowsJson: String): String;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
+Function MonitorPlanDocumentContentType: String;
 Function MonitorImageMetaJson(Const ContentType, CacheControl: String; MaxBytes: Integer): String;
 Function MonitorCommandRequestJson(Const CommandId, Kind, ArgsJson: String): String;
 Function MonitorConversationJson(Const Id, Title, CreatedAt, ETag: String; TurnCount: Integer; Current: Boolean): String;
@@ -200,6 +201,11 @@ End;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
 Begin
   Result := '{"kind":' + MonitorJsonQuote(Kind) + ',"items":' + BodyJson + '}';
+End;
+
+Function MonitorPlanDocumentContentType: String;
+Begin
+  Result := 'text/markdown; charset=utf-8';
 End;
 
 Function MonitorImageMetaJson(Const ContentType, CacheControl: String; MaxBytes: Integer): String;

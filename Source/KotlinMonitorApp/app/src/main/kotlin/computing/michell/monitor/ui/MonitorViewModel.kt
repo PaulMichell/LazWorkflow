@@ -378,16 +378,18 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun allowApproval() {
-    val notice = uiState.value.approval ?: return
-    if (!notice.decisionsAccepted) return
-    viewModelScope.launch(Dispatchers.IO) { session.decideApproval(notice.toolId, "allow") }
-  }
+  private var deliveredApprovalId = ""
 
-  fun denyApproval() {
+  fun allowApproval() = answerApproval("allow")
+
+  fun denyApproval() = answerApproval("deny")
+
+  private fun answerApproval(decision: String) {
     val notice = uiState.value.approval ?: return
     if (!notice.decisionsAccepted) return
-    viewModelScope.launch(Dispatchers.IO) { session.decideApproval(notice.toolId, "deny") }
+    val answer = approvalDelivery(notice.toolId, deliveredApprovalId, notice.toolId, decision) ?: return
+    deliveredApprovalId = notice.toolId
+    viewModelScope.launch(Dispatchers.IO) { session.decideApproval(notice.toolId, answer) }
   }
 
   fun dismissApproval() {
@@ -416,8 +418,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       uiState.value,
       reviewedId = if (connection is LinkState.Connected) "" else reviewedId,
       approvalDetail = session.approvalDetail(),
-      assistantEndpoint = configuredEndpoint()
+      assistantEndpoint = configuredEndpoint(),
+      capabilities = session.capabilities
     )
+    if (projected.approval == null) deliveredApprovalId = ""
     withContext(Dispatchers.Main) {
       if (session.attempt !== attempt || !attempt.isActive) return@withContext
       if (connection is LinkState.Connected) reviewedId = ""

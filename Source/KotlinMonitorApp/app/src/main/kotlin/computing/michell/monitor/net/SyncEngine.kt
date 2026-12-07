@@ -28,6 +28,7 @@ import okhttp3.Request
 const val LiveTurnOutcome = "live"
 const val DefaultFollowMs = 250L
 const val TurnPageBytes = 512 * 1024
+internal const val TaskCachePath = "\u0000tasks"
 
 private const val RankItem = 0
 private const val RankOutline = 1
@@ -474,12 +475,9 @@ class SyncEngine(
         FetchKind.Plan -> applyPlan(job, body)
         FetchKind.PlanDocument -> applyDocument(job, body)
         FetchKind.ConversationList -> applyConversationList(job, body)
-        FetchKind.PlanList -> plansEtag = job.planEtag
-        FetchKind.TaskList -> tasksEtag = job.planEtag
-        FetchKind.Approval -> {
-          approvalFetchedId = job.planEtag
-          approvalBody = body
-        }
+        FetchKind.PlanList -> applyPlanList(job, body)
+        FetchKind.TaskList -> applyTaskList(job, body)
+        FetchKind.Approval -> applyApproval(job, body)
       }
     }
   }
@@ -651,6 +649,41 @@ class SyncEngine(
       body
     ))
     documentForEtag = job.planEtag
+  }
+
+  private fun applyPlanList(job: FetchJob, body: String) {
+    plansEtag = job.planEtag
+    val root = parseJson(body) ?: return
+    val rows = if (root is JsonValue.Arr) root.values else root.array("items")
+    ensureHost(job.epoch, dao.host(endpoint)?.lastRev ?: 0L)
+    for (row in rows) {
+      val path = row.text("path")
+      if (path.isEmpty() || path == TaskCachePath) continue
+      val existing = dao.plan(endpoint, path)
+      dao.replacePlan(PlanCacheRow(
+        endpoint,
+        path,
+        row.text("title").ifEmpty { existing?.title ?: "" },
+        existing?.etag ?: "",
+        existing?.rowsJson ?: "[]",
+        existing?.documentText ?: ""
+      ))
+    }
+  }
+
+  private fun applyTaskList(job: FetchJob, body: String) {
+    tasksEtag = job.planEtag
+    val parsed = parseJson(body)
+    val items = if (parsed is JsonValue.Arr) body else rawJsonField(body, "items").ifEmpty { "[]" }
+    ensureHost(job.epoch, dao.host(endpoint)?.lastRev ?: 0L)
+    dao.replacePlan(PlanCacheRow(endpoint, TaskCachePath, "", job.planEtag, items, ""))
+  }
+
+  private fun applyApproval(job: FetchJob, body: String) {
+    val id = parseJson(body)?.text("id").orEmpty()
+    if (id.isNotEmpty() && id != job.planEtag) return
+    approvalFetchedId = job.planEtag
+    approvalBody = body
   }
 
   private fun applyConversationList(job: FetchJob, body: String) {

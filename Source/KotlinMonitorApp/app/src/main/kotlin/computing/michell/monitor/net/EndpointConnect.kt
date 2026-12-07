@@ -14,7 +14,7 @@ import okhttp3.HttpUrl
 
 internal sealed class ConnectResult {
   /** Hello succeeded. Connected is still withheld until the first valid pulse. */
-  data class Ready(val pairing: EndpointPairing, val http: MonitorHttp, val url: HttpUrl) : ConnectResult()
+  data class Ready(val pairing: EndpointPairing, val http: MonitorHttp, val url: HttpUrl, val capabilities: Set<String> = emptySet()) : ConnectResult()
   data class Occupied(val message: String) : ConnectResult()
   data class PinRejected(val presented: String) : ConnectResult()
   data class Stopped(val message: String, val pinError: String? = null) : ConnectResult()
@@ -65,8 +65,9 @@ internal suspend fun connectEndpoint(
 
   if (credentials.token.isNotEmpty() && confirmedPin.isEmpty()) {
     try {
-      when (requestMonitorHello(http().commands, url, credentials.token)) {
-        HelloStatus.Accepted -> return ConnectResult.Ready(credentials, http(), url)
+      val known = requestMonitorHello(http().commands, url, credentials.token)
+      when (known.status) {
+        HelloStatus.Accepted -> return ConnectResult.Ready(credentials, http(), url, known.capabilities)
         HelloStatus.Unauthorized -> {
           credentials = credentials.copy(token = "")
           if (!writePairing(store, credentials)) return storeFailure()
@@ -92,8 +93,9 @@ internal suspend fun connectEndpoint(
   }
   if (!writePairing(store, paired)) return storeFailure()
   return try {
-    when (requestMonitorHello(http().commands, url, paired.token)) {
-      HelloStatus.Accepted -> ConnectResult.Ready(paired, http(), url)
+    val known = requestMonitorHello(http().commands, url, paired.token)
+    when (known.status) {
+      HelloStatus.Accepted -> ConnectResult.Ready(paired, http(), url, known.capabilities)
       HelloStatus.Unauthorized ->
         ConnectResult.Stopped("The saved pairing was revoked or rejected. Pair again from Settings.")
     }

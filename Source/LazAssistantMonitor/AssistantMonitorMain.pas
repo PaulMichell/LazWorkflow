@@ -29,7 +29,8 @@ Implementation
 Uses
   Classes, Contnrs, Dialogs, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
   AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
-  AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost;
+  AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost,
+  AssistantMonitorCodec;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
@@ -63,7 +64,10 @@ Var
   Tasks: TAssistantTaskArray;
   Index: Integer;
   FromCatalog: Boolean;
-  Resolved: String;
+  Resolved, ItemJson: String;
+  PlanRows: TAssistantMonitorPlanRows;
+  TaskRows: TAssistantMonitorTaskRows;
+  ChoicePaths, ChoiceCaptions: TStringList;
 Begin
   Result := True;
   SetLength(Tasks, 0);
@@ -143,6 +147,62 @@ Begin
           IntToStr(Ord(Tasks[Index].Mode)) + '|' + IntToStr(Ord(Tasks[Index].Enabled)) + '|' +
           IntToStr(Ord(Tasks[Index].Hidden)) + #10;
       Snap.ListTasks := HashText(Joined);
+    End;
+  If Assigned(Form) Then
+    Begin
+      Form.FillMonitorPlan(PlanRows);
+      Joined := '[';
+      For Index := 0 To High(PlanRows) Do
+        Begin
+          If Index > 0 Then
+            Joined := Joined + ',';
+          If PlanRows[Index].Actionable Then
+            ItemJson := 'true'
+          Else
+            ItemJson := 'false';
+          Joined := Joined + '{"index":' + IntToStr(PlanRows[Index].Index) + ',"level":' + IntToStr(PlanRows[Index].Level) +
+            ',"title":' + MonitorJsonQuote(PlanRows[Index].Title) + ',"parent_title":' +
+            MonitorJsonQuote(PlanRows[Index].ParentTitle) + ',"status":' + MonitorJsonQuote(PlanRows[Index].Status) +
+            ',"actionable":' + ItemJson + '}';
+        End;
+      Snap.PlanRowsJson := Joined + ']';
+      Snap.PlanDocument := Form.ReadMonitorPlanPreview;
+      ChoicePaths := TStringList.Create;
+      ChoiceCaptions := TStringList.Create;
+      Try
+        Form.FillMonitorPlanChoices(ChoicePaths, ChoiceCaptions);
+        Joined := '[';
+        For Index := 0 To ChoicePaths.Count - 1 Do
+          Begin
+            If Index > 0 Then
+              Joined := Joined + ',';
+            If Index < ChoiceCaptions.Count Then
+              ItemJson := ChoiceCaptions[Index]
+            Else
+              ItemJson := '';
+            Joined := Joined + '{"path":' + MonitorJsonQuote(ChoicePaths[Index]) + ',"title":' + MonitorJsonQuote(ItemJson) + '}';
+            If ChoicePaths[Index] = String(Snap.PlanPath) Then
+              Snap.PlanTitle := ItemJson;
+          End;
+        Snap.PlansJson := Joined + ']';
+      Finally
+        ChoiceCaptions.Free;
+        ChoicePaths.Free;
+      End;
+      Form.FillMonitorTasks(TaskRows);
+      Joined := '[';
+      For Index := 0 To High(TaskRows) Do
+        Begin
+          If Index > 0 Then
+            Joined := Joined + ',';
+          If TaskRows[Index].NeedsNote Then
+            ItemJson := 'true'
+          Else
+            ItemJson := 'false';
+          Joined := Joined + '{"id":' + MonitorJsonQuote(TaskRows[Index].Id) + ',"title":' +
+            MonitorJsonQuote(TaskRows[Index].Title) + ',"needs_note":' + ItemJson + '}';
+        End;
+      Snap.TasksJson := Joined + ']';
     End;
 End;
 

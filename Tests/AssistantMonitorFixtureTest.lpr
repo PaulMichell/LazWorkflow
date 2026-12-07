@@ -238,6 +238,8 @@ Begin
   Check('conversation list sends an etag validator', Pos('"etag":', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'conversations.json')) > 0);
   Check('turns page sends an etag validator', Pos('"etag":', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'turns.json')) > 0);
   Check('plan sends an etag validator', Pos('"etag":', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'plan.json')) > 0);
+  Check('plan document records the markdown type', Pos(MonitorPlanDocumentContentType,
+    LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'plan-document.json')) > 0);
 End;
 
 Begin

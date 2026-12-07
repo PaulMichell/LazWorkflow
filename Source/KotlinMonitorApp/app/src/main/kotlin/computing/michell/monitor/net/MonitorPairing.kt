@@ -60,17 +60,24 @@ internal suspend fun requestPairing(
   }
 }
 
-internal suspend fun requestMonitorHello(client: OkHttpClient, url: HttpUrl, token: String): HelloStatus {
+internal fun capabilitiesOf(json: JsonValue?): Set<String> {
+  val values = json?.field("capabilities") as? JsonValue.Arr ?: return emptySet()
+  return values.values.mapNotNull { (it as? JsonValue.Str)?.text }.filter { it.isNotEmpty() }.toSet()
+}
+
+internal data class HelloReply(val status: HelloStatus, val capabilities: Set<String> = emptySet())
+
+internal suspend fun requestMonitorHello(client: OkHttpClient, url: HttpUrl, token: String): HelloReply {
   val request = Request.Builder().url(url.newBuilder().addPathSegments("v4/hello").build())
     .header("Authorization", "Bearer $token").build()
   return exchange(client, request) { response, json ->
     when (response.code) {
-      401 -> HelloStatus.Unauthorized
+      401 -> HelloReply(HelloStatus.Unauthorized)
       200 -> {
         if (pulseCursor(json) == null || json?.field("capabilities") !is JsonValue.Arr) {
           throw PairingFailure("The desktop returned an invalid v4 hello response.")
         }
-        HelloStatus.Accepted
+        HelloReply(HelloStatus.Accepted, capabilitiesOf(json))
       }
       else -> throw PairingFailure("Protocol: v4 hello returned HTTP ${response.code}. Check that the desktop and Android app both support v4.")
     }

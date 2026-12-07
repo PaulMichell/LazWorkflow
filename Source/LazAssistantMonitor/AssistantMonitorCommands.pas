@@ -471,6 +471,23 @@ Begin
     List.Add(Names[Index]);
 End;
 
+Function ApplyApprovalAnswer(Const ToolId: String; Allow: Boolean): Boolean;
+Var
+  Notice: TAssistantApprovalNotice;
+Begin
+  Notice := CurrentAssistantApproval;
+  Result := Notice.Active And (ToolId <> '') And SameText(ToolId, Notice.ToolId);
+  If Not Result Then
+    Exit;
+  If ReadAssistantApprovalDecision <> aadNone Then
+    Exit;
+  If Allow Then
+    StoreAssistantApprovalDecision(aadAllow)
+  Else
+    StoreAssistantApprovalDecision(aadDeny);
+  SignalAssistantApprovalWait;
+End;
+
 Function ServeMonitorCommand(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;
 Var
   Data: TJSONData;
@@ -516,11 +533,14 @@ Begin
             Answer := ErrorJson('protocol', 'The approval decision was not understood.');
             Exit;
           End;
-        If Decision = 'allow' Then
-          StoreAssistantApprovalDecision(aadAllow)
-        Else
-          StoreAssistantApprovalDecision(aadDeny);
-        SignalAssistantApprovalWait;
+        If Not ApplyApprovalAnswer(Trim(JsonText(Args, 'tool_id')), Decision = 'allow') Then
+          Begin
+            Status := 409;
+            Answer := ErrorJson('protocol', 'That approval is no longer waiting.');
+            Exit;
+          End;
+        Status := 200;
+        Answer := DoneJson('done', '');
       End;
     Host := CommandHost;
     If UsesStoreIdentity(Kind) And Assigned(Host) And Host.KnownTurn(CommandId, TurnId) Then

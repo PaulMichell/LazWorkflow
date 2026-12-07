@@ -407,7 +407,10 @@ Begin
         AResponse.SetCustomHeader('ETag', '"' + ReadETag + '"');
       If ReadStatus <> 304 Then
         Begin
-          AResponse.ContentType := 'application/json; charset=utf-8';
+          If SameText(Path, '/v4/plan/document') Then
+            AResponse.ContentType := MonitorPlanDocumentContentType
+          Else
+            AResponse.ContentType := 'application/json; charset=utf-8';
           AResponse.Content := ReadBody;
         End;
       Exit;

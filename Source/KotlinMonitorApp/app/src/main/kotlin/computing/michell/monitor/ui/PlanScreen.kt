@@ -243,13 +243,13 @@ fun PlanScreen(
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(
         onClick = { if (running) onStop() else onRun() },
-        enabled = planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy)
+        enabled = commandWired(ui.capabilities, if (running) "stop_plan" else "run_plan", planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy))
       ) { Text(planRunCaption(running)) }
       // New does not need a loaded plan. It is how the first plan is created.
-      Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
-      Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Open") }
-      Button(onClick = onClose, enabled = planHostButtonEnabled(loaded, online, running)) { Text("Close") }
-      Button(onClick = onWork, enabled = planWorkEnabled(loaded, online, running, ui.selectedPlan)) { Text("Work") }
+      Button(onClick = onNew, enabled = commandWired(ui.capabilities, "new_plan", planNewEnabled(online, running))) { Text("New") }
+      Button(onClick = onPreview, enabled = commandWired(ui.capabilities, "select_plan", planOpenEnabled(loaded, running))) { Text("Open") }
+      Button(onClick = onClose, enabled = commandWired(ui.capabilities, "close_plan", planHostButtonEnabled(loaded, online, running))) { Text("Close") }
+      Button(onClick = onWork, enabled = commandWired(ui.capabilities, "work_on_plan", planWorkEnabled(loaded, online, running, ui.selectedPlan))) { Text("Work") }
     }
     if (planFetchVisible(ui.planTotal, ui.planReceived, ui.planIncomplete)) {
       PlanFetchCard(ui.planReceived, ui.planTotal, ui.planIncomplete, onCancelFetch, onContinueFetch)

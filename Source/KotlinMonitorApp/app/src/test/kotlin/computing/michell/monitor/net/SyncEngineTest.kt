@@ -6,6 +6,7 @@ package computing.michell.monitor.net
    (c) 2026 Michell Computing. */
 
 import computing.michell.monitor.data.ItemRow
+import computing.michell.monitor.ui.approvalDelivery
 import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.data.TurnRow
 import computing.michell.monitor.data.conversation
@@ -406,6 +407,54 @@ class SyncEngineTest {
     }
   }
 
+  @Test
+  fun theFourRoutesAreStoredForTheConfiguredAssistant() {
+    val plans = """{"kind":"plans","items":[{"path":"Documents/Plan.md","title":"Plan"}]}"""
+    val tasks = """{"kind":"tasks","items":[{"id":"task-1","title":"Review","needs_note":false}]}"""
+    val plan = """{"path":"Documents/Plan.md","title":"Plan","etag":"etag-plan","running":true,"rows":[{"index":1,"title":"Review"}]}"""
+    val document = "# Plan\n"
+    val approvalCalls = AtomicInteger()
+    withEngine(scriptHost(), dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty().substringBefore('?')
+        return when (path) {
+          "/v4/plan" -> MockResponse().setBody(plan)
+          "/v4/plan/document" -> MockResponse().setBody(document)
+          "/v4/plans" -> MockResponse().setBody(plans)
+          "/v4/tasks" -> MockResponse().setBody(tasks)
+          "/v4/approval" -> {
+            val id = if (approvalCalls.incrementAndGet() == 1) "tool-1" else "other"
+            MockResponse().setBody("""{"id":"$id","tool_name":"run_build","summary":"Run","mode_caption":"Ask","decisions_accepted":true}""")
+          }
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }) { engine, _ ->
+      engine.setPlanScreenOpen(true)
+      engine.onPulse(cachePulse("tool-1"))
+      assertTrue(engine.awaitIdle())
+      val dao = engine.database.monitor()
+      val stored = dao.plan("desk", "Documents/Plan.md")
+      assertEquals("Plan", stored?.title)
+      assertTrue(stored?.rowsJson.orEmpty().contains("Review"))
+      assertEquals(document, stored?.documentText)
+      assertTrue(dao.plan("desk", TaskCachePath)?.rowsJson.orEmpty().contains("task-1") == true)
+      assertTrue(dao.plan("other", "Documents/Plan.md") == null)
+      assertEquals(1, approvalCalls.get())
+      assertTrue(engine.engine.approvalDetail().contains("tool-1"))
+      engine.onPulse(cachePulse("tool-1"))
+      assertTrue(engine.awaitIdle())
+      assertEquals(1, approvalCalls.get())
+      engine.onPulse(cachePulse("tool-2"))
+      assertTrue(engine.awaitIdle())
+      assertTrue(engine.engine.approvalDetail().contains("tool-1"))
+      assertFalse(engine.engine.approvalDetail().contains("other"))
+      assertEquals("allow", approvalDelivery("tool-1", "", "tool-1", "allow"))
+      assertEquals(null, approvalDelivery("tool-1", "tool-1", "tool-1", "deny"))
+      assertEquals(null, approvalDelivery("tool-1", "", "other", "allow"))
+    }
+  }
+
   private fun assertRoomMatches(engine: EngineFixture, script: ScriptHost) {
     val dao = engine.database.monitor()
     val conversation = dao.conversations().single()
@@ -423,7 +472,7 @@ class SyncEngineTest {
       assertEquals(listOf(expected.body), items.map { it.body })
       assertEquals(expected.state, items.single().state)
     }
-    val plan = dao.plans().single()
+    val plan = dao.plans().filter { it.path != TaskCachePath }.single()
     assertEquals(script.planPath, plan.path)
     assertEquals(script.planEtag, plan.etag)
     assertEquals(script.planRows, plan.rowsJson)
@@ -613,6 +662,12 @@ private class ScriptHost {
 }
 
 private fun scriptHost(): ScriptHost = ScriptHost()
+
+private fun cachePulse(approvalId: String): String {
+  val approval = if (approvalId.isEmpty()) "null" else
+    """{"id":"$approvalId","tool_name":"run_build","summary":"Run","mode":"Ask","decisions":true}"""
+  return """{"epoch":"e1","rev":1,"server_time":"2026-11-24T10:15:02.120Z","status":{"busy":false},"conversation":{"id":"c1","title":"Chat","etag":"c","turn_count":0},"live":null,"plan":{"path":"Documents/Plan.md","etag":"etag-plan","running":true,"item":""},"lists":{"conversations":"lc","plans":"lp","tasks":"lt"},"approval":$approval}"""
+}
 
 private fun js(text: String): String {
   val out = StringBuilder("\"")
