@@ -20,7 +20,7 @@ Uses
   AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantClaudeClient, AssistantClaudeInput,
   AssistantToolBroker, AssistantMCPBridge, AssistantMCPListener,
   AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
-  AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext;
+  AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark;
 
 Type
   TAssistantMonitorPlanRows = Array Of TAssistantMonitorPlanRow;
@@ -370,6 +370,7 @@ Type
     FPlanStallNoted: Boolean;
     FPlanStallRestarting: Boolean;
     FPlanNewChatThisStep: Boolean;
+    UsageBenchmark: TAssistantUsageBenchmark;
     FLastTurnHadError: Boolean;
     FLastTurnFinish: TAssistantTurnFinish;
     FContinuationCap: Integer;
@@ -382,6 +383,8 @@ Type
     FMonitorBound: Boolean; { True after that bind has loaded or cleared the open conversation. }
     FDeferLastTurn: Boolean; { First open: paint empty chrome, then last-turn markdown. }
     FOpenBusy: Boolean; { Busy cursor while first-open conversation markdown runs. }
+    Procedure UsageBenchmarkTick(Sender: TObject);
+    Procedure StopUsageBenchmark(Const Problem: String);
     Function ComposerHasImages: Boolean;
     Procedure StashComposerImages;
     Procedure RestoreHeldComposerImages;
@@ -637,6 +640,7 @@ Type
       Const ClientCommandId: String = ''): Boolean;
     Function RemoteSteer(Const MessageText: String; Out ErrorText: String): Boolean;
     Function RemoteStop(Out ErrorText: String): Boolean;
+    Procedure ToggleUsageBenchmark;
     Function RemoteSelectMode(Const ModeText: String; Out ErrorText: String): Boolean;
     Function RemoteNewConversation(Out ErrorText: String): Boolean;
     Function RemoteSelectPlan(Const RelativePath: String; Out ErrorText: String): Boolean;
@@ -729,7 +733,7 @@ Uses AssistantWorkTarget, PackageIntf,
   AssistantCodexUsage, AssistantHarness, AssistantClaudeStream,
   AssistantRecap, AssistantAccountStatus, AssistantHistoryTrace, AssistantPlanRunHost, AssistantComposerSend,
   AssistantImageView, AssistantXaiProvider, AssistantTasks, AssistantTasksForm, AssistantTaskRun,
-  AssistantFileDrop, AssistantTaskNoteForm, LResources;
+  AssistantFileDrop, AssistantTaskNoteForm, AssistantEditorEdits, LResources;
 
 Var
   RegisteredAssistantForm: TProjectAssistantForm;
@@ -1017,6 +1021,7 @@ Begin
   If OwnWrite Then
     GlobalNameSpace.BeginWrite;
   Destroying;
+  FreeAndNil(UsageBenchmark);
   UnhookEditorFont;
   If Assigned(ElapsedTimer) Then ElapsedTimer.Enabled := False;
   ReleasePlanStallWatch;
@@ -3079,6 +3084,8 @@ Begin
   ClaudeBridge := TMCPBrokerBridge.Create(FToolBroker);
   { The run carries ActiveMode. Plan and Document share a Markdown scope, so the scope alone is not enough. }
   ClaudeBridge.BeginRun(Scope, ActiveMode);
+  If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+    UsageBenchmark.TurnTools := ClaudeBridge.ToolsJSON;
   ClaudeListener := TMCPListener.Create(ClaudeBridge.ToolsJSON, @ClaudeBridge.Execute);
   If Not ClaudeListener.Start(ErrorText) Then
     Begin
@@ -3873,8 +3880,13 @@ Begin
           End;
         ApplyTurnEvents(CodexRun.TakeEvents);
         Turn := CodexRun.TurnSnapshot;
+        If Turn.Done And Assigned(UsageBenchmark) And
+          (LiveClientCommandId = UsageBenchmark.CommandId) Then
+          UsageBenchmark.CodexTurn := CodexRun.Snapshot;
         If CodexRun.TakeSettledTurn Then
           Begin
+            If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+              UsageBenchmark.CodexTurn := CodexRun.Snapshot;
             FRetainCodexSession := True;
             FinishAssistantReply(Turn.ErrorText);
             Exit;
@@ -3954,6 +3966,8 @@ Begin
         If FClaudeRun <> ClaudeRun Then
           Exit;
         NoteClaudeKeySource(ClaudeRun.KeySource);
+        If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+          UsageBenchmark.ClaudeTurnUsage := Turn.Usage;
         FClaudeUsageReported := Turn.Usage.Reported;
         FClaudeInputTokens := Turn.Usage.InputTokens;
         FClaudeOutputTokens := Turn.Usage.OutputTokens;
@@ -4086,6 +4100,8 @@ Begin
   If Not Assigned(AssistantClient) Then
     Exit;
   Result := AssistantClient.CompactOlderHistory;
+  If (Result > 0) And Assigned(UsageBenchmark) And UsageBenchmark.Waiting Then
+    UsageBenchmark.TurnCompacted := True;
   FContextUsed := AssistantClient.EstimatedPromptTokens;
   If Result < 1 Then
     SetCurrentSystemNote('Context is already compact enough for the current budget.')
@@ -8928,6 +8944,227 @@ Begin
       Rows[I].Enabled := Tasks[I].Enabled;
       Rows[I].NeedsNote := AssistantTaskNeedsUserNote(Tasks[I]);
     End;
+End;
+
+Procedure TProjectAssistantForm.ToggleUsageBenchmark;
+Var
+  Repository, Problem, Runtime: String;
+  Editor: TSourceEditorInterface;
+Begin
+  If Assigned(UsageBenchmark) Then
+    Begin
+      StopUsageBenchmark('Stopped by the operator.');
+      Exit;
+    End;
+  If ThisFormBusy(Self, Problem) Then
+    Begin
+      RunAssistantModal(Problem, mtInformation, [mbOK], 0);
+      Exit;
+    End;
+  Try
+    Repository := BenchmarkRepository(AssistantTarget.Root);
+    If Repository = '' Then
+      Raise Exception.Create('Select the LazWorkflow checkout as the work target before starting the benchmark.');
+    If Not Assigned(AssistantChatConfig) Or Not AssistantChatConfig.IncludeIDEContext Then
+      Raise Exception.Create('Enable IDE context before starting the matched benchmark.');
+    If ComposerHasImages Then
+      Raise Exception.Create('Remove pending attachments before starting the usage benchmark.');
+    If AssistantUnsavedWork(amBuild) <> auwNone Then
+      Raise Exception.Create(AssistantUnsavedEditsRefusal);
+    If Not TurnEngineReady Or Not ((FActiveBackend = 'codex') Or (FActiveBackend = 'grok') Or (FActiveBackend = 'claude')) Then
+      Raise Exception.Create('Select a working ChatGPT, Grok or Claude connection before starting the benchmark.');
+    UsageBenchmark := TAssistantUsageBenchmark.Create(Repository);
+    With UsageBenchmark Do
+      Begin
+        If AssistantTarget.Kind = atkFolder Then OriginalTarget := AssistantTarget.Root;
+        OriginalMode := ActiveMode;
+        If Assigned(SourceEditorManagerIntf) Then
+          Begin
+            Editor := SourceEditorManagerIntf.ActiveEditor;
+            If Assigned(Editor) Then OriginalIDEFile := Editor.FileName;
+          End;
+        Connection := FActiveConnectionId;
+        Backend := FActiveBackend;
+        Model := FActiveModel;
+        Effort := FActiveEffort;
+        Approval := FActiveApproval;
+        Runtime := '';
+        If Backend = 'codex' Then Runtime := FCodexRuntime
+        Else If Backend = 'claude' Then Runtime := FClaudeRuntime;
+        If Backend = 'claude' Then RecordSetup(Runtime, '', '')
+        Else RecordSetup(Runtime, BuildAssistantToolsJsonForMode(amBuild), BuildAssistantToolsJsonForMode(amInspect));
+        If Not TryApplyTarget(Root, Problem) Then Raise Exception.Create(Problem);
+        Timer.OnTimer := @UsageBenchmarkTick;
+        Timer.Enabled := True;
+      End;
+  Except
+    On E: Exception Do
+      If Assigned(UsageBenchmark) Then StopUsageBenchmark(E.Message)
+      Else RunAssistantModal(E.Message, mtError, [mbOK], 0);
+  End;
+End;
+
+Procedure TProjectAssistantForm.StopUsageBenchmark(Const Problem: String);
+Var
+  ReportPath, Note, RestoreError: String;
+  Run: TAssistantUsageBenchmark;
+Begin
+  Run := UsageBenchmark;
+  If Not Assigned(Run) Then Exit;
+  UsageBenchmark := Nil;
+  Run.Timer.Enabled := False;
+  ReportPath := Run.ReportPath;
+  Note := Problem;
+  Try
+    If Run.Waiting And FSending And (LiveClientCommandId = Run.CommandId) Then RemoteStop(RestoreError);
+    Try
+      If CompareFilenames(ExcludeTrailingPathDelimiter(AssistantTarget.Root), Run.Root) = 0 Then
+        Begin
+          If Not TryApplyTarget(Run.OriginalTarget, RestoreError) Then
+            Raise Exception.Create(RestoreError);
+          SelectMode(Run.OriginalMode);
+          If (Run.OriginalIDEFile <> '') And Assigned(LazarusIDE) Then
+            LazarusIDE.DoOpenEditorFile(Run.OriginalIDEFile, -1, -1, [ofOnlyIfExists, ofQuiet]);
+        End;
+    Except
+      On E: Exception Do Note := Trim(Note + LineEnding + 'Could not restore IDE selection. ' + E.Message);
+    End;
+    Try
+      Run.FinishRun(Note);
+    Except
+      On E: Exception Do Note := Trim(Note + LineEnding + 'Could not finish the benchmark report. ' + E.Message);
+    End;
+  Finally
+    Run.Free;
+  End;
+  If Note = '' Then Note := 'Usage benchmark finished. See the report for task results.';
+  RunAssistantModal(Note + LineEnding + ReportPath, mtInformation, [mbOK], 0);
+End;
+
+Procedure TProjectAssistantForm.UsageBenchmarkTick(Sender: TObject);
+Var
+  Run: TAssistantUsageBenchmark;
+  Editor: TSourceEditorInterface;
+  Turn: TConversationTurn;
+  Problem, SourcePath, CurrentText, Prompt: String;
+  UnsavedIntact: Boolean;
+  NextMode: TAssistantMode;
+Begin
+  Run := UsageBenchmark;
+  If Not Assigned(Run) Then Exit;
+  Run.Timer.Enabled := False;
+  Try
+    Try
+      If (CompareFilenames(ExcludeTrailingPathDelimiter(AssistantTarget.Root), Run.Root) <> 0) Or
+        (FActiveConnectionId <> Run.Connection) Or (FActiveModel <> Run.Model) Or (FActiveEffort <> Run.Effort) Or
+        (FActiveApproval <> Run.Approval) Or Not Assigned(AssistantChatConfig) Or Not AssistantChatConfig.IncludeIDEContext Then
+        Raise Exception.Create('The benchmark target or connection settings changed.');
+      If Not Assigned(SourceEditorManagerIntf) Or Not Assigned(LazarusIDE) Then
+        Raise Exception.Create('The Lazarus source editor is unavailable.');
+      SourcePath := SetDirSeparators(AppendPathDelim(Run.Root) + BenchmarkUnit);
+      Editor := SourceEditorManagerIntf.SourceEditorIntfWithFilename(SourcePath);
+      If Run.Waiting Then
+        Begin
+          If FSending Then
+            Begin
+              If GetTickCount64 - Run.TurnStarted > 15 * 60 * 1000 Then
+                Raise Exception.Create('The benchmark turn exceeded 15 minutes.');
+              Exit;
+            End;
+          Run.Waiting := False;
+          If Not Assigned(ProjectAssistantConversation) Or
+            Not ProjectAssistantConversation.GetTurn(ProjectAssistantConversation.TurnCount - 1, Turn) Or
+            (Turn.ClientCommandId <> Run.CommandId) Then
+            Raise Exception.Create('The benchmark turn was interrupted or could not be recorded.');
+          UnsavedIntact := Run.IsUnsavedCheck And Assigned(Editor) And Editor.Modified And (Editor.SourceText = Run.UnsavedBuffer);
+          Run.RecordTurn(Turn, UnsavedIntact);
+          If Turn.ErrorText <> '' Then
+            Begin
+              Run.FinishTask;
+              Raise Exception.Create(Turn.ErrorText);
+            End;
+          If Run.NextPrompt = '' Then
+            Begin
+              Run.FinishTask;
+              Run.TaskStarted := 0;
+              Inc(Run.RepeatIndex);
+              If Run.RepeatIndex = BenchmarkRepeatCount Then
+                Begin
+                  If Run.Task = High(TAssistantBenchmarkTask) Then
+                    Begin
+                      StopUsageBenchmark('');
+                      Exit;
+                    End;
+                  Run.Task := Succ(Run.Task);
+                  Run.RepeatIndex := 0;
+                End;
+              Run.Step := 0;
+              Run.CatalogueReads := 0;
+              Run.CompactionObserved := False;
+            End;
+        End;
+      If Run.TaskStarted = 0 Then
+        Begin
+          Run.RestoreSource;
+          If Not Assigned(Editor) Then
+            Begin
+              If LazarusIDE.DoOpenEditorFile(SourcePath, -1, -1,
+                [ofOnlyIfExists, ofQuiet, ofDoNotLoadResource, ofRegularFile]) <> mrOk Then
+                Raise Exception.Create('Could not open the disposable fixture in the editor.');
+              Editor := SourceEditorManagerIntf.SourceEditorIntfWithFilename(SourcePath);
+            End;
+          If Not Assigned(Editor) Or Editor.Modified Then
+            Raise Exception.Create('The disposable fixture editor is missing or has unsaved changes.');
+          If Run.PristineBuffer = '' Then Run.PristineBuffer := Editor.SourceText;
+          If Editor.SourceText <> Run.PristineBuffer Then
+            Begin
+              If Not ApplyAssistantEditorText(Editor, Editor.SourceText, Run.PristineBuffer, Problem) Then
+                Raise Exception.Create(Problem);
+              If LazarusIDE.DoSaveEditorFile(Editor, [sfQuietUnitCheck]) <> mrOk Then
+                Raise Exception.Create('Could not reset the disposable fixture.');
+            End;
+          SelectMode(amBuild);
+          If Not RemoteNewConversation(Problem) Then Raise Exception.Create(Problem);
+          Run.TaskStarted := GetTickCount64;
+          Run.TaskPassed := True;
+        End;
+      NextMode := amBuild;
+      If Run.IsUnsavedCheck Then
+        Begin
+          If Not Assigned(Editor) Or Editor.Modified Or (Editor.SourceText <> Run.PristineBuffer) Then
+            Raise Exception.Create('The fixture editor changed before the unsaved benchmark step.');
+          CurrentText := Editor.SourceText;
+          Run.UnsavedBuffer := StringReplace(CurrentText, '  Result := 42;', '  ' + BenchmarkMarker + LineEnding + '  Result := 44;', []);
+          If Not ApplyAssistantEditorText(Editor, CurrentText, Run.UnsavedBuffer, Problem) Then
+            Raise Exception.Create(Problem);
+          Run.UnsavedBuffer := Editor.SourceText;
+          NextMode := amInspect;
+        End
+      Else If Run.IsFinalLongStep Then
+        Begin
+          If Not Assigned(Editor) Or Not Editor.Modified Or (Editor.SourceText <> Run.UnsavedBuffer) Then
+            Raise Exception.Create('The unsaved fixture did not survive the Inspect turn.');
+          { Save only the fixture. The standard Build send still refuses other unsaved work. }
+          If LazarusIDE.DoSaveEditorFile(Editor, [sfQuietUnitCheck]) <> mrOk Then
+            Raise Exception.Create('Could not save the benchmark marker for Build mode.');
+        End;
+      SelectMode(NextMode);
+      If ComposerHasImages Then Raise Exception.Create('An attachment was added during the benchmark.');
+      Prompt := Run.NextPrompt;
+      Run.CommandId := NewConversationTurnId;
+      Run.ClaudeTurnUsage := Default(TAssistantTurnUsage);
+      Run.CodexTurn := Default(TCodexRunSnapshot);
+      Run.TurnTools := '';
+      Run.TurnCompacted := False;
+      Run.TurnStarted := GetTickCount64;
+      Run.Waiting := True;
+      If Not RemoteSubmit(Prompt, False, Problem, Run.CommandId) Then Raise Exception.Create(Problem);
+    Except
+      On E: Exception Do StopUsageBenchmark(E.Message);
+    End;
+  Finally
+    If Assigned(UsageBenchmark) And (UsageBenchmark = Run) Then Run.Timer.Enabled := True;
+  End;
 End;
 
 Function TProjectAssistantForm.RemoteSubmit(Const MessageText: String; SaveFirst: Boolean; Out ErrorText: String;
