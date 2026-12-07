@@ -85,7 +85,7 @@ class CommandSender(
     if (up) pump()
   }
 
-  fun send(text: String): String = enqueue("send", textArgs(text, false))
+  fun send(text: String, mode: String = ""): String = enqueue("send", textArgs(text, false, mode))
 
   fun runTask(taskId: String, note: String): String = enqueue("run_task", taskArgs(taskId, note, false))
 
@@ -111,7 +111,7 @@ class CommandSender(
     val task = row.type == "run_task"
     val note = parseJson(row.argsJson)?.text("note").orEmpty()
     val taskId = parseJson(row.argsJson)?.text("task_id").orEmpty()
-    if (task) taskArgs(taskId, note, saveFirst(row)) else textArgs(text, saveFirst(row))
+    if (task) taskArgs(taskId, note, saveFirst(row)) else textArgs(text, saveFirst(row), parseJson(row.argsJson)?.text("mode").orEmpty())
   }
 
   fun deletePrompt(id: String): Boolean {
@@ -202,6 +202,18 @@ class CommandSender(
       next
     }
     try {
+      val mode = parseJson(row.argsJson)?.text("mode").orEmpty()
+      if (row.type == "send" && mode.isNotEmpty()) {
+        val modeAnswer = postMode(row, mode)
+        if (modeAnswer == null) {
+          lock.withLock { posting = false }
+          return
+        }
+        if (modeAnswer.code !in 200..299) {
+          applyAnswer(row, modeAnswer, queued = true, holdSave = false)
+          return
+        }
+      }
       val answer = post(row, retryReset = true)
       if (answer != null) applyAnswer(row, answer, queued = true, holdSave = false)
       else lock.withLock { posting = false }
@@ -209,6 +221,29 @@ class CommandSender(
       lock.withLock {
         posting = false
         dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = error.message ?: "failed")) }
+      }
+    }
+  }
+
+  /** Mode is recorded on the prompt. A failed change does not send that prompt. */
+  private fun postMode(sendRow: OutboxRow, mode: String): HttpAnswer? {
+    val modeRow = OutboxRow(sendRow.commandId + ":mode", endpoint, "set_mode", """{"mode":${jsonString(mode)}}""", 0, OutboxPending, "")
+    var attempt = 0
+    var http = client
+    while (true) {
+      try {
+        return execute(modeRow, http)
+      } catch (error: Exception) {
+        attempt += 1
+        http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
+        if (attempt >= 2) {
+          lock.withLock {
+            dao.outboxItem(sendRow.commandId)?.let {
+              dao.replaceOutbox(it.copy(state = OutboxPending, lastError = error.message ?: "The link reset."))
+            }
+          }
+          return null
+        }
       }
     }
   }
@@ -341,8 +376,9 @@ class CommandSender(
 
 private data class HttpAnswer(val code: Int, val body: String)
 
-private fun textArgs(text: String, saveFirst: Boolean): String {
-  return """{"text":${jsonString(text)},"save_first":$saveFirst}"""
+private fun textArgs(text: String, saveFirst: Boolean, mode: String = ""): String {
+  val modeJson = if (mode.isEmpty()) "" else ""","mode":${jsonString(mode)}"""
+  return """{"text":${jsonString(text)},"save_first":$saveFirst$modeJson}"""
 }
 
 private fun taskArgs(taskId: String, note: String, saveFirst: Boolean): String {
@@ -356,7 +392,7 @@ private fun savedArgs(row: OutboxRow): String {
   return when (row.type) {
     "run_task" -> taskArgs(parsed?.text("task_id").orEmpty(), parsed?.text("note").orEmpty(), true)
     "run_plan" -> planArgs(true)
-    else -> textArgs(parsed?.text("text").orEmpty(), true)
+    else -> textArgs(parsed?.text("text").orEmpty(), true, parsed?.text("mode").orEmpty())
   }
 }
 

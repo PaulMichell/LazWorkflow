@@ -86,6 +86,55 @@ class CommandSenderTest {
   }
 
   @Test
+  fun aPlanPromptSetsModeBeforeTheSendAndADropRetriesTheSameTurn() {
+    val types = ArrayList<String>()
+    val ids = ArrayList<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val raw = request.body.readUtf8()
+        val type = jsonType(raw)
+        val id = jsonId(raw)
+        types += type
+        ids += id
+        if (type == "set_mode" && !raw.contains("\"plan\"")) {
+          return MockResponse().setResponseCode(400).setBody("""{"state":"failed","reason":"unknown"}""")
+        }
+        if (type == "send" && ids.count { it == id } == 1) {
+          return MockResponse().setBody("{\"state\":\"accep").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        }
+        return MockResponse().setBody("""{"state":"done","turn_id":"turn-plan"}""")
+      }
+    }) { sender, server, database ->
+      sender.linkUp = false
+      sender.send("Rewrite the next item", "plan")
+      assertEquals(0, server.requestCount)
+      assertTrue(database.monitor().outboxForAssistant("desk").single().argsJson.contains("plan"))
+      sender.linkUp = true
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf("set_mode", "send", "send"), types)
+      assertEquals(ids[1], ids[2])
+      assertEquals(1, ids.filter { it.endsWith(":mode") }.size)
+      assertTrue(database.monitor().plans().isEmpty())
+    }
+  }
+
+  @Test
+  fun aFailedModeChangeDoesNotSendThePrompt() {
+    val types = ArrayList<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        types += jsonType(request.body.readUtf8())
+        return MockResponse().setResponseCode(400).setBody("""{"state":"failed","reason":"unknown"}""")
+      }
+    }) { sender, _, database ->
+      sender.onPulse(pulse(canSend = true, live = null))
+      val id = sender.send("Do not send this", "plan")
+      assertEquals(listOf("set_mode"), types)
+      assertEquals(OutboxFailed, database.monitor().outboxItem(id)?.state)
+    }
+  }
+
+  @Test
   fun stopIsSentWhileASendWaitsInTheOutbox() {
     val types = ArrayList<String>()
     withSender(dispatcher = object : Dispatcher() {

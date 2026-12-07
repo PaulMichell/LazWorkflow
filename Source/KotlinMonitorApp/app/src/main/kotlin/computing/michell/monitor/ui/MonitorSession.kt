@@ -81,7 +81,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private var commands: CommandSender? = null
   var onSaveQuestion: (SaveQuestion) -> Unit = {}
 
-  fun sendPrompt(text: String): String = commands?.send(text).orEmpty()
+  fun sendPrompt(text: String, mode: String = ""): String = commands?.send(text, mode).orEmpty()
 
   fun runPlan(): String = commands?.runPlan().orEmpty()
 

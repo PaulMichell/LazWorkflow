@@ -49,6 +49,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   )
   val ui: StateFlow<MonitorUi> = uiState.asStateFlow()
   private val tabState = MutableStateFlow(AppTab.Conversation)
+  @Volatile private var pendingMode = ""
   val tab: StateFlow<AppTab> = tabState.asStateFlow()
   val dictation = prompts.dictation
   val dictationPermissionRequest = prompts.dictationPermissionRequest
@@ -242,7 +243,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     session.foreground()
   }
 
-  fun setMode(@Suppress("UNUSED_PARAMETER") mode: String) {}
+  fun setMode(mode: String) {
+    val chosen = mode.trim()
+    if (chosen.isEmpty()) return
+    pendingMode = chosen
+    viewModelScope.launch(Dispatchers.IO) { publish() }
+  }
 
   fun selectPlanPath(@Suppress("UNUSED_PARAMETER") path: String) {}
 
@@ -262,9 +268,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     editingCommandId = ""
     keepDraft = false
     uiState.update { it.copy(draft = "") }
+    val mode = pendingMode.ifEmpty { state.view.mode }
     viewModelScope.launch(Dispatchers.IO) {
       if (steer) session.steerPrompt(text)
-      else if (editing.isEmpty() || !session.editQueued(editing, text)) session.sendPrompt(text)
+      else if (editing.isEmpty() || !session.editQueued(editing, text)) session.sendPrompt(text, mode)
       publish()
     }
   }
@@ -427,11 +434,17 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       capabilities = session.capabilities
     )
     if (projected.approval == null) deliveredApprovalId = ""
+    var chosen = pendingMode
+    if (chosen.isNotEmpty() && projected.view.mode == chosen) {
+      pendingMode = ""
+      chosen = ""
+    }
+    val shown = if (chosen.isEmpty()) projected else projected.copy(view = projected.view.copy(mode = chosen))
     withContext(Dispatchers.Main) {
       if (session.attempt !== attempt || !attempt.isActive) return@withContext
       if (connection is LinkState.Connected) reviewedId = ""
       uiState.update { current ->
-        projected.copy(
+        shown.copy(
           draft = if (keepDraft) current.draft else "",
           settingsOpen = current.settingsOpen,
           showThinking = current.showThinking,

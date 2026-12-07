@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorCommands, AssistantMonitorPulse;
+  Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorCommands, AssistantMonitorPulse, AssistantMonitorSnapshot;
 
 Var
   FailCount: Integer;
@@ -271,6 +271,61 @@ Begin
   Host.Free;
 End;
 
+Type
+  TPlanHost = Class(TMonitorCommandHost)
+    Order: String;
+    Sends: Integer;
+    Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
+    Function SetMode(Const ModeText: String): TMonitorHostAnswer; Override;
+    Function Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer; Override;
+  End;
+
+Function TPlanHost.KnownTurn(Const CommandId: String; Out TurnId: String): Boolean;
+Begin
+  TurnId := '';
+  Result := False;
+End;
+
+Function TPlanHost.SetMode(Const ModeText: String): TMonitorHostAnswer;
+Begin
+  Order := Order + 'mode:' + ModeText + ';';
+  Result.Ok := True;
+  Result.Reason := '';
+  Result.Message := '';
+  Result.TurnId := '';
+End;
+
+Function TPlanHost.Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer;
+Begin
+  Inc(Sends);
+  Order := Order + 'send:' + Text + ';';
+  Result.Ok := True;
+  Result.Reason := '';
+  Result.Message := '';
+  Result.TurnId := 'turn-plan';
+End;
+
+Procedure TestPlanPromptDoesNotPaintThePlan;
+Var
+  Host: TPlanHost;
+  Status: Integer;
+  Answer: String;
+  Before: Int64;
+Begin
+  Host := TPlanHost.Create;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Before := MonitorSnapshotRev;
+  ServeMonitorCommand('{"id":"cmd-plan-mode","type":"set_mode","args":{"mode":"plan"}}', Status, Answer);
+  ServeMonitorCommand('{"id":"cmd-plan-send","type":"send","args":{"text":"Rewrite the next item","save_first":false}}', Status, Answer);
+  Check('plan mode is applied before the prompt', Host.Order = 'mode:plan;send:Rewrite the next item;');
+  Check('the send starts one turn', (Host.Sends = 1) And (Status = 200));
+  ServeMonitorCommand('{"id":"cmd-plan-send","type":"send","args":{"text":"Rewrite the next item","save_first":false}}', Status, Answer);
+  Check('a dropped send retries without a second turn', (Host.Sends = 1) And (Pos('turn-plan', Answer) > 0));
+  Check('the command reply does not change the plan display', MonitorSnapshotRev = Before);
+  Host.Free;
+End;
+
 Begin
   FailCount := 0;
   TestOneSend;
@@ -279,6 +334,7 @@ Begin
   TestUnsavedAndUnknown;
   TestSameIdRetriesAfterUnsaved;
   TestRegisteredTurn;
+  TestPlanPromptDoesNotPaintThePlan;
   TestOldGeneration;
   ResetMonitorCommands;
   SetMonitorCommandHost(Nil);
