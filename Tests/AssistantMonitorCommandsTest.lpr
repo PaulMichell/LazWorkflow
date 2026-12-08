@@ -13,7 +13,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorCommands, AssistantMonitorPulse, AssistantMonitorSnapshot,
-  AssistantSessionObserve;
+  AssistantSessionObserve, AssistantMonitorServer, WorkflowSettings;
 
 Var
   FailCount: Integer;
@@ -22,7 +22,7 @@ Type
   TFakeHost = Class(TMonitorCommandHost)
     Sends, Stops, PlanCalls, PlanRuns: Integer;
     StoredId, StoredTurn: String;
-    Unsaved: Boolean;
+    Unsaved, ThrowOnSend, RetireOnSend: Boolean;
     Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
     Function Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer; Override;
     Function Stop: TMonitorHostAnswer; Override;
@@ -32,6 +32,7 @@ Type
   TSendThread = Class(TThread)
     Status: Integer;
     RequestBody, Answer: String;
+    ListenerGeneration: QWord;
     Procedure Execute; Override;
   End;
 
@@ -70,6 +71,10 @@ Begin
       Exit;
     End;
   Inc(Sends);
+  If ThrowOnSend Then
+    Raise Exception.Create('Test handler failed.');
+  If RetireOnSend Then
+    AdvanceMonitorCommandGeneration;
   Result.Ok := True;
   Result.Reason := '';
   Result.Message := '';
@@ -102,7 +107,7 @@ Procedure TSendThread.Execute;
 Begin
   If RequestBody <> '' Then
     Begin
-      ServeMonitorCommand(RequestBody, Status, Answer);
+      ServeMonitorCommand(RequestBody, Status, Answer, ListenerGeneration);
       Exit;
     End;
   ServeMonitorCommand('{"id":"cmd-send","type":"send","args":{"text":"hello","save_first":false}}', Status, Answer);
@@ -357,24 +362,185 @@ Begin
   Host.Free;
 End;
 
-Procedure TestOldGeneration;
+Procedure TestCommandsDuringModal;
 Var
   Host: TFakeHost;
-  Worker: TStopThread;
+  Prompt: TSendThread;
+  Stop: TStopThread;
 Begin
   Host := TFakeHost.Create;
+  Prompt := TSendThread.Create(True);
+  Stop := TStopThread.Create(True);
   SetMonitorCommandHost(Host);
   ResetMonitorCommands;
-  Worker := TStopThread.Create(True);
-  Worker.FreeOnTerminate := False;
-  Worker.Start;
-  Sleep(800);
-  AdvanceMonitorCommandGeneration;
-  CheckSynchronize(50);
-  Worker.WaitFor;
-  Check('old listener generation does not run', Host.Stops = 0);
-  Worker.Free;
-  Host.Free;
+  Try
+    Prompt.RequestBody := '{"id":"modal-send","type":"send","args":{"text":"hello"}}';
+    BeginAssistantModal;
+    BeginAssistantModal;
+    Try
+      Prompt.Start;
+      Stop.Start;
+      PumpUntil(Stop);
+      Check('Stop returns accepted during a modal', (Stop.Status = 200) And (Stop.Elapsed <= 50) And MonitorCommandStopPending);
+      Check('modal keeps the prompt and Stop parked', (Not Prompt.Finished) And (Host.Sends = 0) And (Host.Stops = 0));
+      EndAssistantModal;
+      CheckSynchronize(50);
+      Check('closing a nested modal leaves jobs parked', (Host.Sends = 0) And (Host.Stops = 0));
+    Finally
+      While AssistantModalDepth > 0 Do
+        EndAssistantModal;
+    End;
+    PumpUntil(Prompt);
+    CheckSynchronize(50);
+    Check('modal exit completes the prompt', (Prompt.Status = 200) And (Pos('turn-1', Prompt.Answer) > 0) And (Host.Sends = 1));
+    Check('modal exit runs Stop once and clears its indicator', (Host.Stops = 1) And (Not MonitorCommandStopPending));
+  Finally
+    SetMonitorCommandHost(Nil);
+    ResetMonitorCommands;
+    Stop.Free;
+    Prompt.Free;
+    Host.Free;
+  End;
+End;
+
+Procedure TestThrowingHandler;
+Const
+  NextPrompt = '{"id":"after-error","type":"send","args":{"text":"next"}}';
+Var
+  Host: TFakeHost;
+  Worker: TSendThread;
+  Status: Integer;
+  Answer: String;
+Begin
+  Host := TFakeHost.Create;
+  Worker := TSendThread.Create(True);
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Try
+    Host.ThrowOnSend := True;
+    Worker.Start;
+    PumpUntil(Worker);
+    Check('a throwing handler records and replays a failure', (Worker.Status = 500) And (Pos('Test handler failed.', Worker.Answer) > 0) And
+      (Host.Sends = 1));
+    Host.ThrowOnSend := False;
+    ServeMonitorCommand(NextPrompt, Status, Answer);
+    Check('the next job succeeds after an exception', (Status = 200) And (Pos('turn-1', Answer) > 0) And (Host.Sends = 2));
+  Finally
+    SetMonitorCommandHost(Nil);
+    ResetMonitorCommands;
+    Worker.Free;
+    Host.Free;
+  End;
+End;
+
+Procedure TestRetirementDuringHandler;
+Const
+  Prompt = '{"id":"running-retired","type":"send","args":{"text":"hello"}}';
+Var
+  Host: TFakeHost;
+  Worker: TSendThread;
+  Status: Integer;
+  Answer: String;
+Begin
+  Host := TFakeHost.Create;
+  Worker := TSendThread.Create(True);
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Try
+    Host.RetireOnSend := True;
+    Worker.RequestBody := Prompt;
+    Worker.ListenerGeneration := MonitorCommandGeneration;
+    Worker.Start;
+    PumpUntil(Worker);
+    Check('a running job reports retirement instead of its late success', (Worker.Status = 503) And
+      (Pos('no_session', Worker.Answer) > 0) And (Host.Sends = 1));
+    Host.RetireOnSend := False;
+    ServeMonitorCommand(Prompt, Status, Answer, MonitorCommandGeneration);
+    Check('the late completion does not enter the replacement receipt table', (Status = 200) And
+      (Pos('turn-1', Answer) > 0) And (Host.Sends = 2));
+  Finally
+    SetMonitorCommandHost(Nil);
+    ResetMonitorCommands;
+    Worker.Free;
+    Host.Free;
+  End;
+End;
+
+Procedure TestOldGeneration;
+Const
+  Prompt = '{"id":"restart-send","type":"send","args":{"text":"hello"}}';
+  ListenerPort = 56131;
+Var
+  Host, Replacement: TFakeHost;
+  Worker: TSendThread;
+  OldGeneration, Start: QWord;
+  Status: Integer;
+  Answer, ListenError: String;
+  UseHttps, Listening: Boolean;
+Begin
+  UseHttps := ParamStr(1) = '--https';
+  Host := TFakeHost.Create;
+  Replacement := TFakeHost.Create;
+  Worker := Nil;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Try
+    If UseHttps Then
+      Begin
+        SetWorkflowSettingsDirectory(ExtractFilePath(ParamStr(0)));
+        Listening := StartMonitorHttps('127.0.0.1', ListenerPort, ListenError);
+        Check('HTTPS listener starts: ' + ListenError, Listening);
+        If Not Listening Then
+          Exit;
+      End;
+    OldGeneration := MonitorCommandGeneration;
+    Worker := TSendThread.Create(True);
+    Worker.ListenerGeneration := OldGeneration;
+    Worker.RequestBody := Prompt;
+    BeginAssistantModal;
+    Try
+      Worker.Start;
+      Sleep(100);
+      Check('old prompt is waiting at shutdown', Not Worker.Finished);
+      Start := GetTickCount64;
+      If UseHttps Then
+        StopMonitorHttps
+      Else
+        AdvanceMonitorCommandGeneration;
+      While (Not Worker.Finished) And (GetTickCount64 - Start < 1000) Do
+        Sleep(1);
+      Check('retirement wakes the HTTP waiter without pumping the IDE', Worker.Finished);
+      Worker.WaitFor;
+      Check('retired waiter sees the session ended', (Worker.Status = 503) And (Pos('no_session', Worker.Answer) > 0));
+      SetMonitorCommandHost(Replacement);
+      If UseHttps Then
+        Begin
+          Listening := StartMonitorHttps('127.0.0.1', ListenerPort, ListenError);
+          Check('HTTPS listener restarts on the same port: ' + ListenError, Listening);
+          If Not Listening Then
+            Exit;
+        End;
+      ServeMonitorCommand(Prompt, Status, Answer, OldGeneration);
+      Check('an old listener cannot admit a late request after restart', (Status = 503) And (Pos('no_session', Answer) > 0));
+    Finally
+      EndAssistantModal;
+    End;
+    CheckSynchronize(50);
+    Check('retired jobs never execute in the replacement session', (Host.Sends = 0) And (Replacement.Sends = 0));
+    ServeMonitorCommand(Prompt, Status, Answer, MonitorCommandGeneration);
+    Check('the replacement accepts fresh work', (Status = 200) And (Pos('turn-1', Answer) > 0) And (Replacement.Sends = 1));
+  Finally
+    If UseHttps Then
+      Begin
+        StopMonitorHttps;
+        SetWorkflowSettingsDirectory('');
+      End;
+    SetMonitorCommandHost(Nil);
+    ResetMonitorCommands;
+    Worker.Free;
+    Replacement.Free;
+    Host.Free;
+  End;
 End;
 
 Type
@@ -443,6 +609,9 @@ Begin
   TestApprovalReceipts;
   TestRegisteredTurn;
   TestPlanPromptDoesNotPaintThePlan;
+  TestCommandsDuringModal;
+  TestThrowingHandler;
+  TestRetirementDuringHandler;
   TestOldGeneration;
   ResetMonitorCommands;
   SetMonitorCommandHost(Nil);

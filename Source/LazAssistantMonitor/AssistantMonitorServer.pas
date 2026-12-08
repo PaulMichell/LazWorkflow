@@ -58,6 +58,7 @@ Type
     Address: String;
     Port: Integer;
     Epoch: String;
+    CommandGeneration: QWord;
     Stopping: Boolean;
     Procedure HandleRequest(Sender: TObject; Var ARequest: TFPHTTPConnectionRequest;
       Var AResponse: TFPHTTPConnectionResponse);
@@ -417,7 +418,7 @@ Begin
     End;
   If (Path = '/v4/commands') And (Method = 'POST') Then
     Begin
-      ServeMonitorCommand(ARequest.Content, CommandStatus, CommandBody);
+      ServeMonitorCommand(ARequest.Content, CommandStatus, CommandBody, CommandGeneration);
       AResponse.Code := CommandStatus;
       AResponse.ContentType := 'application/json; charset=utf-8';
       AResponse.Content := CommandBody;
@@ -497,6 +498,7 @@ Begin
   Host.Address := Address;
   Host.Port := Port;
   Host.Epoch := NewEpoch;
+  Host.CommandGeneration := MonitorCommandGeneration;
   SetMonitorPulseEpoch(Host.Epoch);
   Host.Server := TMonitorHttpServer.Create(Nil);
   Host.Server.Threaded := True;
@@ -538,13 +540,17 @@ Procedure StopMonitorHttps;
 Var
   Host: TMonitorHttps;
 Begin
-  ReleaseMonitorSlot;
   Host := Live;
+  If Assigned(Host) And Host.Stopping Then
+    Exit;
+  If Assigned(Host) Then
+    Begin
+      Host.Stopping := True;
+      AdvanceMonitorCommandGeneration;
+    End;
+  ReleaseMonitorSlot;
   If Not Assigned(Host) Then
     Exit;
-  If Host.Stopping Then
-    Exit;
-  Host.Stopping := True;
   CancelMonitorPulses;
   WaitMonitorPulses;
   { Close the port before joining. A later access violation must not leave it held.

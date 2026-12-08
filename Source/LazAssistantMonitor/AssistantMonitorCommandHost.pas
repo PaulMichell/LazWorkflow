@@ -23,7 +23,6 @@ Uses
 Type
   TFormCommandHost = Class(TMonitorCommandHost)
   Public
-    Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
     Function Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer; Override;
     Function Steer(Const Text: String): TMonitorHostAnswer; Override;
     Function Stop: TMonitorHostAnswer; Override;
@@ -54,12 +53,6 @@ Begin
     Result.Reason := 'unsaved_edits'
   Else
     Result.Reason := 'busy';
-End;
-
-Function TFormCommandHost.KnownTurn(Const CommandId: String; Out TurnId: String): Boolean;
-Begin
-  { The HTTP thread may call this. It must not touch the form. }
-  Result := LookupMonitorCommandTurn(CommandId, TurnId);
 End;
 
 Function ClaimExistingTurn(Const CommandId: String; Out TurnId: String): Boolean;
@@ -254,9 +247,13 @@ End;
 
 Procedure UnregisterMonitorFormCommands;
 Begin
-  AdvanceMonitorCommandGeneration;
   SetMonitorCommandHost(Nil);
-  FreeAndNil(FormHost);
+  AdvanceMonitorCommandGeneration;
+  { A running IDE handler can reenter listener shutdown. The stateless host
+    remains alive until the package finalizes and can be used on restart. }
 End;
+
+Finalization
+  FreeAndNil(FormHost);
 
 End.

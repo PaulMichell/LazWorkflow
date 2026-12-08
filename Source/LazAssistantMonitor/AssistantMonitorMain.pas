@@ -230,8 +230,8 @@ Begin
     Exit;
   StoppingListener := True;
   Try
-    UnregisterMonitorFormCommands;
     StopMonitorHttps;
+    UnregisterMonitorFormCommands;
     StopMonitorSnapshot;
     ListenerStartError := '';
   Finally
@@ -251,6 +251,11 @@ Var
 Begin
   Result := False;
   ErrorText := '';
+  If StoppingListener Then
+    Begin
+      ErrorText := 'The monitor listener is stopping.';
+      Exit;
+    End;
   Try
     If AssistantMonitorListenerRunning Then
       Begin

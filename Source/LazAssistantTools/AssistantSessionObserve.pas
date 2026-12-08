@@ -180,6 +180,8 @@ Function CurrentAssistantApproval: TAssistantApprovalNotice;
 Procedure BeginAssistantModal;
 /// Decrements the modal depth. Does not go below zero.
 Procedure EndAssistantModal;
+/// Registers the listener for the outermost modal closing.
+Procedure SetAssistantModalExit(Method: TThreadMethod);
 /// Current modal depth. A value above zero means a queued command must not call the form.
 Function AssistantModalDepth: Integer;
 
@@ -217,6 +219,7 @@ Var
   SessionListener: TAssistantSessionListener;
   ApprovalNotice: TAssistantApprovalNotice;
   ModalDepth: Integer;
+  ModalExit: TThreadMethod;
   ApprovalEvent: PRTLEvent;
   ApprovalDecision: TAssistantApprovalDecision;
   MirrorCounter: Int64;
@@ -394,11 +397,30 @@ Begin
 End;
 
 Procedure EndAssistantModal;
+Var
+  Method: TThreadMethod;
 Begin
+  Method := Nil;
   EnterCriticalSection(ObserveLock);
   Try
     If ModalDepth > 0 Then
-      Dec(ModalDepth);
+      Begin
+        Dec(ModalDepth);
+        If ModalDepth = 0 Then
+          Method := ModalExit;
+      End;
+  Finally
+    LeaveCriticalSection(ObserveLock);
+  End;
+  If Assigned(Method) Then
+    Method();
+End;
+
+Procedure SetAssistantModalExit(Method: TThreadMethod);
+Begin
+  EnterCriticalSection(ObserveLock);
+  Try
+    ModalExit := Method;
   Finally
     LeaveCriticalSection(ObserveLock);
   End;
