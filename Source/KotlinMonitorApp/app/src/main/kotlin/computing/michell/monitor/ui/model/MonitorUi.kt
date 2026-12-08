@@ -2,6 +2,8 @@ package computing.michell.monitor.ui.model
 
 /* Screen state the kept pages render (c) 2026 Michell Computing. */
 
+data class ApprovalSubmission(val toolId: String, val sending: Boolean = true, val failure: String? = null)
+
 data class MonitorUi(
   val view: WireView = emptyView(),
   val turns: List<WireTurn> = emptyList(),
@@ -23,6 +25,7 @@ data class MonitorUi(
   val capabilities: Set<String> = emptySet(),
   val approval: ApprovalNotice? = null,
   val approvalOpen: Boolean = false,
+  val approvalSubmission: ApprovalSubmission? = null,
   val saveQuestion: String = "",
   val banner: String = "",
   val draft: String = "",

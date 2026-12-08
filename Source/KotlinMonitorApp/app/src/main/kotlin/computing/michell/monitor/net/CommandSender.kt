@@ -101,6 +101,12 @@ class CommandSender(
     return actNow("approval", """{"tool_id":${jsonString(toolId)},"decision":${jsonString(decision)}}""")
   }
 
+  fun approvalFailure(toolId: String, decision: String): String? {
+    val row = dao.outboxItem(approval(toolId, decision))
+    return if (row?.state == OutboxSent) null else row?.lastError?.ifEmpty { "The decision was not confirmed." }
+      ?: "The decision was not confirmed."
+  }
+
   fun setMode(mode: String): String = actNow("set_mode", """{"mode":${jsonString(mode)}}""")
 
   fun editPrompt(id: String, text: String): Boolean = rewrite(id) { row ->
@@ -297,7 +303,9 @@ class CommandSender(
         last = error.javaClass.simpleName + ": " + (error.message ?: "")
         attempt += 1
         http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
-        if (!retryReset || attempt >= 2) {
+        // The host records approval replies by UUID, so a lost reply can be replayed.
+        val retryApproval = row.type == "approval" && error is IOException && linkUp
+        if ((!retryReset && !retryApproval) || attempt >= 2) {
           if (retryReset) {
             lock.withLock {
               waitForFreshReadiness()
@@ -357,6 +365,10 @@ class CommandSender(
       } else {
         fail(row, message.ifEmpty { reason.ifEmpty { "The command was refused." } })
       }
+      return
+    }
+    if (row.type == "approval" && state != "done") {
+      fail(row, "The decision was not confirmed.")
       return
     }
     lock.withLock {

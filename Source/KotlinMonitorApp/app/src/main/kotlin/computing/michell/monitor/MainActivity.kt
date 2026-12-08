@@ -419,7 +419,7 @@ private fun MonitorShell(model: MonitorViewModel) {
     CachedListDialog(cacheRows, model::openCachedRow, model::pinCached, model::deleteCached, model::closeCachedList)
   }
   if (!showSettings && ui.approvalOpen && notice != null) {
-    ApprovalSheet(notice, model::allowApproval, model::denyApproval, model::dismissApproval)
+    ApprovalSheet(notice, ui.approvalSubmission, model::allowApproval, model::denyApproval, model::dismissApproval)
   }
   if (ui.saveQuestion.isNotEmpty()) {
     SaveQuestionDialog(onYes = { model.answerSaveQuestion(true) }, onNo = { model.answerSaveQuestion(false) })

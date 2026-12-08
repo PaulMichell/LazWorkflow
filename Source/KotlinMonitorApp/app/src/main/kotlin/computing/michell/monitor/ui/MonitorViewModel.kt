@@ -454,18 +454,27 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  private var deliveredApprovalId = ""
-
   fun allowApproval() = answerApproval("allow")
 
   fun denyApproval() = answerApproval("deny")
 
   private fun answerApproval(decision: String) {
-    val notice = uiState.value.approval ?: return
-    if (!notice.decisionsAccepted) return
-    val answer = approvalDelivery(notice.toolId, deliveredApprovalId, notice.toolId, decision) ?: return
-    deliveredApprovalId = notice.toolId
-    viewModelScope.launch(Dispatchers.IO) { session.decideApproval(notice.toolId, answer) }
+    val request = uiState.value.beginApprovalSubmission(decision) ?: return
+    val attempt = session.attempt
+    uiState.update { it.copy(approvalSubmission = request) }
+    viewModelScope.launch {
+      val failure = try {
+        withContext(Dispatchers.IO) { session.decideApproval(request.toolId, decision, attempt) }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        Log.w("RemoteMonitor", "Could not send the approval decision", error)
+        "The decision was not confirmed."
+      }
+      val sameAttempt = session.attempt === attempt && attempt.isActive
+      uiState.update { it.finishApprovalSubmission(request, if (sameAttempt) failure else "The link changed. Try again.") }
+      if (sameAttempt) session.touch()
+    }
   }
 
   fun dismissApproval() {
@@ -486,9 +495,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val attempt = session.attempt
     val connection = session.link.value
     val previousId = uiState.value.conversationId
+    val pulseJson = session.pulseJson.value
     val projected = projectMonitor(
       dao,
-      session.pulseJson.value,
+      pulseJson,
       connection,
       session.seenAtMs.value,
       session.paired,
@@ -501,7 +511,6 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     if (projected.conversationId.isNotEmpty() && previousId.isNotEmpty() && projected.conversationId != previousId) {
       dropSentPromptsLeftBehind()
     }
-    if (projected.approval == null) deliveredApprovalId = ""
     var chosen = pendingMode
     if (chosen.isNotEmpty() && projected.view.mode == chosen) {
       pendingMode = ""
@@ -512,7 +521,15 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       if (session.attempt !== attempt || !attempt.isActive) return@withContext
       if (connection is LinkState.Connected) reviewedId = ""
       uiState.update { current ->
+        // A projection from an older pulse must not reopen a finished approval.
+        val latest = pulseJson == session.pulseJson.value
+        val notice = if (latest) shown.approval else current.approval
         shown.copy(
+          approval = notice,
+          approvalOpen = if (latest) shown.approvalOpen else current.approvalOpen,
+          approvalSubmission = current.approvalSubmission?.takeIf {
+            it.toolId == notice?.toolId && (!latest || shown.hostEpoch == current.hostEpoch)
+          },
           draft = current.draft,
           settingsOpen = current.settingsOpen,
           showThinking = current.showThinking,

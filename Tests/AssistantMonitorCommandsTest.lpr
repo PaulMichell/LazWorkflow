@@ -12,7 +12,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorCommands, AssistantMonitorPulse, AssistantMonitorSnapshot;
+  Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantMonitorCommands, AssistantMonitorPulse, AssistantMonitorSnapshot,
+  AssistantSessionObserve;
 
 Var
   FailCount: Integer;
@@ -296,6 +297,51 @@ Begin
   End;
 End;
 
+Procedure TestApprovalReceipts;
+Const
+  AllowTool = '{"id":"cmd-allow","type":"approval","args":{"tool_id":"tool-1","decision":"allow"}}';
+  DenyTool = '{"id":"cmd-deny","type":"approval","args":{"tool_id":"tool-1","decision":"deny"}}';
+  LateDeny = '{"id":"cmd-late","type":"approval","args":{"tool_id":"tool-2","decision":"deny"}}';
+Var
+  Event: PRTLEvent;
+  Notice: TAssistantApprovalNotice;
+  Status: Integer;
+  Answer, Receipt: String;
+Begin
+  SetMonitorCommandHost(Nil);
+  ResetMonitorCommands;
+  Event := RTLEventCreate;
+  Try
+    ArmAssistantApprovalWait(Event);
+    Notice := Default(TAssistantApprovalNotice);
+    Notice.Active := True;
+    Notice.DecisionsAccepted := True;
+    Notice.ToolId := 'tool-1';
+    PublishAssistantApproval(Notice);
+    ServeMonitorCommand(AllowTool, Status, Receipt);
+    Check('approval completes synchronously without a form host', (Status = 200) And (Pos('"done"', Receipt) > 0) And
+      (ReadAssistantApprovalDecision = aadAllow));
+    ServeMonitorCommand(DenyTool, Status, Answer);
+    Check('a second decision for the same wait is refused', (Status = 409) And (ReadAssistantApprovalDecision = aadAllow));
+
+    ClearAssistantApproval('tool-1', 'allowed');
+    ArmAssistantApprovalWait(Event);
+    Notice.ToolId := 'tool-2';
+    PublishAssistantApproval(Notice);
+    ServeMonitorCommand(AllowTool, Status, Answer);
+    Check('retry after a lost reply replays done without deciding the next wait', (Status = 200) And (Answer = Receipt) And
+      (ReadAssistantApprovalDecision = aadNone));
+
+    DisarmAssistantApprovalWait(Event);
+    ServeMonitorCommand(LateDeny, Status, Answer);
+    Check('an ended desktop wait refuses a late decision', (Status = 409) And (ReadAssistantApprovalDecision = aadNone));
+  Finally
+    ClearAssistantApproval(Notice.ToolId, 'test_finished');
+    DisarmAssistantApprovalWait(Event);
+    RTLEventDestroy(Event);
+  End;
+End;
+
 Procedure TestRegisteredTurn;
 Var
   Host: TFakeHost;
@@ -394,6 +440,7 @@ Begin
   TestUnsavedAndUnknown;
   TestSameIdRetriesAfterUnsaved;
   TestRunPlanReceipts;
+  TestApprovalReceipts;
   TestRegisteredTurn;
   TestPlanPromptDoesNotPaintThePlan;
   TestOldGeneration;

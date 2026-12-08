@@ -471,20 +471,11 @@ Begin
 End;
 
 Function ApplyApprovalAnswer(Const ToolId: String; Allow: Boolean): Boolean;
-Var
-  Notice: TAssistantApprovalNotice;
 Begin
-  Notice := CurrentAssistantApproval;
-  Result := Notice.Active And (ToolId <> '') And SameText(ToolId, Notice.ToolId);
-  If Not Result Then
-    Exit;
-  If ReadAssistantApprovalDecision <> aadNone Then
-    Exit;
   If Allow Then
-    StoreAssistantApprovalDecision(aadAllow)
+    Result := TryDecideAssistantApproval(ToolId, aadAllow)
   Else
-    StoreAssistantApprovalDecision(aadDeny);
-  SignalAssistantApprovalWait;
+    Result := TryDecideAssistantApproval(ToolId, aadDeny);
 End;
 
 Function ServeMonitorCommand(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;

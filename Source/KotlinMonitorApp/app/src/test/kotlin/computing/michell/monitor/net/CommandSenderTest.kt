@@ -8,6 +8,10 @@ import computing.michell.monitor.data.OutboxFailed
 import computing.michell.monitor.data.OutboxSending
 import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.data.openTestDatabase
+import computing.michell.monitor.ui.beginApprovalSubmission
+import computing.michell.monitor.ui.finishApprovalSubmission
+import computing.michell.monitor.ui.model.ApprovalNotice
+import computing.michell.monitor.ui.model.MonitorUi
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -286,6 +290,80 @@ class CommandSenderTest {
   }
 
   @Test
+  fun anApprovalWithALostReplyReplaysTheSameCommandId() {
+    val requests = mutableListOf<String>()
+    val applied = mutableSetOf<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val id = jsonId(request.body.readUtf8())
+        requests.add(id)
+        val reply = MockResponse().setBody("""{"state":"done"}""")
+        return if (applied.add(id)) reply.setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY) else reply
+      }
+    }) { sender, _, _ ->
+      assertEquals(null, sender.approvalFailure("tool-1", "allow"))
+      assertEquals(2, requests.size)
+      assertEquals(listOf(requests.first()), applied.toList())
+    }
+  }
+
+  @Test
+  fun failedApprovalEnablesAnotherTapForTheSameWaitingTool() {
+    val requests = mutableListOf<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        requests.add(jsonId(request.body.readUtf8()))
+        return if (requests.size == 1) {
+          MockResponse().setResponseCode(503).setBody("""{"reason":"busy","message":"Try again."}""")
+        } else MockResponse().setBody("""{"state":"done"}""")
+      }
+    }) { sender, _, _ ->
+      val ui = MonitorUi(approval = approvalNoticeFor("tool-1"))
+      val first = requireNotNull(ui.beginApprovalSubmission("allow"))
+      val sending = ui.copy(approvalSubmission = first)
+      assertEquals(null, sending.beginApprovalSubmission("deny"))
+      val failed = sending.finishApprovalSubmission(first, sender.approvalFailure(first.toolId, "allow"))
+      assertEquals("Try again.", failed.approvalSubmission?.failure)
+      val retry = requireNotNull(failed.beginApprovalSubmission("allow"))
+      val delivered = failed.copy(approvalSubmission = retry)
+        .finishApprovalSubmission(retry, sender.approvalFailure(retry.toolId, "allow"))
+      assertEquals(null, delivered.approvalSubmission?.failure)
+      assertEquals(null, delivered.beginApprovalSubmission("deny"))
+      assertEquals(2, requests.distinct().size)
+    }
+  }
+
+  @Test
+  fun aReplyAfterTheDesktopEndsAnApprovalLeavesTheNextToolAvailable() {
+    val posted = CountDownLatch(1)
+    val desktopEnded = CountDownLatch(1)
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        posted.countDown()
+        check(desktopEnded.await(10, TimeUnit.SECONDS))
+        return MockResponse().setResponseCode(409)
+          .setBody("""{"reason":"protocol","message":"That approval is no longer waiting."}""")
+      }
+    }) { sender, _, _ ->
+      val ui = MonitorUi(approval = approvalNoticeFor("tool-1"))
+      val request = requireNotNull(ui.beginApprovalSubmission("allow"))
+      var failure: String? = null
+      val post = thread { failure = sender.approvalFailure(request.toolId, "allow") }
+      val next = try {
+        assertTrue(posted.await(10, TimeUnit.SECONDS))
+        ui.copy(approval = approvalNoticeFor("tool-2"))
+      } finally {
+        desktopEnded.countDown()
+        post.join(10_000L)
+      }
+      assertFalse(post.isAlive)
+      assertEquals("That approval is no longer waiting.", failure)
+      assertEquals(next, next.finishApprovalSubmission(request, failure))
+      assertEquals("tool-2", next.beginApprovalSubmission("deny")?.toolId)
+    }
+  }
+
+  @Test
   fun confirmingRunPlanSavePostsTheSameIdWithSaveFirst() {
     val requests = mutableListOf<String>()
     withSender(dispatcher = object : Dispatcher() {
@@ -405,6 +483,8 @@ class CommandSenderTest {
     }
   }
 }
+
+private fun approvalNoticeFor(id: String) = ApprovalNotice(true, id, "tool", "", "", true)
 
 private fun pulse(canSend: Boolean, live: String?): String {
   val liveJson = if (live == null) "null" else """{"turn_id":"$live","turn_index":1,"rev":1,"item":null}"""

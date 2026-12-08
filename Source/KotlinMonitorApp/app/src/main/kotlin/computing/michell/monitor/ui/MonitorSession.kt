@@ -94,7 +94,11 @@ class MonitorSession(private val application: Application) : AutoCloseable {
 
   fun insertTask(taskId: String, note: String): String = commands?.insertTask(taskId, note).orEmpty()
 
-  fun decideApproval(toolId: String, decision: String): String = commands?.approval(toolId, decision).orEmpty()
+  fun decideApproval(toolId: String, decision: String, attempt: Job): String? {
+    val sender = synchronized(publication) { commands.takeIf { generation === attempt } }
+      ?: return "The link is down."
+    return sender.approvalFailure(toolId, decision)
+  }
 
   fun confirmSave(id: String) { commands?.confirmSave(id) }
 

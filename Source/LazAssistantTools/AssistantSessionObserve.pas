@@ -192,6 +192,8 @@ Procedure DisarmAssistantApprovalWait(Event: PRTLEvent);
 Function AssistantApprovalWaitArmed: Boolean;
 /// Writes only while the stored decision is aadNone. A later store leaves the first decision in place.
 Procedure StoreAssistantApprovalDecision(Decision: TAssistantApprovalDecision);
+/// Accepts a decision only while the specified remote approval is still waiting.
+Function TryDecideAssistantApproval(Const ToolId: String; Decision: TAssistantApprovalDecision): Boolean;
 /// Stored decision. aadNone means no answer is stored.
 Function ReadAssistantApprovalDecision: TAssistantApprovalDecision;
 /// Sets the stored event while holding the lock, so the waiter cannot disarm and destroy it in between.
@@ -454,6 +456,23 @@ Begin
   Try
     If ApprovalDecision = aadNone Then
       ApprovalDecision := Decision;
+  Finally
+    LeaveCriticalSection(ObserveLock);
+  End;
+End;
+
+Function TryDecideAssistantApproval(Const ToolId: String; Decision: TAssistantApprovalDecision): Boolean;
+Begin
+  EnterCriticalSection(ObserveLock);
+  Try
+    Result := (Decision In [aadAllow, aadDeny]) And (ToolId <> '') And ApprovalNotice.Active And
+      ApprovalNotice.DecisionsAccepted And SameText(ApprovalNotice.ToolId, ToolId) And
+      Assigned(ApprovalEvent) And (ApprovalDecision = aadNone);
+    If Result Then
+      Begin
+        ApprovalDecision := Decision;
+        RTLEventSetEvent(ApprovalEvent);
+      End;
   Finally
     LeaveCriticalSection(ObserveLock);
   End;
