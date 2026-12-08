@@ -38,14 +38,49 @@ class PulseLoopTest {
     try {
       loop.start()
       await("reconnect scheduled") { scheduledRetry(loop, clock, 2, source.calls) }
-      val before = checkNotNull(loop.commandSnapshots.value)
+      val before = checkNotNull(loop.heartbeats.replayCache.lastOrNull())
       clock.advanceTo(1_000L)
-      await("same-revision command snapshot") { loop.commandSnapshots.value !== before }
-      val after = checkNotNull(loop.commandSnapshots.value)
+      await("same-revision heartbeat") { loop.heartbeats.replayCache.lastOrNull() !== before }
+      val after = checkNotNull(loop.heartbeats.replayCache.lastOrNull())
       assertEquals(before.epoch, after.epoch)
       assertEquals(before.rev, after.rev)
       assertTrue(after.requestedAtNanos - before.requestedAtNanos > 0)
       assertEquals(before, loop.pulses.replayCache.single())
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aSameRevisionHeartbeatCarriesStopSetAndClearWithoutPublishingContent() {
+    val set = CountDownLatch(1)
+    val clear = CountDownLatch(1)
+    val replies = java.util.concurrent.atomic.AtomicInteger()
+    val clock = VirtualClock()
+    val source = PulseSource {
+      val reply = replies.incrementAndGet()
+      when (reply) {
+        1 -> Unit
+        2 -> check(set.await(3, TimeUnit.SECONDS))
+        3 -> check(clear.await(3, TimeUnit.SECONDS))
+        else -> CountDownLatch(1).await()
+      }
+      okPulse("e", 2, envelope("e", 2).replace(""""status":{}""", """"status":{"stop_pending":${reply == 2}}"""))
+    }
+    val loop = PulseLoop(source, clock)
+    try {
+      loop.start()
+      await("initial heartbeat") { loop.heartbeats.replayCache.lastOrNull()?.at == 0L }
+      val content = loop.pulses.replayCache.single()
+      clock.advanceTo(100)
+      set.countDown()
+      await("Stop set") { loop.heartbeats.replayCache.lastOrNull()?.stopPending == true }
+      assertEquals(100L, loop.heartbeats.replayCache.lastOrNull()?.at)
+      clock.advanceTo(200)
+      clear.countDown()
+      await("Stop cleared") { loop.heartbeats.replayCache.lastOrNull()?.at == 200L }
+      assertEquals(false, loop.heartbeats.replayCache.lastOrNull()?.stopPending)
+      assertEquals(content, loop.pulses.replayCache.single())
     } finally {
       loop.close()
     }

@@ -4,9 +4,9 @@ package computing.michell.monitor.net
    (c) 2026 Michell Computing.
 
    One worker drains a priority queue. A resource key is in flight at most
-   once, so the same item is never requested twice at once. A failed fetch is
-   not repaired here: the next pulse that still shows the difference schedules
-   it again. followMs is the live-item cadence from item 6.6. It starts at
+   once, so the same item is never requested twice at once. Successful
+   heartbeats retry outstanding reads after a bounded delay. followMs is the
+   live-item cadence from item 6.6. It starts at
    250 ms. The plan document is fetched only while the plan screen is open.
    Older history is fetched only when the reader scrolls to it. */
 
@@ -55,7 +55,7 @@ private enum class FetchKind {
   History
 }
 
-private class FetchJob(
+private data class FetchJob(
   val key: String,
   val rank: Int,
   val url: String,
@@ -68,8 +68,11 @@ private class FetchJob(
   val planPath: String,
   val planEtag: String,
   val seq: Long,
-  val forceBody: Boolean = false
+  val forceBody: Boolean = false,
+  val failures: Int = 0
 )
+
+private data class ReadRetry(val job: FetchJob, val dueAt: Long)
 
 class SyncEngine(
   private val database: MonitorDatabase,
@@ -77,7 +80,8 @@ class SyncEngine(
   private val baseUrl: HttpUrl,
   private val endpoint: String,
   private val token: String = "",
-  private val clock: () -> Long = { System.currentTimeMillis() }
+  private val clock: () -> Long = { System.currentTimeMillis() },
+  private val retryClock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) : AutoCloseable {
   /** Shortest gap between live item tails. Item 6.6 drives this. */
   @Volatile var followMs: Long = DefaultFollowMs
@@ -92,6 +96,7 @@ class SyncEngine(
         if (!value) {
           openPlan = false
           pending.entries.removeAll { it.value.kind == FetchKind.PlanDocument }
+          retries.entries.removeAll { it.value.job.kind == FetchKind.PlanDocument }
         } else {
           openPlan = true
         }
@@ -106,6 +111,8 @@ class SyncEngine(
   private val pulses = ArrayDeque<String>()
   private val history = ArrayDeque<String>()
   private val pending = LinkedHashMap<String, FetchJob>()
+  private val retries = LinkedHashMap<String, ReadRetry>()
+  private var latestPulse: PulseView? = null
   private val inflight = HashSet<String>()
   private var closed = false
   private var busy = false
@@ -137,6 +144,24 @@ class SyncEngine(
     lock.withLock {
       pulses.addLast(json)
       ready.signalAll()
+    }
+  }
+
+  /** An unchanged heartbeat only makes due retries runnable. It never scans Room or schedules history. */
+  fun onHeartbeat(epoch: String, rev: Long, receivedAt: Long = retryClock()) {
+    lock.withLock {
+      val pulse = latestPulse ?: return
+      if (closed || pulse.epoch != epoch || pulse.rev != rev) return
+      var queued = false
+      val entries = retries.values.iterator()
+      while (entries.hasNext()) {
+        val retry = entries.next()
+        if (retry.dueAt > receivedAt) continue
+        pending[retry.job.key] = retry.job.copy(seq = jobSeq++)
+        entries.remove()
+        queued = true
+      }
+      if (queued) ready.signalAll()
     }
   }
 
@@ -248,13 +273,18 @@ class SyncEngine(
         }
       }
       if (job == null) continue
+      var retry = false
       try {
-        runJob(job)
+        if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
       } catch (error: Exception) {
-        // Failed fetch. The next pulse that still differs schedules it again.
+        retry = true
       } finally {
         lock.withLock {
           inflight -= job.key
+          if (retry && !closed && retryMatches(job, latestPulse)) {
+            val delay = pulseRetryDelayMs(job.failures, 999)
+            retries[job.key] = ReadRetry(job.copy(failures = (job.failures + 1).coerceAtMost(4)), retryClock() + delay)
+          }
           idle.signalAll()
         }
       }
@@ -279,9 +309,39 @@ class SyncEngine(
       liveOutlineTurnId = ""
       liveOutlineRev = -1L
     }
+    lock.withLock {
+      latestPulse = pulse
+      retries.entries.removeAll { !retryMatches(it.value.job, pulse) }
+      pending.entries.removeAll { it.value.failures > 0 && !retryMatches(it.value, pulse) }
+    }
     knownPlanPath = pulse.planPath
     knownPlanEtag = pulse.planEtag
     schedule(pulse, epochChanged)
+  }
+
+  private fun retryMatches(job: FetchJob, pulse: PulseView?): Boolean {
+    if (job.kind == FetchKind.PlanDocument && !planScreenOpen) return false
+    if (pulse == null) return true
+    if (job.epoch.isNotEmpty() && job.epoch != pulse.epoch) return false
+    return when (job.kind) {
+      FetchKind.ItemTail -> followHead && job.turnId == pulse.liveTurnId && job.itemId == pulse.liveItemId
+      FetchKind.LiveOutline -> job.turnId == pulse.liveTurnId
+      FetchKind.Plan, FetchKind.PlanDocument -> job.planPath == pulse.planPath && job.planEtag == pulse.planEtag
+      FetchKind.ConversationList -> job.planEtag == pulse.listConversations
+      FetchKind.PlanList -> job.planEtag == pulse.listPlans
+      FetchKind.TaskList -> job.planEtag == pulse.listTasks
+      FetchKind.Approval -> job.planEtag == pulse.approvalId
+      else -> true
+    }
+  }
+
+  private fun retryStillNeeded(job: FetchJob): Boolean {
+    if (!retryMatches(job, latestPulse)) return false
+    return when (job.kind) {
+      FetchKind.StoredTurn, FetchKind.ItemClose -> !storedLineReady(job.turnId)
+      FetchKind.TurnPage, FetchKind.History -> job.turnIndex == 0 || storedCount(job.conversationId) <= job.turnIndex
+      else -> true
+    }
   }
 
   private fun schedule(pulse: PulseView, epochChanged: Boolean) {
@@ -453,17 +513,17 @@ class SyncEngine(
     lock.withLock {
       if (job.key in inflight) return
       if (!replace && job.key in pending) return
-      val seq = jobSeq
-      jobSeq += 1
-      pending[job.key] = FetchJob(job.key, job.rank, job.url, job.kind, job.epoch, job.conversationId, job.turnId,
-        job.turnIndex, job.itemId, job.planPath, job.planEtag, seq, job.forceBody)
+      val failed = retries.remove(job.key)?.job
+      val failures = if (failed?.epoch == job.epoch && failed.url == job.url && failed.planEtag == job.planEtag) failed.failures else 0
+      pending[job.key] = job.copy(seq = jobSeq++, failures = failures)
       ready.signalAll()
     }
   }
 
-  private fun runJob(job: FetchJob) {
-    val answer = httpGet(job.url, validatorFor(job)) ?: return
-    if (answer.code == 304) return
+  private fun runJob(job: FetchJob): Boolean {
+    val answer = httpGet(job.url, validatorFor(job)) ?: return false
+    if (answer.code == 304) return true
+    if (answer.code !in 200..299) return answer.code !in 500..599 && answer.code !in listOf(404, 408, 429)
     val body = answer.body
     inTransaction {
       when (job.kind) {
@@ -479,6 +539,8 @@ class SyncEngine(
         FetchKind.Approval -> applyApproval(job, body)
       }
     }
+    // An idle pulse can arrive before the final stored body is visible.
+    return job.kind != FetchKind.StoredTurn || job.turnId !in awaitingStored
   }
 
   private fun applyItem(job: FetchJob, body: String) {
@@ -829,11 +891,8 @@ class SyncEngine(
     if (validator.isNotEmpty()) builder.header("If-None-Match", "\"$validator\"")
     return try {
       client.newCall(builder.build()).execute().use { response ->
-        when (response.code) {
-          304 -> HttpRead(304, "")
-          in 200..299 -> HttpRead(response.code, response.body?.string().orEmpty())
-          else -> null
-        }
+        val body = if (response.isSuccessful) response.body?.string().orEmpty() else ""
+        HttpRead(response.code, body)
       }
     } catch (error: Exception) {
       null

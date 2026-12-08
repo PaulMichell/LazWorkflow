@@ -246,8 +246,11 @@ fun PlanScreen(
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(
         onClick = { if (running) onStop() else onRun() },
-        enabled = commandWired(ui.capabilities, if (running) "stop_plan" else "run_plan", planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy))
-      ) { Text(planRunCaption(running)) }
+        enabled = commandWired(
+          ui.capabilities, if (running) "stop_plan" else "run_plan",
+          !ui.stopPending && planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy)
+        )
+      ) { Text(if (running && ui.stopPending) "Stopping…" else planRunCaption(running)) }
       // New does not need a loaded plan. It is how the first plan is created.
       Button(onClick = onNew, enabled = commandWired(ui.capabilities, "new_plan", planNewEnabled(online, running))) { Text("New") }
       Button(onClick = onPreview, enabled = commandWired(ui.capabilities, "select_plan", planOpenEnabled(loaded, running))) { Text("Open") }

@@ -51,6 +51,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   val pulseJson: StateFlow<String> = pulseState.asStateFlow()
   private val seenState = MutableStateFlow(0L)
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
+  @Volatile var pulseReceivedAtMs: Long = 0L
+    private set
+  private val stopPendingState = MutableStateFlow(false)
+  val stopPending: StateFlow<Boolean> = stopPendingState.asStateFlow()
   var paired: Boolean = false
     private set
   var capabilities: Set<String> = emptySet()
@@ -308,7 +312,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
             firstPulse = false
             if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
           }
-          seenState.value = message.receivedAtMs
+          pulseReceivedAtMs = message.receivedAtMs
           pulseState.value = message.json
           connectingState.value = false
           WatchBridge.publish(message.json)
@@ -317,11 +321,13 @@ class MonitorSession(private val application: Application) : AutoCloseable {
       }
     }
     scope.launch {
-      created.commandSnapshots.collect { message ->
-        if (message == null) return@collect
+      created.heartbeats.collect { message ->
         owned(attempt) {
+          seenState.value = message.receivedAtMs
+          stopPendingState.value = message.stopPending
           val state = created.state.value
-          if (state is LinkState.Connected && state.at == message.at) {
+          if (state is LinkState.Connected && state.at == message.at && created.heartbeats.replayCache.lastOrNull() === message) {
+            engine.onHeartbeat(message.epoch, message.rev, message.at)
             sender.onPulse(message.json, message.requestedAtNanos)
             sender.noteLink(true)
           }
@@ -346,8 +352,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
       commands?.noteLink(false)
       commands = null
       connectingState.value = false
+      pulseReceivedAtMs = 0L
       pulseState.value = ""
       seenState.value = 0L
+      stopPendingState.value = false
     }
     generation.cancel()
     generation = SupervisorJob(lifetime)

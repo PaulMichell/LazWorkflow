@@ -74,7 +74,8 @@ data class PulseMessage(
   val json: String,
   val at: Long,
   val receivedAtMs: Long = System.currentTimeMillis(),
-  val requestedAtNanos: Long = System.nanoTime()
+  val requestedAtNanos: Long = System.nanoTime(),
+  val stopPending: Boolean = false
 )
 
 sealed class PulseFetch {
@@ -157,9 +158,11 @@ class PulseLoop(
   val state: StateFlow<LinkState> = states.asStateFlow()
   private val pulseFlow = MutableSharedFlow<PulseMessage>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   val pulses: SharedFlow<PulseMessage> = pulseFlow.asSharedFlow()
-  // Commands also need a fresh snapshot when the desktop's revision hasn't changed.
-  private val commandSnapshotsFlow = MutableStateFlow<PulseMessage?>(null)
-  val commandSnapshots: StateFlow<PulseMessage?> = commandSnapshotsFlow.asStateFlow()
+  // Heartbeats carry transport readiness and Stop transitions independently of the content revision.
+  private val heartbeatFlow = MutableSharedFlow<PulseMessage>(
+    replay = 1, extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST
+  )
+  val heartbeats: SharedFlow<PulseMessage> = heartbeatFlow.asSharedFlow()
 
   @Volatile var intervalMs: Long = PulseIntervalDefaultMs
 
@@ -352,8 +355,9 @@ class PulseLoop(
         }
         rev = result.rev
         states.value = LinkState.Connected(now)
-        val message = PulseMessage(epoch, rev, result.json, now, requestedAtNanos = requestedAt)
-        commandSnapshotsFlow.value = message
+        val stopPending = parseJson(result.json)?.field("status")?.bool("stop_pending") == true
+        val message = PulseMessage(epoch, rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending)
+        heartbeatFlow.tryEmit(message)
         if (changed) pulseFlow.tryEmit(message)
         return null
       }

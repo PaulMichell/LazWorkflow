@@ -16,6 +16,7 @@ import computing.michell.monitor.data.OutboxSending
 import computing.michell.monitor.data.OutboxSent
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import okhttp3.HttpUrl
@@ -49,7 +50,8 @@ class CommandSender(
   private val newId: () -> String = { UUID.randomUUID().toString() },
   private val onSaveQuestion: (SaveQuestion) -> Unit = {},
   private val onResult: (CommandResult) -> Unit = {},
-  private val dispatchDrain: (() -> Unit) -> Unit = { it() }
+  private val dispatchDrain: (() -> Unit) -> Unit = { it() },
+  private val retryClock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) {
   @Volatile private var connected = true
   var linkUp: Boolean
@@ -64,6 +66,10 @@ class CommandSender(
   private var promptSaveId: String? = null
   private val planSaveIds = mutableSetOf<String>()
   private var draining = false
+  private var hasQueuedPrompts = true
+  private var retryPromptId: String? = null
+  private var retryFailures = 0
+  private var retryDueAt = Long.MIN_VALUE
   private var ticks = 0L
 
   fun noteLink(up: Boolean) {
@@ -122,6 +128,7 @@ class CommandSender(
       if (!PromptTypes.contains(row.type) || id == promptSaveId) return false
       if (row.state != OutboxPending && row.state != OutboxSent) return false
       dao.deleteOutbox(id)
+      clearPromptRetry(id)
       true
     }
   }
@@ -169,14 +176,14 @@ class CommandSender(
 
   fun flushPrompts() {
     lock.withLock {
-      if (draining || !readyToClaim()) return
+      if (draining || !hasQueuedPrompts || !readyToClaim()) return
       draining = true
     }
     dispatchDrain(::drain)
   }
 
   private fun readyToClaim(): Boolean {
-    if (!linkUp || !canSend || promptSaveId != null) return false
+    if (!linkUp || !canSend || promptSaveId != null || retryClock() < retryDueAt) return false
     val after = readyAfter ?: return true
     val requestedAt = pulseRequestedAt ?: return false
     return requestedAt - after > 0
@@ -192,6 +199,7 @@ class CommandSender(
       // Preserve FIFO across sender recreation and wall-clock corrections.
       val createdAt = tail?.let { maxOf(now(), it.createdAt + 1) } ?: now()
       dao.replaceOutbox(OutboxRow(id, endpoint, type, argsJson, createdAt, OutboxPending, ""))
+      hasQueuedPrompts = true
     }
     return id
   }
@@ -225,10 +233,15 @@ class CommandSender(
   private fun drain() {
     while (true) {
       val row = lock.withLock {
-        val next = if (readyToClaim()) dao.outboxForAssistant(endpoint).firstOrNull {
+        if (!readyToClaim()) {
+          draining = false
+          return
+        }
+        val next = dao.outboxForAssistant(endpoint).firstOrNull {
           it.type in PromptTypes && (it.state == OutboxPending || it.state == OutboxSending)
-        } else null
+        }
         if (next == null) {
+          hasQueuedPrompts = false
           draining = false
           return
         }
@@ -239,7 +252,7 @@ class CommandSender(
         postPrompt(row)
       } catch (error: Exception) {
         lock.withLock {
-          waitForFreshReadiness()
+          deferPrompt(row.commandId)
           dao.outboxItem(row.commandId)?.let {
             dao.replaceOutbox(it.copy(lastError = error.message ?: "The send did not finish."))
           }
@@ -268,6 +281,21 @@ class CommandSender(
     readyAfter = System.nanoTime()
   }
 
+  private fun deferPrompt(id: String) {
+    waitForFreshReadiness()
+    if (retryPromptId != id) retryFailures = 0
+    retryPromptId = id
+    retryDueAt = retryClock() + pulseRetryDelayMs(retryFailures, 999)
+    retryFailures = (retryFailures + 1).coerceAtMost(4)
+  }
+
+  private fun clearPromptRetry(id: String) {
+    if (retryPromptId != id) return
+    retryPromptId = null
+    retryFailures = 0
+    retryDueAt = Long.MIN_VALUE
+  }
+
   /** Mode is recorded on the prompt. A failed change does not send that prompt. */
   private fun postMode(sendRow: OutboxRow, mode: String): HttpAnswer? {
     val modeRow = OutboxRow(sendRow.commandId + ":mode", endpoint, "set_mode", """{"mode":${jsonString(mode)}}""", 0, OutboxPending, "")
@@ -281,7 +309,7 @@ class CommandSender(
         http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
         if (attempt >= 2) {
           lock.withLock {
-            waitForFreshReadiness()
+            deferPrompt(sendRow.commandId)
             dao.outboxItem(sendRow.commandId)?.let {
               dao.replaceOutbox(it.copy(lastError = error.message ?: "The link reset."))
             }
@@ -308,7 +336,7 @@ class CommandSender(
         if ((!retryReset && !retryApproval) || attempt >= 2) {
           if (retryReset) {
             lock.withLock {
-              waitForFreshReadiness()
+              deferPrompt(row.commandId)
               dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(lastError = last)) }
             }
           } else {
@@ -341,15 +369,18 @@ class CommandSender(
     val message = parsed?.text("message").orEmpty()
     if (answer.code == 409 && reason == "unsaved_edits" && (queued || holdSave)) {
       lock.withLock {
-        if (queued) promptSaveId = row.commandId else planSaveIds.add(row.commandId)
+        if (queued) {
+          clearPromptRetry(row.commandId)
+          promptSaveId = row.commandId
+        } else planSaveIds.add(row.commandId)
         dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = reason)) }
       }
       onSaveQuestion(SaveQuestion(row.commandId, row.type, parseJson(row.argsJson)?.text("text").orEmpty()))
       return
     }
-    if (answer.code == 409 && reason == "busy" && queued) {
+    if (queued && ((answer.code == 409 && reason == "busy") || answer.code == 503)) {
       lock.withLock {
-        waitForFreshReadiness()
+        deferPrompt(row.commandId)
         dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = reason)) }
       }
       return
@@ -357,6 +388,7 @@ class CommandSender(
     if (answer.code !in 200..299) {
       if (queued) {
         lock.withLock {
+          clearPromptRetry(row.commandId)
           dao.outboxItem(row.commandId)?.let {
             dao.replaceOutbox(it.copy(state = OutboxFailed, lastError = reason.ifEmpty { answer.code.toString() }))
           }
@@ -373,10 +405,14 @@ class CommandSender(
     }
     lock.withLock {
       if (queued) {
-        waitForFreshReadiness()
         // Replay provisional replies with the same UUID. The host finds the live
         // or stored turn by its client_command_id.
-        if (state != "done" && turnId.isEmpty()) return
+        if (state != "done" && turnId.isEmpty()) {
+          deferPrompt(row.commandId)
+          return
+        }
+        clearPromptRetry(row.commandId)
+        waitForFreshReadiness()
       }
       dao.outboxItem(row.commandId)?.let {
         dao.replaceOutbox(it.copy(state = OutboxSent, lastError = ""))

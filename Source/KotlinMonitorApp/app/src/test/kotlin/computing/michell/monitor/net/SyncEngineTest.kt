@@ -48,6 +48,56 @@ class SyncEngineTest {
   }
 
   @Test
+  fun idleHeartbeatsRetryOnlyTheFailedFinalTurnAfterBackoff() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.live = LiveView("t-live", 0, 4, "i-live", "thinking", "running", 3, 5)
+    val requests = AtomicInteger()
+    var now = 0L
+    withEngine(host, retryClock = { now }, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path == "/v4/turns/t-live?bodies=1" && requests.incrementAndGet() == 1) {
+          return MockResponse().setResponseCode(503)
+        }
+        return host.serve(request)
+      }
+    }) { fixture, server ->
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      drain(server)
+
+      host.live = null
+      host.conversationEtag = "c-stored"
+      host.turnCount = 1
+      host.turns += HostTurn("t-live", 0, "t-stored", "hello", "i-live", "complete answer", 8, "done")
+      fixture.onPulse(host.pulse(rev = 2))
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("/v4/turns/t-live?bodies=1"), drain(server).map { it.path })
+      assertEquals(LiveTurnOutcome, fixture.databaseTurns().single().outcome)
+
+      now = 999L
+      fixture.engine.onHeartbeat(host.epoch, 2)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(1, requests.get())
+
+      now = 1_000L
+      fixture.engine.onHeartbeat(host.epoch, 2)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("/v4/turns/t-live?bodies=1"), drain(server).map { it.path })
+      assertEquals("complete answer", fixture.databaseItems("t-live").single().body)
+
+      val count = server.requestCount
+      repeat(20) {
+        now += 1_000L
+        fixture.engine.onHeartbeat(host.epoch, 2)
+      }
+      assertTrue(fixture.awaitIdle())
+      assertEquals(count, server.requestCount)
+    }
+  }
+
+  @Test
   fun aHundredPulsesDuringStreamingNeverOverlapItemRequests() {
     val host = scriptHost()
     host.live = LiveView("t-live", 1, 4, "i-live", "thinking", "running", 9, 4)
@@ -610,6 +660,7 @@ private fun withEngine(
   script: ScriptHost,
   dispatcher: Dispatcher? = null,
   dropEveryThird: AtomicInteger? = null,
+  retryClock: () -> Long = { 0L },
   body: (EngineFixture, MockWebServer) -> Unit
 ) {
   val database = openTestDatabase()
@@ -627,7 +678,7 @@ private fun withEngine(
     }
   }
   server.start()
-  val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
+  val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L }, retryClock = retryClock)
   val fixture = EngineFixture(engine, database)
   try {
     body(fixture, server)

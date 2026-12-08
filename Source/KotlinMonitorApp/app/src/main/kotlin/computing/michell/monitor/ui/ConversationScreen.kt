@@ -182,7 +182,10 @@ fun ConversationScreen(
           !dictation.sendMustWait)
       ) { Text(actionCaption(ui.view)) }
       // Offline, Stop is offered only for a prompt that has not left the phone; it takes that prompt back.
-      Button(onClick = onStop, enabled = commandWired(ui.capabilities, "stop", ui.view.canStop && (!ui.disconnected || ui.sendWhileOffline))) { Text("Stop") }
+      Button(
+        onClick = onStop,
+        enabled = commandWired(ui.capabilities, "stop", !ui.stopPending && ui.view.canStop && (!ui.disconnected || ui.sendWhileOffline))
+      ) { Text(if (ui.stopPending) "Stopping…" else "Stop") }
       Button(onClick = onNew, enabled = commandWired(ui.capabilities, "new_conversation", newConversationEnabled(ui.view, ui.disconnected, phase, ui.planRunning, syncing))) { Text("New") }
     }
   }

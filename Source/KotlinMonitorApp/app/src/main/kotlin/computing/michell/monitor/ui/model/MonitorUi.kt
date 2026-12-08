@@ -70,6 +70,7 @@ data class MonitorUi(
   val undeliveredPrompt: String = "",
   val reviewingOffline: Boolean = false,
   val statusBusy: Boolean = false,
+  val stopPending: Boolean = false,
   val openBehind: Boolean = false,
   val pairedElsewhere: Boolean = false,
   val sendWhileOffline: Boolean = false,

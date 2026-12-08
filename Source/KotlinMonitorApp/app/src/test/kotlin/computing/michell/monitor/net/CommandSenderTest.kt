@@ -403,6 +403,36 @@ class CommandSenderTest {
   }
 
   @Test
+  fun idleHeartbeatsBackOffBeforeRetryingTheSameQueuedSend() {
+    val ids = mutableListOf<String>()
+    var now = 0L
+    withSender(retryClock = { now }, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        ids += jsonId(request.body.readUtf8())
+        return if (ids.size <= 2) MockResponse().setResponseCode(503).setBody("""{"reason":"no_session"}""")
+        else MockResponse().setBody("""{"state":"done","turn_id":"t-ready"}""")
+      }
+    }) { sender, _, database ->
+      val idle = pulse(canSend = true, live = null)
+      sender.onPulse(idle)
+      val id = sender.send("queued")
+      now = 999L
+      sender.onPulse(idle)
+      assertEquals(listOf(id), ids)
+      now = 1_000L
+      sender.onPulse(idle)
+      assertEquals(listOf(id, id), ids)
+      now = 2_999L
+      sender.onPulse(idle)
+      assertEquals(listOf(id, id), ids)
+      now = 3_000L
+      sender.onPulse(idle)
+      assertEquals(listOf(id, id, id), ids)
+      assertEquals(OutboxSent, database.monitor().outboxItem(id)?.state)
+    }
+  }
+
+  @Test
   fun aBusyRefusalIsRetriedWithTheSameId() {
     val ids = ArrayList<String>()
     withSender(dispatcher = object : Dispatcher() {
@@ -499,6 +529,7 @@ private fun withSender(
   dispatcher: Dispatcher,
   onSaveQuestion: (SaveQuestion) -> Unit = {},
   onResult: (CommandResult) -> Unit = {},
+  retryClock: () -> Long = java.util.concurrent.atomic.AtomicLong().let { time -> { time.addAndGet(15_000L) } },
   body: (CommandSender, MockWebServer, computing.michell.monitor.data.MonitorDatabase) -> Unit
 ) {
   val database = openTestDatabase()
@@ -507,7 +538,8 @@ private fun withSender(
   server.dispatcher = dispatcher
   server.start()
   val sender = CommandSender(
-    database, client, server.url("/"), "desk", clock = { 1_000L }, onSaveQuestion = onSaveQuestion, onResult = onResult
+    database, client, server.url("/"), "desk", clock = { 1_000L }, onSaveQuestion = onSaveQuestion, onResult = onResult,
+    retryClock = retryClock
   )
   try {
     body(sender, server, database)

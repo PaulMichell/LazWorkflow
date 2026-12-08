@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -103,13 +104,16 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       ).collect { publish() }
     }
     viewModelScope.launch(Dispatchers.IO) {
-      session.link.collect { state ->
+      session.link.distinctUntilChanged { previous, next -> previous::class == next::class }.collect { state ->
         if (tabState.value == AppTab.Plan) session.planOpen(state is LinkState.Connected)
         publish()
       }
     }
     viewModelScope.launch(Dispatchers.IO) {
       session.pulseJson.collect { publish(observePulse = true) }
+    }
+    viewModelScope.launch {
+      session.stopPending.collect { pending -> uiState.update { it.copy(stopPending = pending) } }
     }
   }
 
@@ -500,7 +504,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       dao,
       pulseJson,
       connection,
-      session.seenAtMs.value,
+      session.pulseReceivedAtMs,
       session.paired,
       uiState.value,
       reviewedId = if (connection is LinkState.Connected) "" else reviewedId,
@@ -531,6 +535,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             it.toolId == notice?.toolId && (!latest || shown.hostEpoch == current.hostEpoch)
           },
           draft = current.draft,
+          stopPending = current.stopPending,
           settingsOpen = current.settingsOpen,
           showThinking = current.showThinking,
           showTools = current.showTools
