@@ -151,13 +151,14 @@ fun projectMonitor(
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
+  val currentId = pulse?.conversationId ?: conversations.firstOrNull { it.current }?.id.orEmpty()
   val conversation = conversations.firstOrNull { it.id == conversationId }
   val turns = when {
     conversationId.isEmpty() -> emptyList()
     assistantEndpoint.isNotEmpty() -> dao.turnsForAssistant(assistantEndpoint, conversationId)
     else -> dao.turns(conversationId)
   }
-  val liveId = pulse?.liveTurnId
+  val liveId = pulse?.liveTurnId?.takeIf { pulse.conversationId == conversationId }
   val images = dao.images()
   val host = conversation?.host.orEmpty()
   val plans = (if (assistantEndpoint.isNotEmpty()) dao.plansForAssistant(assistantEndpoint)
@@ -199,9 +200,9 @@ fun projectMonitor(
     selectedPlan = shown.selected,
     planChoices = plans.map { row -> PlanChoice(row.path, row.title.ifEmpty { row.path }) },
     conversationChoices = conversations.map { row ->
-      ConversationChoice(row.id, row.title, row.id == conversationId || row.current)
+      ConversationChoice(row.id, row.title, row.id == currentId)
     },
-    conversationCurrent = conversationId,
+    conversationCurrent = currentId,
     approval = notice,
     approvalOpen = notice != null,
     banner = waiting.ifEmpty { if (kind == MonitorLink.Connected) status.errorText else "" },
@@ -509,6 +510,7 @@ private fun shownConversationId(
 ): String {
   val reviewed = reviewedId.takeIf { id -> id.isNotEmpty() && conversations.any { it.id == id } }
   if (reviewed != null && kind != MonitorLink.Connected) return reviewed
+  if (kind == MonitorLink.Connected && pulseId != null) return pulseId
   val live = pulseId?.takeIf { it.isNotEmpty() }
   if (live != null) return live
   return conversations.firstOrNull { it.current }?.id ?: conversations.firstOrNull()?.id ?: reviewed.orEmpty()

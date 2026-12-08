@@ -98,6 +98,90 @@ class SyncEngineTest {
   }
 
   @Test
+  fun switchingChatsKeepsAnUncachedFinalTurnAndHistoryUnderTheOriginalConversation() {
+    val first = scriptHost()
+    first.turns.clear()
+    first.turnCount = 0
+    first.live = LiveView("a-final", 0, 1, "a-item", "answer", "running", 1, 4)
+    val second = scriptHost()
+    second.conversationId = "c2"
+    second.listConversations = "list-after-switch"
+    val finalReads = AtomicInteger()
+    val historyReads = AtomicInteger()
+    var now = 0L
+    val finalTurn = """{"id":"a-final","etag":"a-line","live":false,"prompt":"A prompt","items":[{"id":"a-item","kind":"answer","state":"done","rev":2,"bytes":8,"body":"A answer"}]}"""
+    withEngine(second, retryClock = { now }, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val url = requireNotNull(request.requestUrl)
+        return when (url.encodedPath) {
+          "/v4/items/a-item" -> MockResponse().setResponseCode(503)
+          "/v4/turns/a-final" -> {
+            if (url.queryParameter("bodies") == "0" || finalReads.incrementAndGet() == 1) {
+              MockResponse().setResponseCode(503)
+            } else MockResponse().setBody(finalTurn)
+          }
+          "/v4/conversations" -> MockResponse().setBody("""[{"id":"c1","title":"A","current":true},{"id":"c2","title":"B","current":false}]""")
+          "/v4/conversations/c1/turns" -> {
+            val from = url.queryParameter("from")
+            historyReads.incrementAndGet()
+            val turns = if (from == "0") "[$finalTurn]" else "[]"
+            MockResponse().setBody("""{"id":"c1","etag":"a-page","from":$from,"turns":$turns,"next":null}""")
+          }
+          else -> second.serve(request)
+        }
+      }
+    }) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      fixture.onPulse(first.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("c1", dao.conversationsForAssistant("desk").single { it.current }.id)
+      assertEquals(null, dao.turn("a-final"))
+
+      val pulseB = second.pulse(rev = 2)
+      fixture.onPulse(pulseB)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(1, finalReads.get())
+      assertEquals("c2", dao.conversationsForAssistant("desk").single { it.current }.id)
+
+      now = 1_000L
+      fixture.engine.onHeartbeat(second.epoch, 2)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(2, finalReads.get())
+      assertEquals("a-final", dao.turnsForAssistant("desk", "c1").single().id)
+      assertEquals("A answer", dao.items("a-final").single().body)
+      assertTrue(dao.turnsForAssistant("desk", "c2").none { it.id == "a-final" })
+
+      fixture.engine.scrollToHistory("c1")
+      assertTrue(fixture.awaitIdle())
+      assertEquals(1, historyReads.get())
+      assertEquals(listOf("a-final"), dao.turnsForAssistant("desk", "c1").map { it.id })
+      assertEquals("c2", dao.conversationsForAssistant("desk").single { it.current }.id)
+      val live = projectMonitor(dao, pulseB, LinkState.Connected(0), 0, true, assistantEndpoint = "desk")
+      assertEquals("c2", live.conversationId)
+      assertEquals(listOf("c2"), live.conversationChoices.filter { it.current }.map { it.id })
+      val reviewed = projectMonitor(dao, "", LinkState.Stopped, 0, true, reviewedId = "c1", assistantEndpoint = "desk")
+      assertEquals("c2", reviewed.conversationCurrent)
+      assertEquals("a-final", reviewed.turns.single().id)
+    }
+  }
+
+  @Test
+  fun aHistoryPageRepairsTheOwnerOfAnAlreadyCachedTurnWithoutSelectingIt() {
+    val host = scriptHost()
+    withEngine(host) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      dao.replaceHost(host("desk"))
+      dao.replaceConversation(conversation("c2", updatedAt = 1, title = "B", current = true).copy(host = "desk"))
+      dao.replaceTurn(turn("t0", index = 0, prompt = "first", conversationId = "c2", host = "desk").copy(etag = "t0"))
+      fixture.engine.scrollToHistory("c1")
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("t0", "t1"), dao.turnsForAssistant("desk", "c1").map { it.id })
+      assertTrue(dao.turnsForAssistant("desk", "c2").isEmpty())
+      assertEquals("c2", dao.conversationsForAssistant("desk").single { it.current }.id)
+    }
+  }
+
+  @Test
   fun aHundredPulsesDuringStreamingNeverOverlapItemRequests() {
     val host = scriptHost()
     host.live = LiveView("t-live", 1, 4, "i-live", "thinking", "running", 9, 4)
@@ -866,7 +950,7 @@ private data class HostTurn(
 
 private class ScriptHost {
   var epoch = "e1"
-  val conversationId = "c1"
+  var conversationId = "c1"
   var title = "Chat"
   var conversationEtag = "c-final"
   var turnCount = 2

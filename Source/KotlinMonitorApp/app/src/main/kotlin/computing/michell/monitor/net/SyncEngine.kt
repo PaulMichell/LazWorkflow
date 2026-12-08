@@ -76,6 +76,8 @@ private data class FetchJob(
 
 private data class ReadRetry(val job: FetchJob, val dueAt: Long)
 
+private data class LiveTurnRef(val id: String, val conversationId: String, val index: Int)
+
 class SyncEngine(
   private val database: MonitorDatabase,
   private val client: OkHttpClient,
@@ -121,11 +123,10 @@ class SyncEngine(
   private var openPlan = false
   private var jobSeq = 0L
   private var lastItemFetchAt = Long.MIN_VALUE / 4
-  private var watchingLiveId: String? = null
-  private var watchingLiveIndex = 0
+  private var watchingLive: LiveTurnRef? = null
   private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
-  private val awaitingStored = LinkedHashMap<String, Int>()
+  private val awaitingStored = LinkedHashMap<String, LiveTurnRef>()
   private var liveOutlineTurnId = ""
   private var liveOutlineRev = -1L
   private var conversationsEtag = ""
@@ -308,7 +309,11 @@ class SyncEngine(
     val host = dao.host(endpoint)
     if (host != null && host.lastEpoch == pulse.epoch && pulse.rev < host.lastRev) return
     val epochChanged = host != null && host.lastEpoch.isNotEmpty() && host.lastEpoch != pulse.epoch
-    inTransaction { saveHost(pulse.epoch, pulse.rev) }
+    inTransaction {
+      saveHost(pulse.epoch, pulse.rev)
+      ensureConversation(pulse.conversationId, pulse.conversationTitle)
+      dao.selectCurrentConversation(endpoint, pulse.conversationId)
+    }
     if (epochChanged) {
       liveOutlineTurnId = ""
       liveOutlineRev = -1L
@@ -342,7 +347,7 @@ class SyncEngine(
   private fun retryStillNeeded(job: FetchJob): Boolean {
     if (!retryMatches(job, latestPulse)) return false
     return when (job.kind) {
-      FetchKind.StoredTurn, FetchKind.ItemClose -> !storedLineReady(job.turnId)
+      FetchKind.StoredTurn, FetchKind.ItemClose -> !storedLineReady(job.turnId, job.conversationId)
       FetchKind.TurnPage, FetchKind.History -> job.turnIndex == 0 || storedCount(job.conversationId) <= job.turnIndex
       else -> true
     }
@@ -351,15 +356,17 @@ class SyncEngine(
   private fun schedule(pulse: PulseView, epochChanged: Boolean) {
     val conversationId = pulse.conversationId
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
-    val finishedLive = watchingLiveId?.takeIf { it.isNotEmpty() && it != pulse.liveTurnId }
-    val becomingStored = finishedLive != null
+    val finishedLive = watchingLive?.takeIf { it.id != pulse.liveTurnId || it.conversationId != conversationId }
+    val becomingStored = finishedLive?.conversationId == conversationId
     if (pulse.liveTurnId != null && pulse.liveItemId != null && followHead && itemTailDiffers(pulse, epochChanged)) {
       want(itemJob(pulse))
     }
     if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged)) {
       want(outlineJob(pulse))
     }
-    if (finishedLive != null) noteAwaitingStored(finishedLive, watchingLiveIndex)
+    if (finishedLive != null && !storedLineReady(finishedLive.id, finishedLive.conversationId)) {
+      awaitingStored[finishedLive.id] = finishedLive
+    }
     retryAwaitingStored(pulse)
     val missing = pulse.turnCount - stored - if (becomingStored) 1 else 0
     val switched = conversationId.isNotEmpty() && watchingConversationId.isNotEmpty() &&
@@ -383,8 +390,8 @@ class SyncEngine(
       approvalFetchedId = ""
       approvalBody = ""
     }
-    watchingLiveId = pulse.liveTurnId
-    watchingLiveIndex = pulse.liveTurnIndex
+    watchingLive = pulse.liveTurnId?.takeIf { conversationId.isNotEmpty() }
+      ?.let { LiveTurnRef(it, conversationId, pulse.liveTurnIndex) }
   }
 
   private fun itemTailDiffers(pulse: PulseView, epochChanged: Boolean): Boolean {
@@ -458,32 +465,24 @@ class SyncEngine(
       pulse.epoch, pulse.conversationId, turnId, pulse.liveTurnIndex, "", "", "", 0L)
   }
 
-  private fun noteAwaitingStored(turnId: String, index: Int) {
-    if (turnId.isEmpty() || storedLineReady(turnId)) return
-    awaitingStored[turnId] = index
-  }
-
-  private fun storedLineReady(turnId: String): Boolean {
+  private fun storedLineReady(turnId: String, conversationId: String): Boolean {
     val row = dao.turn(turnId) ?: return false
-    return row.outcome != LiveTurnOutcome && row.etag.isNotEmpty()
+    return row.host == endpoint && row.conversationId == conversationId &&
+      row.outcome != LiveTurnOutcome && row.etag.isNotEmpty()
   }
 
   private fun retryAwaitingStored(pulse: PulseView) {
-    val done = ArrayList<String>()
-    for ((turnId, index) in awaitingStored) {
-      if (turnId == pulse.liveTurnId) continue
-      if (storedLineReady(turnId)) {
-        done += turnId
+    val turns = awaitingStored.values.iterator()
+    while (turns.hasNext()) {
+      val turn = turns.next()
+      if (turn.id == pulse.liveTurnId) continue
+      if (storedLineReady(turn.id, turn.conversationId)) {
+        turns.remove()
         continue
       }
-      want(storedTurnJob(pulse, turnId, index))
+      want(FetchJob("turn:${turn.id}:stored", RankTurns, resource("v4", "turns", turn.id, query = listOf("bodies" to "1")),
+        FetchKind.StoredTurn, pulse.epoch, turn.conversationId, turn.id, turn.index, "", "", "", 0L))
     }
-    for (turnId in done) awaitingStored.remove(turnId)
-  }
-
-  private fun storedTurnJob(pulse: PulseView, turnId: String, index: Int): FetchJob {
-    return FetchJob("turn:$turnId:stored", RankTurns, resource("v4", "turns", turnId, query = listOf("bodies" to "1")),
-      FetchKind.StoredTurn, pulse.epoch, pulse.conversationId, turnId, index, "", "", pulse.conversationEtag, 0L)
   }
 
   private fun turnPageJob(pulse: PulseView, from: Int): FetchJob {
@@ -552,7 +551,7 @@ class SyncEngine(
   private fun retryableReadStatus(code: Int): Boolean = code in 500..599 || code == 404 || code == 408 || code == 429
 
   private fun fetchItem(job: FetchJob): Boolean {
-    if (storedLineReady(job.turnId)) return true
+    if (storedLineReady(job.turnId, job.conversationId)) return true
     val row = dao.item(job.itemId)
     if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) return true
     val prior = row?.body.orEmpty()
@@ -589,10 +588,10 @@ class SyncEngine(
   }
 
   private fun applyItem(job: FetchJob, parsed: ParsedTail, merged: String) {
-    if (storedLineReady(job.turnId)) return
+    if (storedLineReady(job.turnId, job.conversationId)) return
     val existing = dao.item(job.itemId)
     if (existing != null && existing.turnId != job.turnId) return
-    ensureConversation(job.conversationId, "", "", 0, keepCounts = true)
+    ensureConversation(job.conversationId)
     ensureTurn(job.turnId, job.conversationId, job.turnIndex, LiveTurnOutcome)
     val ordinal = existing?.ordinal ?: ((dao.items(job.turnId).lastOrNull()?.ordinal ?: -1) + 1)
     dao.replaceItem(ItemRow(
@@ -614,11 +613,13 @@ class SyncEngine(
 
   private fun applyOutline(job: FetchJob, body: String) {
     val parsed = parseTurn(body) ?: return
-    val existing = dao.turn(parsed.id)
-    if (existing != null && existing.outcome != LiveTurnOutcome && existing.etag.isNotEmpty()) return
-    ensureConversation(job.conversationId, "", "", 0, keepCounts = true)
+    if (parsed.id.isNotEmpty() && parsed.id != job.turnId) return
+    val owner = dao.turn(job.turnId)?.host
+    if (owner != null && owner != endpoint) return
+    if (storedLineReady(job.turnId, job.conversationId)) return
+    ensureConversation(job.conversationId)
     saveTurn(TurnRow(
-      id = parsed.id.ifEmpty { job.turnId },
+      id = job.turnId,
       conversationId = job.conversationId,
       index = job.turnIndex,
       etag = parsed.etag,
@@ -631,8 +632,8 @@ class SyncEngine(
       clientCommandId = parsed.clientCommandId,
       host = endpoint
     ))
-    mergeOutlineItems(job, parsed.id.ifEmpty { job.turnId }, parsed.items)
-    liveOutlineTurnId = parsed.id.ifEmpty { job.turnId }
+    mergeOutlineItems(job, job.turnId, parsed.items)
+    liveOutlineTurnId = job.turnId
     liveOutlineRev = jobOutlineRev[job.key] ?: liveOutlineRev
   }
 
@@ -641,21 +642,20 @@ class SyncEngine(
   private fun applyStoredTurn(job: FetchJob, body: String) {
     val parsed = parseTurn(body) ?: return
     val turnId = parsed.id.ifEmpty { job.turnId }
-    if (parsed.live || parsed.etag.isEmpty()) return
-    ensureConversation(job.conversationId, "", "", storedCount(job.conversationId).coerceAtLeast(1))
+    if (parsed.live || parsed.etag.isEmpty() || turnId != job.turnId) return
     val existing = dao.turn(turnId)
-    if (existing != null && existing.etag.isNotEmpty() && existing.etag == parsed.etag && existing.outcome != LiveTurnOutcome) {
-      awaitingStored.remove(turnId)
-      awaitingStored.remove(job.turnId)
-      if (watchingLiveId == turnId) watchingLiveId = null
+    if (existing != null && existing.host != endpoint) return
+    if (existing != null && existing.conversationId == job.conversationId &&
+      existing.etag == parsed.etag && existing.outcome != LiveTurnOutcome) {
+      finishStoredTurn(turnId, job.conversationId)
       return
     }
-    if (job.turnId.isNotEmpty() && job.turnId != turnId) deleteCachedTurn(dao, job.turnId)
+    ensureConversation(job.conversationId)
     dao.deleteItemsForTurn(turnId)
     saveTurn(TurnRow(
       id = turnId,
       conversationId = job.conversationId,
-      index = existing?.index ?: job.turnIndex,
+      index = existing?.takeIf { it.conversationId == job.conversationId }?.index ?: job.turnIndex,
       etag = parsed.etag,
       prompt = parsed.prompt,
       mode = parsed.mode,
@@ -667,20 +667,25 @@ class SyncEngine(
       host = endpoint
     ))
     writeItems(turnId, parsed.items, job.epoch)
-    ensureConversation(job.conversationId, "", job.planEtag, storedCount(job.conversationId))
-    awaitingStored.remove(turnId)
-    awaitingStored.remove(job.turnId)
-    if (watchingLiveId == turnId || watchingLiveId == job.turnId) watchingLiveId = null
+    ensureConversation(job.conversationId, turnCount = storedCount(job.conversationId))
+    finishStoredTurn(turnId, job.conversationId)
+  }
+
+  private fun finishStoredTurn(turnId: String, conversationId: String) {
+    if (awaitingStored[turnId]?.conversationId == conversationId) awaitingStored.remove(turnId)
+    if (watchingLive?.id == turnId && watchingLive?.conversationId == conversationId) watchingLive = null
   }
 
   private fun applyTurnPage(job: FetchJob, body: String) {
     val page = parseTurnPage(body) ?: return
-    val conversationId = page.id.ifEmpty { job.conversationId }
-    ensureConversation(conversationId, "", page.etag, page.from)
+    val conversationId = job.conversationId
+    if (page.id.isNotEmpty() && page.id != conversationId) return
+    ensureConversation(conversationId)
     page.turns.forEachIndexed { offset, parsed ->
       val existing = dao.turn(parsed.id)
-      if (existing != null && existing.etag.isNotEmpty() && existing.etag == parsed.etag) {
-        if (!parsed.live) awaitingStored.remove(parsed.id)
+      if (existing != null && existing.host != endpoint) return@forEachIndexed
+      if (existing != null && existing.conversationId == conversationId && existing.etag.isNotEmpty() && existing.etag == parsed.etag) {
+        if (!parsed.live) finishStoredTurn(parsed.id, conversationId)
         return@forEachIndexed
       }
       val index = page.from + offset
@@ -700,15 +705,14 @@ class SyncEngine(
         host = endpoint
       ))
       writeItems(parsed.id, parsed.items, job.epoch)
-      if (!parsed.live && parsed.etag.isNotEmpty()) awaitingStored.remove(parsed.id)
+      if (!parsed.live && parsed.etag.isNotEmpty()) finishStoredTurn(parsed.id, conversationId)
     }
     val stored = storedCount(conversationId)
     val nextFrom = page.next
     val caughtUp = nextFrom == null
     val etag = if (caughtUp && page.etag.isNotEmpty()) page.etag else dao.conversation(endpoint, conversationId)?.etag ?: ""
     val count = if (caughtUp && page.turns.isEmpty()) page.from else stored
-    val title = dao.conversation(endpoint, conversationId)?.title ?: ""
-    ensureConversation(conversationId, title, etag, count)
+    ensureConversation(conversationId, etag = etag, turnCount = count)
     if (nextFrom != null) want(turnPageJob(conversationId, nextFrom, job.epoch))
   }
 
@@ -796,15 +800,14 @@ class SyncEngine(
       val id = row.text("id")
       if (id.isEmpty()) continue
       val existing = dao.conversation(endpoint, id)
-      val current = row.bool("current")
       if (existing == null) {
         dao.replaceConversation(ConversationRow(
-          id, endpoint, row.text("title"), "", 0, current, parseMonitorTime(row.text("created_at")).takeIf { it > 0L } ?: clock()
+          id, endpoint, row.text("title"), "", 0, false, parseMonitorTime(row.text("created_at")).takeIf { it > 0L } ?: clock()
         ))
       } else if (id == job.conversationId) {
-        dao.updateConversation(endpoint, id, row.text("title").ifEmpty { existing.title }, existing.etag, existing.turnCount, current, existing.updatedAt)
+        ensureConversation(id, row.text("title"))
       } else {
-        dao.updateConversation(endpoint, id, row.text("title"), row.text("etag"), row.int("turn_count"), current, existing.updatedAt)
+        ensureConversation(id, row.text("title"), row.text("etag"), row.int("turn_count"))
       }
     }
     conversationsEtag = job.planEtag
@@ -895,22 +898,29 @@ class SyncEngine(
   }
 
   private fun saveTurn(row: TurnRow) {
-    if (dao.turn(row.id) == null) dao.replaceTurn(row.copy(host = endpoint))
-    else dao.updateTurn(row.id, row.index, row.etag, row.prompt, row.mode, row.createdAt, row.outcome, row.duration, row.errorText, row.clientCommandId)
+    val existing = dao.turn(row.id)
+    if (existing == null) {
+      dao.replaceTurn(row.copy(host = endpoint))
+    } else {
+      dao.updateTurn(row.id, row.conversationId, row.index, row.etag, row.prompt, row.mode, row.createdAt, row.outcome,
+        row.duration, row.errorText, row.clientCommandId)
+    }
   }
 
-  private fun ensureConversation(id: String, title: String, etag: String, turnCount: Int, keepCounts: Boolean = false) {
+  private fun ensureConversation(id: String, title: String = "", etag: String? = null, turnCount: Int? = null) {
     if (id.isEmpty()) return
     ensureHost(dao.host(endpoint)?.lastEpoch ?: "", dao.host(endpoint)?.lastRev ?: 0L)
     val existing = dao.conversation(endpoint, id)
-    val nextEtag = if (keepCounts && existing != null) existing.etag else etag
-    val nextCount = if (keepCounts && existing != null) existing.turnCount else turnCount
     if (existing == null) {
-      dao.replaceConversation(ConversationRow(id, endpoint, title, nextEtag, nextCount, true, clock()))
+      dao.replaceConversation(ConversationRow(id, endpoint, title, etag.orEmpty(), turnCount ?: 0, false, clock()))
     } else {
-      dao.updateConversation(endpoint, id, title.ifEmpty { existing.title }, nextEtag, nextCount, true, existing.updatedAt)
+      val nextTitle = title.ifEmpty { existing.title }
+      val nextEtag = etag ?: existing.etag
+      val nextCount = turnCount ?: existing.turnCount
+      if (nextTitle != existing.title || nextEtag != existing.etag || nextCount != existing.turnCount) {
+        dao.updateConversation(endpoint, id, nextTitle, nextEtag, nextCount)
+      }
     }
-    dao.clearCurrentExcept(endpoint, id)
   }
 
   private fun saveHost(epoch: String, rev: Long) {

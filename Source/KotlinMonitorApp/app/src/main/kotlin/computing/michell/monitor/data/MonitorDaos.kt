@@ -44,11 +44,11 @@ abstract class MonitorDao {
   @Query("SELECT * FROM conversation WHERE host = :endpoint AND id = :id")
   abstract fun conversation(endpoint: String, id: String): ConversationRow?
 
-  @Query("UPDATE conversation SET title = :title, etag = :etag, turnCount = :turnCount, current = :current, updatedAt = :updatedAt WHERE host = :endpoint AND id = :id")
-  abstract fun updateConversation(endpoint: String, id: String, title: String, etag: String, turnCount: Int, current: Boolean, updatedAt: Long)
+  @Query("UPDATE conversation SET title = :title, etag = :etag, turnCount = :turnCount WHERE host = :endpoint AND id = :id")
+  abstract fun updateConversation(endpoint: String, id: String, title: String, etag: String, turnCount: Int)
 
-  @Query("UPDATE conversation SET current = 0 WHERE host = :host AND id != :id")
-  abstract fun clearCurrentExcept(host: String, id: String)
+  @Query("UPDATE conversation SET current = (id = :id) WHERE host = :host AND current != (id = :id)")
+  abstract fun selectCurrentConversation(host: String, id: String)
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   abstract fun replaceTurn(row: TurnRow)
@@ -65,8 +65,8 @@ abstract class MonitorDao {
   @Query("SELECT * FROM turn WHERE id = :id")
   abstract fun turn(id: String): TurnRow?
 
-  @Query("UPDATE turn SET turnIndex = :index, etag = :etag, prompt = :prompt, mode = :mode, createdAt = :createdAt, outcome = :outcome, duration = :duration, errorText = :errorText, clientCommandId = :clientCommandId WHERE id = :id")
-  abstract fun updateTurn(id: String, index: Int, etag: String, prompt: String, mode: String, createdAt: Long, outcome: String, duration: Int, errorText: String, clientCommandId: String)
+  @Query("UPDATE turn SET conversationId = :conversationId, turnIndex = :index, etag = :etag, prompt = :prompt, mode = :mode, createdAt = :createdAt, outcome = :outcome, duration = :duration, errorText = :errorText, clientCommandId = :clientCommandId WHERE id = :id")
+  abstract fun updateTurn(id: String, conversationId: String, index: Int, etag: String, prompt: String, mode: String, createdAt: Long, outcome: String, duration: Int, errorText: String, clientCommandId: String)
 
   @Query("DELETE FROM turn WHERE id = :id")
   abstract fun deleteTurn(id: String)
