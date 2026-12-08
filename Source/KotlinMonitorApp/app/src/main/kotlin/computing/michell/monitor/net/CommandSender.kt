@@ -180,7 +180,12 @@ class CommandSender(
     val id = newId()
     lock.withLock {
       ensureHost()
-      dao.replaceOutbox(OutboxRow(id, endpoint, type, argsJson, now(), OutboxPending, ""))
+      val tail = dao.outboxForAssistant(endpoint).lastOrNull {
+        it.type in PromptTypes && (it.state == OutboxPending || it.state == OutboxSending)
+      }
+      // Preserve FIFO across sender recreation and wall-clock corrections.
+      val createdAt = tail?.let { maxOf(now(), it.createdAt + 1) } ?: now()
+      dao.replaceOutbox(OutboxRow(id, endpoint, type, argsJson, createdAt, OutboxPending, ""))
     }
     return id
   }

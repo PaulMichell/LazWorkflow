@@ -64,6 +64,27 @@ class CommandSenderTest {
   }
 
   @Test
+  fun aRecreatedSenderKeepsOlderQueuedPromptsFirstAfterTheClockMovesBack() {
+    val started = mutableListOf<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val id = jsonId(request.body.readUtf8())
+        started.add(id)
+        return MockResponse().setBody("""{"state":"done","turn_id":"turn-$id"}""")
+      }
+    }) { sender, server, database ->
+      sender.noteLink(false)
+      val first = sender.send("first")
+      val recreated = CommandSender(database, OkHttpClient(), server.url("/"), "desk", clock = { 500L })
+      val second = recreated.send("second")
+      recreated.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf(first), started)
+      recreated.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf(first, second), started)
+    }
+  }
+
+  @Test
   fun aResetAfterAcceptanceResendsTheSameIdAndStartsNoSecondTurn() {
     val ids = ArrayList<String>()
     var requests = 0
