@@ -222,7 +222,7 @@ Begin
         Exit;
       End;
     NowTick := GetTickCount64;
-    If PairCode = '' Then
+    If (PairCode = '') Or (Code = '') Then
       Begin
         Reason := 'pair_required';
         MessageText := 'Generate a pairing code on the desktop.';

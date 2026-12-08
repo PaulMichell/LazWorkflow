@@ -167,6 +167,8 @@ Begin
     Check('no active code asks for a new one', Pair('{"code":""}', Status, Answer) And (Status = 401) And
       (AnswerField(Answer, 'reason') = 'pair_required'));
     Check('code is issued for the lockout test', IssueMonitorPairCode(Code));
+    Check('an empty resume asks for the code without counting a failed guess', Pair('{"code":""}', Status, Answer) And
+      (Status = 401) And (AnswerField(Answer, 'reason') = 'pair_required'));
     For Attempt := 1 To MonitorPairLockoutAttempts - 1 Do
       Check('wrong code is identified', Pair('{"code":"wrong"}', Status, Answer) And (Status = 401) And
         (AnswerField(Answer, 'reason') = 'pair_wrong'));

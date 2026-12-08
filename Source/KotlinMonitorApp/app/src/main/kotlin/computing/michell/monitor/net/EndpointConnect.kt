@@ -10,12 +10,18 @@ import java.io.IOException
 import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 
 internal sealed class ConnectResult {
   /** Hello succeeded. Connected is still withheld until the first valid pulse. */
-  data class Ready(val pairing: EndpointPairing, val http: MonitorHttp, val url: HttpUrl, val capabilities: Set<String> = emptySet()) : ConnectResult()
+  data class Ready(
+    val pairing: EndpointPairing, val http: MonitorHttp, val url: HttpUrl, val capabilities: Set<String>, val claimed: Boolean
+  ) : ConnectResult()
   data class Occupied(val message: String) : ConnectResult()
+  data class CodeRequired(val message: String) : ConnectResult()
   data class PinRejected(val presented: String) : ConnectResult()
   data class Stopped(val message: String, val pinError: String? = null) : ConnectResult()
 }
@@ -35,11 +41,9 @@ internal suspend fun connectEndpoint(
   settingsPin: String,
   confirmedPin: String,
   applyPin: Boolean,
-  occupiedUntil: Long,
-  now: Long,
+  expiredToken: String? = null,
   openHttp: (PinSource, (String) -> Unit) -> MonitorHttp
 ): ConnectResult {
-  if (occupiedUntil > now) return ConnectResult.Occupied(OccupiedMessage)
   val url = monitorEndpoint(address, port)
     ?: return ConnectResult.Stopped("Enter a host address and a port from 1 to 65535.")
   val editedPin = confirmedPin.ifEmpty { settingsPin }
@@ -57,50 +61,53 @@ internal suspend fun connectEndpoint(
     credentials = credentials.copy(address = url.host, port = url.port, pin = settingsPin)
     if (!writePairing(store, credentials)) return storeFailure()
   }
-  val pin = confirmedPin.ifEmpty { credentials.pin }
+  if (expiredToken != null && credentials.token == expiredToken) {
+    credentials = credentials.copy(token = "")
+    if (!writePairing(store, credentials)) return storeFailure()
+  }
+  if (credentials.token.isEmpty() && code == null && confirmedPin.isEmpty()) return ConnectResult.Stopped("")
+  val pin = AtomicReference(confirmedPin.ifEmpty { credentials.pin })
   val presented = AtomicReference("")
-  fun http() = openHttp(PinSource { host, hostPort ->
-    if (host == url.host && hostPort == url.port) pin else "invalid"
+  val http = openHttp(PinSource { host, hostPort ->
+    if (host == url.host && hostPort == url.port) pin.get() else "invalid"
   }) { presented.set(it) }
+  var handedOff = false
 
-  if (credentials.token.isNotEmpty() && confirmedPin.isEmpty()) {
-    try {
-      val known = requestMonitorHello(http().commands, url, credentials.token)
-      when (known.status) {
-        HelloStatus.Accepted -> return ConnectResult.Ready(credentials, http(), url, known.capabilities)
-        HelloStatus.Unauthorized -> {
-          credentials = credentials.copy(token = "")
-          if (!writePairing(store, credentials)) return storeFailure()
-        }
+  try {
+    if (credentials.token.isNotEmpty() && confirmedPin.isEmpty()) {
+      val known = requestMonitorHello(http.commands, url, credentials.token)
+      if (known.status == HelloStatus.Accepted) {
+        handedOff = true
+        return ConnectResult.Ready(credentials, http, url, known.capabilities, claimed = false)
       }
-    } catch (error: Exception) {
-      return failureOf(error)
+      credentials = credentials.copy(token = "")
+      if (!writePairing(store, credentials)) return storeFailure()
     }
-  }
-  if (code == null && confirmedPin.isEmpty()) return ConnectResult.Stopped("")
-  val clientId = try {
-    store.clientIdentity(credentials.clientId)
-  } catch (error: Exception) {
-    return ConnectResult.Stopped("Could not save this phone’s pairing identity. Check storage and try again.")
-  }
-  val paired = try {
-    requestPairing(http().commands, url, code.orEmpty(), clientId, presented::get)
+    if (code == null && confirmedPin.isEmpty()) return ConnectResult.Stopped("")
+    val clientId = try {
+      store.clientIdentity(credentials.clientId)
+    } catch (error: Exception) {
+      return ConnectResult.Stopped("Could not save this phone’s pairing identity. Check storage and try again.")
+    }
+    val paired = requestPairing(http.commands, url, code.orEmpty(), clientId, presented::get)
+    if (!writePairing(store, paired)) return storeFailure()
+    pin.set(paired.pin)
+    val known = requestMonitorHello(http.commands, url, paired.token)
+    if (known.status == HelloStatus.Unauthorized) {
+      val cleared = paired.copy(token = "")
+      if (!writePairing(store, cleared)) return storeFailure()
+      return ConnectResult.Stopped("The desktop rejected the new pairing. Try Connect again.")
+    }
+    handedOff = true
+    return ConnectResult.Ready(paired, http, url, known.capabilities, claimed = true)
   } catch (error: PairingFailure) {
     if (error.occupied) return ConnectResult.Occupied(error.message ?: OccupiedMessage)
-    return ConnectResult.Stopped(error.message ?: "The desktop could not pair.")
+    val message = error.message ?: "The desktop could not pair."
+    return if (error.codeRequired) ConnectResult.CodeRequired(message) else ConnectResult.Stopped(message)
   } catch (error: Exception) {
     return failureOf(error)
-  }
-  if (!writePairing(store, paired)) return storeFailure()
-  return try {
-    val known = requestMonitorHello(http().commands, url, paired.token)
-    when (known.status) {
-      HelloStatus.Accepted -> ConnectResult.Ready(paired, http(), url, known.capabilities)
-      HelloStatus.Unauthorized ->
-        ConnectResult.Stopped("The saved pairing was revoked or rejected. Pair again from Settings.")
-    }
-  } catch (error: Exception) {
-    failureOf(error)
+  } finally {
+    if (!handedOff) withContext(Dispatchers.IO + NonCancellable) { http.close() }
   }
 }
 

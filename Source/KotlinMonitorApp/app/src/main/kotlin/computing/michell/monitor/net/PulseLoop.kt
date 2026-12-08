@@ -373,12 +373,6 @@ class PulseLoop(
         return null
       }
       is PulseFetch.Status -> {
-        if (result.code == 409) {
-          running = false
-          awaitingChange = true
-          states.value = LinkState.Retrying(Long.MAX_VALUE)
-          return null
-        }
         val at = now + pulseRetryDelayMs(failureIndex, roll())
         failureIndex += 1
         states.value = LinkState.Retrying(at)

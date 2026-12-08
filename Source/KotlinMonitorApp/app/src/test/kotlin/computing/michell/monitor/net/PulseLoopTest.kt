@@ -542,25 +542,21 @@ class PulseLoopTest {
   }
 
   @Test
-  fun occupiedAndUnpairedWaitForAStateChange() {
+  fun anOccupiedPulseRetriesAfterBackoff() {
     val source = script(PulseFetch.Status(409), okPulse("e", 3))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
+      loop.useToken("saved")
       loop.start()
-      await("occupied") { source.calls == 1 && loop.state.value is LinkState.Retrying }
-      loop.touch()
-      loop.foreground()
-      loop.reconnect()
-      loop.start()
-      clock.advance(60_000L)
-      Thread.sleep(30)
+      await("occupied backoff") { scheduledRetry(loop, clock, 1, source.calls) }
+      assertEquals(1_000L, (loop.state.value as LinkState.Retrying).nextAttemptAt)
+      clock.advanceTo(999)
       assertEquals(1, source.calls)
-      assertTrue(loop.pulses.replayCache.isEmpty())
-      loop.pairedAgain("next")
-      await("freed") { loop.state.value is LinkState.Connected }
+      clock.advanceTo(1_000)
+      await("slot available") { loop.state.value is LinkState.Connected }
       assertEquals(2, source.calls)
-      assertEquals("next", source.queries.last().token)
+      assertEquals("saved", source.queries.last().token)
     } finally {
       loop.close()
     }

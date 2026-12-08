@@ -115,6 +115,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       session.stopPending.collect { pending -> uiState.update { it.copy(stopPending = pending) } }
     }
+    viewModelScope.launch {
+      session.codeRequired.collect { required -> if (required) showSettings() }
+    }
   }
 
   override fun onCleared() {
@@ -202,6 +205,17 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     session.clearConnectionInput()
     pairPort.value = value
     pairCode.value = ""
+  }
+
+  fun changePairPin(value: String) {
+    session.clearConnectionInput()
+    pairPin.value = value
+    pairCode.value = ""
+  }
+
+  fun changePairCode(value: String) {
+    if (pairingActive.value) session.clearConnectionInput()
+    pairCode.value = value
   }
 
   fun cancelPairing() {

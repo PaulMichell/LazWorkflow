@@ -17,7 +17,9 @@ import okhttp3.Response
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal class PairingFailure(message: String, val occupied: Boolean = false) : IOException(message)
+internal class PairingFailure(
+  message: String, val occupied: Boolean = false, val codeRequired: Boolean = false
+) : IOException(message)
 
 internal fun monitorEndpoint(address: String, port: Int): HttpUrl? {
   val host = address.trim()
@@ -49,7 +51,7 @@ internal suspend fun requestPairing(
         "pair_locked" -> "Pairing is locked. Generate a new code."
         "auth" -> "The desktop rejected the pairing code. Generate a new code."
         else -> "Protocol: pairing returned HTTP ${response.code}. Check that the desktop and Android app both support v4."
-      })
+      }, codeRequired = reason == "pair_required" || (code.isBlank() && reason in setOf("pair_wrong", "pair_locked", "auth")))
     }
     val token = (json?.field("token") as? JsonValue.Str)?.text.orEmpty()
     val pin = (json?.field("fingerprint") as? JsonValue.Str)?.text.orEmpty().lowercase()

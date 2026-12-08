@@ -39,6 +39,14 @@ class MonitorHttp(
   val reads: OkHttpClient = build(ReadTimeoutMs)
   val commands: OkHttpClient = build(CommandTimeoutMs)
 
+  internal fun close() {
+    for (client in listOf(pulse, reads, commands)) {
+      client.dispatcher.cancelAll()
+      client.connectionPool.evictAll()
+      client.dispatcher.executorService.shutdown()
+    }
+  }
+
   /** A further lane. Item 6.5 uses this for images so a download cannot hold Stop. */
   fun openLane(readTimeoutMs: Long = ReadTimeoutMs): OkHttpClient = build(readTimeoutMs)
 

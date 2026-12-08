@@ -26,11 +26,12 @@ class EndpointConnectTest {
       server.enqueue(hello(200))
       val opened = AtomicInteger()
       val result = connectEndpoint(store, server.url("/").host, server.port, code = null, settingsPin = "",
-        confirmedPin = "", applyPin = false, occupiedUntil = 0L, now = 1_000L) { pins, presented ->
+        confirmedPin = "", applyPin = false) { pins, presented ->
         opened.incrementAndGet()
         MonitorHttp(pins, SocketFactory.getDefault(), presented)
       }
       assertTrue(result.toString(), result is ConnectResult.Ready)
+      assertEquals(1, opened.get())
       assertEquals(0, server.takeRequest(1, TimeUnit.SECONDS)?.path?.let { if (it.startsWith("/v4/pair")) 1 else 0 })
       assertEquals(OldToken, (result as ConnectResult.Ready).pairing.token)
       assertFalse(connectedBeforePulse(result, server))
@@ -47,7 +48,7 @@ class EndpointConnectTest {
       server.enqueue(pair(pin))
       server.enqueue(hello(200))
       val result = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = pin,
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L, ::http)
+        confirmedPin = "", applyPin = true, openHttp = ::http)
       assertTrue(result.toString(), result is ConnectResult.Ready)
       assertEquals(NewToken, store.lookup(server.url("/").host, server.port).token)
       val paths = listOf(server.takeRequest().path, server.takeRequest().path, server.takeRequest().path)
@@ -66,21 +67,14 @@ class EndpointConnectTest {
       server.enqueue(MockResponse().setResponseCode(409).setBody("""{"reason":"occupied"}"""))
       val opened = AtomicInteger()
       val first = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = pin,
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L) { pins, presented ->
+        confirmedPin = "", applyPin = true) { pins, presented ->
         opened.incrementAndGet()
         MonitorHttp(pins, SocketFactory.getDefault(), presented)
       }
       assertTrue(first.toString(), first is ConnectResult.Occupied)
       assertEquals(OccupiedMessage, (first as ConnectResult.Occupied).message)
       assertEquals(1, server.requestCount)
-      val second = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = pin,
-        confirmedPin = "", applyPin = true, occupiedUntil = 2_000L, now = 1_500L) { _, _ ->
-        opened.incrementAndGet()
-        error("occupied must not open a socket")
-      }
-      assertTrue(second is ConnectResult.Occupied)
       assertEquals(1, opened.get())
-      assertEquals(1, server.requestCount)
     }
   }
 
@@ -90,7 +84,7 @@ class EndpointConnectTest {
       val store = PairingStore(MemoryPairingMap())
       val opened = AtomicInteger()
       val malformed = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = "zz",
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L) { _, _ ->
+        confirmedPin = "", applyPin = true) { _, _ ->
         opened.incrementAndGet()
         error("malformed pin opened a socket")
       }
@@ -102,14 +96,14 @@ class EndpointConnectTest {
       server.enqueue(pair(pin))
       server.enqueue(hello(200))
       val empty = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = "",
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L, ::http)
+        confirmedPin = "", applyPin = true, openHttp = ::http)
       assertTrue(empty is ConnectResult.Ready)
       release((empty as ConnectResult.Ready).http)
     }
     withTls { server, _ ->
       val store = PairingStore(MemoryPairingMap())
       val wrong = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = "ab".repeat(32),
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L, ::http)
+        confirmedPin = "", applyPin = true, openHttp = ::http)
       val named = when (wrong) {
         is ConnectResult.PinRejected -> PinMismatchName
         is ConnectResult.Stopped -> wrong.pinError
@@ -127,7 +121,7 @@ class EndpointConnectTest {
       server.enqueue(pair(pin))
       server.enqueue(hello(200))
       val result = connectEndpoint(store, server.url("/").host, server.port, code = "", settingsPin = "",
-        confirmedPin = "", applyPin = true, occupiedUntil = 0L, now = 1_000L, ::http)
+        confirmedPin = "", applyPin = true, openHttp = ::http)
       assertTrue(result is ConnectResult.Stopped)
       assertFalse(result is ConnectResult.Ready)
       assertEquals("", store.lookup(server.url("/").host, server.port).token)
