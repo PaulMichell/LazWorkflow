@@ -79,10 +79,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private var publicationId = 0L
   private var transport: MonitorHttp? = null
   private var sync: SyncEngine? = null
-  private var commands: CommandSender? = null
+  @Volatile private var commands: CommandSender? = null
   var onSaveQuestion: (SaveQuestion) -> Unit = {}
 
-  fun sendPrompt(text: String, mode: String = ""): String = commands?.send(text, mode).orEmpty()
+  fun promptSender(): CommandSender? = commands
 
   fun runPlan(): String = commands?.runPlan().orEmpty()
 
@@ -103,10 +103,6 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   fun declineSave(id: String) { commands?.declineSave(id) }
 
   fun approvalDetail(): String = sync?.approvalDetail().orEmpty()
-
-  fun steerPrompt(text: String): String = commands?.steer(text).orEmpty()
-
-  fun editQueued(id: String, text: String): Boolean = commands?.editPrompt(id, text) ?: false
 
   fun deleteQueued(id: String): Boolean = commands?.deletePrompt(id) ?: false
 
@@ -152,6 +148,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
 
     connectingState.value = true
     val scope = CoroutineScope(generation + Dispatchers.Main)
+    val attempt = synchronized(publication) { publicationId }
     val route = application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute)
     val sockets = WifiSocketFactory(route ?: WifiSample { })
     scope.launch {
@@ -166,7 +163,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           capabilities = result.capabilities
           // CommandSender recovers a stuck outbox row. Room rejects that query on the main thread.
           withContext(Dispatchers.IO) {
-            attach(result.url, result.http, result.pairing.token, scope, route)
+            attach(result.url, result.http, result.pairing.token, scope, route, attempt)
           }
         }
         is ConnectResult.Occupied -> holdOccupied(address, port, code, confirmedPin, settingsPin, applyPin, result.message)
@@ -247,7 +244,9 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     database.close()
   }
 
-  private fun attach(url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?) {
+  private fun attach(
+    url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?, attempt: Long
+  ) {
     val presented = AtomicReference("")
     val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
     val endpoint = "${url.host}:${url.port}"
@@ -273,9 +272,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     transport = http
     WatchBridge.attach(created)
     sync = engine
-    commands = sender
-    paired = true
-    val attempt = synchronized(publication) { publicationId }
+    if (!owned(attempt) {
+      commands = sender
+      paired = true
+    }) return
     val commandPulses = Channel<PulseMessage>(Channel.CONFLATED)
     scope.launch {
       created.state.collect { state ->
@@ -335,6 +335,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private fun detach() {
     synchronized(publication) {
       publicationId += 1
+      commands?.linkUp = false
+      commands = null
       connectingState.value = false
       pulseState.value = ""
       seenState.value = 0L
@@ -345,7 +347,6 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     current?.close()
     runCatching { wifiObserver?.close() }
     wifiObserver = null
-    commands?.linkUp = false
     synchronized(publication) {
       WatchBridge.detach(current)
     }
@@ -363,7 +364,6 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     loop = null
     sync?.close()
     sync = null
-    commands = null
     paired = false
   }
 }

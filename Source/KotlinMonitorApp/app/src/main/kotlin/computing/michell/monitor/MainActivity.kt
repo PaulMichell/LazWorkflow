@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -160,10 +162,32 @@ private fun MonitorShell(model: MonitorViewModel) {
   val holdNotice by model.holdNotice.collectAsState()
   // A missing window or a rejected sign-in is a toast. It is not a status chip.
   // A refused screen-off hold is a separate toast, not an authentication failure.
-  LaunchedEffect(statusNoticeText, holdNotice) {
-    val text = if (holdNotice.isNotEmpty()) holdNotice else statusNoticeText
-    if (text.isEmpty()) return@LaunchedEffect
-    Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+  LaunchedEffect(statusNoticeText) {
+    if (statusNoticeText.isNotEmpty()) Toast.makeText(context, statusNoticeText, Toast.LENGTH_LONG).show()
+  }
+  LaunchedEffect(holdNotice) {
+    if (holdNotice.isNotEmpty()) {
+      Toast.makeText(context, holdNotice, Toast.LENGTH_LONG).show()
+      model.holdNotice.compareAndSet(holdNotice, "")
+    }
+  }
+  val offerNewPrompt by model.offerNewPrompt.collectAsState()
+  if (offerNewPrompt) {
+    AlertDialog(
+      onDismissRequest = { model.answerNewPrompt(false) },
+      title = { Text("Queued message can no longer be edited") },
+      text = { Text("Send this draft as a new message?") },
+      confirmButton = {
+        TextButton(onClick = { model.answerNewPrompt(true) }) {
+          Text("Send as new")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { model.answerNewPrompt(false) }) {
+          Text("Keep draft")
+        }
+      }
+    )
   }
   val cacheListOpen by model.cacheListOpen.collectAsState()
   val stored by model.storedBoard.collectAsState()

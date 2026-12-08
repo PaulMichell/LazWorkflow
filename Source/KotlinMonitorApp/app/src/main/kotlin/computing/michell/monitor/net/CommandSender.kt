@@ -96,6 +96,11 @@ class CommandSender(
 
   fun steer(text: String): String = actNow("steer", """{"text":${jsonString(text)}}""")
 
+  fun steerFailure(text: String): String? {
+    val row = dao.outboxItem(steer(text))
+    return if (row?.state == OutboxSent) null else row?.lastError?.ifEmpty { "Steering did not finish." } ?: "Steering did not finish."
+  }
+
   fun stopPlan(): String = actNow("stop_plan", "{}")
 
   fun runPlan(): String = actNow("run_plan", planArgs(false), holdSave = true)
@@ -167,12 +172,21 @@ class CommandSender(
   }
 
   private fun enqueue(type: String, argsJson: String): String {
+    val id = recordPrompt(type, argsJson)
+    flushPrompts()
+    return id
+  }
+
+  fun recordSend(text: String, mode: String): String = recordPrompt("send", textArgs(text, false, mode))
+
+  fun flushPrompts() = pump()
+
+  private fun recordPrompt(type: String, argsJson: String): String {
     val id = newId()
     lock.withLock {
       ensureHost()
       dao.replaceOutbox(OutboxRow(id, endpoint, type, argsJson, now(), OutboxPending, ""))
     }
-    pump()
     return id
   }
 
@@ -206,8 +220,8 @@ class CommandSender(
     val row = lock.withLock {
       if (posting || saveHoldId != null || awaitingTurn != null || busyHold || !linkUp) return
       val next = dao.outboxForAssistant(endpoint).firstOrNull { PromptTypes.contains(it.type) && it.state == OutboxPending } ?: return
-      posting = true
       dao.replaceOutbox(next.copy(state = OutboxSending))
+      posting = true
       next
     }
     try {
@@ -366,7 +380,7 @@ class CommandSender(
   private fun rewrite(id: String, args: (OutboxRow) -> String): Boolean {
     return lock.withLock {
       val row = dao.outboxItem(id) ?: return false
-      if (!PromptTypes.contains(row.type) || row.state != OutboxPending || id == saveHoldId) return false
+      if (row.host != endpoint || !PromptTypes.contains(row.type) || row.state != OutboxPending || id == saveHoldId) return false
       dao.replaceOutbox(row.copy(argsJson = args(row)))
       true
     }

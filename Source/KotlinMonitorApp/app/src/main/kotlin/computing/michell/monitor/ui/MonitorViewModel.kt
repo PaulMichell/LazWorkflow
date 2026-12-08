@@ -9,6 +9,7 @@ package computing.michell.monitor.ui
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import computing.michell.monitor.MonitorWatchService
@@ -23,6 +24,7 @@ import computing.michell.monitor.ui.model.MonitorLink
 import computing.michell.monitor.ui.model.MonitorUi
 import computing.michell.monitor.ui.model.PlanRow
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,12 +43,13 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
   private val session = MonitorSession(application)
   private val uiState = MutableStateFlow(MonitorUi(disconnected = true, linkKind = MonitorLink.Unpaired))
+  private var draftRevision = 0L
   private val prompts = PromptController(
     application,
     viewModelScope,
     preferences,
     draftOf = { uiState.value.draft },
-    storeDraft = { text -> uiState.update { it.copy(draft = text) } }
+    storeDraft = ::storeDraft
   )
   val ui: StateFlow<MonitorUi> = uiState.asStateFlow()
   private val tabState = MutableStateFlow(AppTab.Conversation)
@@ -75,7 +78,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val cacheBackToList = MutableStateFlow(false)
   private val dao = session.database.monitor()
   private val pinnedIds = preferences.getStringSet(PinnedKey, emptySet()).orEmpty().toMutableSet()
-  private var keepDraft = true
+  private var submittingPrompt = false
+  val offerNewPrompt = MutableStateFlow(false)
   private var editingCommandId = ""
   private var reviewedId = ""
   private var saveCommandId = ""
@@ -256,37 +260,96 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   fun selectConversation(@Suppress("UNUSED_PARAMETER") id: String) {}
 
   fun changePrompt(text: String, selectionStart: Int, selectionEnd: Int) {
-    keepDraft = true
     prompts.changePrompt(text, selectionStart, selectionEnd, uiState.value.pendingPrompt)
   }
 
-  fun sendOrSteer() {
+  private fun storeDraft(text: String) {
+    draftRevision += 1
+    offerNewPrompt.value = false
+    uiState.update { it.copy(draft = text) }
+  }
+
+  fun sendOrSteer() = submitPrompt(asNew = false)
+
+  fun answerNewPrompt(send: Boolean) {
+    if (!offerNewPrompt.value) return
+    offerNewPrompt.value = false
+    if (send) submitPrompt(asNew = true)
+  }
+
+  private fun submitPrompt(asNew: Boolean) {
+    if (submittingPrompt || offerNewPrompt.value) return
     val state = uiState.value
     val text = state.draft.trim()
     if (text.isEmpty()) return
-    val steer = state.view.canSteer && !state.disconnected && editingCommandId.isEmpty()
+    val sender = session.promptSender()
+    if (sender == null) {
+      holdNotice.value = "No desktop is ready. Your draft is still here."
+      return
+    }
+    val revision = draftRevision
     val editing = editingCommandId
-    editingCommandId = ""
-    keepDraft = false
-    uiState.update { it.copy(draft = "") }
+    val editQueued = editing.isNotEmpty() && !asNew
+    val steer = editing.isEmpty() && !asNew && state.view.canSteer && !state.disconnected
     val mode = pendingMode.ifEmpty { state.view.mode }
-    viewModelScope.launch(Dispatchers.IO) {
-      if (steer) session.steerPrompt(text)
-      else if (editing.isEmpty() || !session.editQueued(editing, text)) session.sendPrompt(text, mode)
-      publish()
+    val enqueue = !editQueued && !steer
+    holdNotice.value = ""
+    submittingPrompt = true
+    viewModelScope.launch {
+      try {
+        val outcome = withContext(Dispatchers.IO) {
+          when {
+            editQueued -> if (sender.editPrompt(editing, text)) null else ""
+            steer -> sender.steerFailure(text)
+            else -> {
+              sender.recordSend(text, mode)
+              null
+            }
+          }
+        }
+        when {
+          outcome == null && draftRevision == revision -> {
+            editingCommandId = ""
+            storeDraft("")
+          }
+          outcome == "" && draftRevision == revision -> offerNewPrompt.value = true
+          outcome == "" -> holdNotice.value = "The queued message can no longer be edited."
+          outcome != null -> holdNotice.value = outcome
+        }
+        if (enqueue) {
+          // Room owns the prompt even if starting delivery fails.
+          submittingPrompt = false
+          viewModelScope.launch(Dispatchers.IO) {
+            try {
+              sender.flushPrompts()
+            } catch (error: CancellationException) {
+              throw error
+            } catch (error: Exception) {
+              Log.w("RemoteMonitor", "Could not start queued delivery", error)
+            }
+          }
+        }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        Log.w("RemoteMonitor", "Could not submit prompt", error)
+        holdNotice.value = if (steer) "Steering could not be confirmed. Your draft is still here."
+          else "Could not save the message on this phone. Your draft is still here."
+      } finally {
+        submittingPrompt = false
+      }
     }
   }
 
   fun editPending(id: String) {
     val mark = uiState.value.pendingPrompts.firstOrNull { it.id == id && it.editable } ?: return
     editingCommandId = id
-    keepDraft = true
-    uiState.update { it.copy(draft = mark.text) }
+    storeDraft(mark.text)
   }
 
   fun deletePending(id: String) {
     viewModelScope.launch(Dispatchers.IO) {
-      if (session.deleteQueued(id) && editingCommandId == id) editingCommandId = ""
+      session.deleteQueued(id)
       publish()
     }
   }
@@ -450,7 +513,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       if (connection is LinkState.Connected) reviewedId = ""
       uiState.update { current ->
         shown.copy(
-          draft = if (keepDraft) current.draft else "",
+          draft = current.draft,
           settingsOpen = current.settingsOpen,
           showThinking = current.showThinking,
           showTools = current.showTools
