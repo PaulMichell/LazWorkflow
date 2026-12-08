@@ -2,11 +2,50 @@ package computing.michell.monitor.data
 
 /* DAO insert, replace by id, and ordered query on JVM SQLite (c) 2026 Michell Computing. */
 
+import androidx.sqlite.execSQL
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MonitorDaoTest {
+  @Test
+  fun versionThreeMigrationKeepsQueuedPromptsAndTreatsCachedTextAsUnverified() {
+    val file = File.createTempFile("monitor-migration-", ".db")
+    val driver = JdbcSqliteDriver()
+    try {
+      val original = openMonitorDatabase(file.absolutePath, driver, allowMainThread = true)
+      try {
+        val dao = original.monitor()
+        dao.replaceHost(host("10.0.0.8:56122"))
+        dao.replaceConversation(conversation("c-old", updatedAt = 1, title = "Chat"))
+        dao.replaceTurn(turn("t-0", index = 0, prompt = "ask"))
+        dao.replaceItem(item("i-0", ordinal = 0, title = "cached text").copy(revision = 7, bodyRevision = 6))
+        dao.replaceOutbox(outbox("pending", createdAt = 2, type = "send"))
+      } finally {
+        original.close()
+      }
+      // Version 3 has the same tables and indexes without the body revision column.
+      driver.open(file.absolutePath).use { connection ->
+        connection.execSQL("ALTER TABLE item DROP COLUMN bodyRevision")
+        connection.execSQL("PRAGMA user_version = 3")
+      }
+      val upgraded = openMonitorDatabase(file.absolutePath, driver, allowMainThread = true)
+      try {
+        val dao = upgraded.monitor()
+        val item = requireNotNull(dao.item("i-0"))
+        assertEquals("cached text", item.body)
+        assertEquals(7L, item.revision)
+        assertNull(item.bodyRevision)
+        assertEquals(OutboxPending, dao.outboxItem("pending")?.state)
+      } finally {
+        upgraded.close()
+      }
+    } finally {
+      file.delete()
+    }
+  }
+
   @Test
   fun rowsInsertReplaceByIdAndQueryInOrder() {
     val database = openTestDatabase()

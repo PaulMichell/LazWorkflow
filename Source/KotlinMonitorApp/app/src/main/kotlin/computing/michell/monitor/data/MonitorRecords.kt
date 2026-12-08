@@ -96,9 +96,11 @@ data class ItemRow(
   val toolName: String,
   val body: String,
   val revision: Long,
-  val epoch: String,
+  val epoch: String, // Host epoch of the downloaded body.
   val byteLength: Long,
-  val durationMs: Int = 0
+  val durationMs: Int = 0,
+  // Null means the cached body has no verified revision, including rows migrated from version 3.
+  val bodyRevision: Long? = null
 )
 
 @Entity(

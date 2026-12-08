@@ -346,13 +346,115 @@ class SyncEngineTest {
   }
 
   @Test
+  fun aNewBlockKeepsTheBodyFetchedBeforeItsOutline() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    val first = HostTurn("t-live", 0, "", "", "first", "first body", 1, "done")
+    val second = first.copy(itemId = "second", body = "second body", state = "running")
+    var blocks = listOf(first)
+    withEngine(host, dispatcher = liveBlocks(host, { blocks })) { fixture, _ ->
+      fixture.followMs = 0
+      host.live = liveBlock(first, 1)
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      blocks = listOf(first, second)
+      host.live = liveBlock(second, 2)
+      val pulse = host.pulse(rev = 2)
+      fixture.onPulse(pulse)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("first body", "second body"), shownLiveBodies(fixture, pulse))
+      assertEquals(listOf(0, 1), fixture.databaseItems("t-live").map { it.ordinal })
+    }
+  }
+
+  @Test
+  fun anOutlinePreservesTheDownloadedRevisionAndAnOlderLiveBlockCanStillBeRetried() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    var now = 0L
+    var missNextTail = false
+    val first = HostTurn("t-live", 0, "", "", "first", "old body", 1, "running")
+    val updated = first.copy(body = "new body", revision = 2, state = "done")
+    val second = first.copy(itemId = "second", body = "second body")
+    var blocks = listOf(first)
+    withEngine(host, retryClock = { now }, dispatcher = liveBlocks(host, { blocks }) { id ->
+      (missNextTail && id == first.itemId).also { if (it) missNextTail = false }
+    }) { fixture, _ ->
+      fixture.followMs = 0
+      host.live = liveBlock(first, 1)
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+
+      blocks = listOf(updated)
+      missNextTail = true
+      host.live = liveBlock(updated, 2)
+      fixture.onPulse(host.pulse(rev = 2))
+      assertTrue(fixture.awaitIdle())
+      val stale = fixture.databaseItems("t-live").single()
+      assertEquals(2L, stale.revision)
+      assertEquals(1L, stale.bodyRevision)
+      assertEquals("old body", stale.body)
+
+      blocks = listOf(updated, second)
+      host.live = liveBlock(second, 3)
+      val pulse = host.pulse(rev = 3)
+      fixture.onPulse(pulse)
+      assertTrue(fixture.awaitIdle())
+      now = 1_000L
+      fixture.engine.onHeartbeat(host.epoch, 3)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("new body", "second body"), shownLiveBodies(fixture, pulse))
+      assertEquals(2L, fixture.databaseItems("t-live").first().bodyRevision)
+    }
+  }
+
+  @Test
+  fun aSameLengthRewriteFetchesTheWholeBodyEvenWhenItsSuffixMatches() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    val old = HostTurn("t-live", 0, "", "", "rewritten", "a" + "x".repeat(64), 1, "running")
+    val rewritten = old.copy(body = "b" + "x".repeat(64), revision = 2)
+    var current = old
+    val fromValues = mutableListOf<String?>()
+    val dispatcher = liveBlocks(host, { listOf(current) })
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val url = request.requestUrl
+        if (url?.encodedPath == "/v4/items/rewritten") {
+          val from = url.queryParameter("from")
+          fromValues += from
+          if (from == "65") return MockResponse().setBody(
+            """{"id":"rewritten","rev":2,"state":"running","total_bytes":65,"start":65,"text":""}"""
+          )
+        }
+        return dispatcher.dispatch(request)
+      }
+    }) { fixture, _ ->
+      fixture.followMs = 0
+      host.live = liveBlock(old, 1)
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      current = rewritten
+      host.live = liveBlock(rewritten, 2)
+      val pulse = host.pulse(rev = 2)
+      fixture.onPulse(pulse)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("0", "0"), fromValues)
+      assertEquals(listOf(rewritten.body), shownLiveBodies(fixture, pulse))
+    }
+  }
+
+  @Test
   fun aUtf8TailIsStoredAtTheReturnedBoundary() {
     assertEquals("café", mergeTail("caf", 3, "é"))
     assertFalse(bodyPositionMatches(4, 10))
     val host = scriptHost()
     host.turns.clear()
     host.turnCount = 0
-    host.live = LiveView("t-live", 0, 2, "item-a", "answer", "running", 4, 5)
+    host.live = LiveView("t-live", 0, 2, "item-a", "answer", "running", 4, 66)
     val database = openTestDatabase()
     val server = MockWebServer()
     val client = testClient()
@@ -362,7 +464,9 @@ class SyncEngineTest {
       dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat", current = true).copy(host = "desk", turnCount = 0))
       dao.replaceTurn(turn("t-live", index = 0, prompt = "ask", conversationId = "c1", host = "desk").copy(etag = "", outcome = LiveTurnOutcome))
       val prefix = "a".repeat(65)
-      dao.replaceItem(item("item-a", ordinal = 0, title = "Answer", turnId = "t-live").copy(body = prefix, byteLength = 65, epoch = "e1"))
+      dao.replaceItem(item("item-a", ordinal = 0, title = "Answer", turnId = "t-live").copy(
+        body = prefix, byteLength = 65, epoch = "e1", bodyRevision = 3
+      ))
       server.dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
           val path = request.path.orEmpty()
@@ -640,6 +744,31 @@ class SyncEngineTest {
   }
 }
 
+private fun liveBlock(block: HostTurn, outlineRev: Long): LiveView =
+  LiveView(block.id, block.index, outlineRev, block.itemId, "answer", block.state, block.revision, block.body.toByteArray().size.toLong())
+
+private fun liveBlocks(host: ScriptHost, blocks: () -> List<HostTurn>, missBody: (String) -> Boolean = { false }): Dispatcher =
+  object : Dispatcher() {
+    override fun dispatch(request: RecordedRequest): MockResponse {
+      val path = request.requestUrl?.encodedPath.orEmpty()
+      if (path == "/v4/turns/t-live") {
+        val items = blocks().joinToString(",") { block ->
+          """{"id":${js(block.itemId)},"kind":"answer","state":${js(block.state)},"rev":${block.revision},"bytes":${block.body.toByteArray().size}}"""
+        }
+        return MockResponse().setBody("""{"id":"t-live","live":true,"prompt":"ask","items":[$items]}""")
+      }
+      val block = blocks().firstOrNull { path == "/v4/items/${it.itemId}" } ?: return host.serve(request)
+      if (missBody(block.itemId)) return MockResponse().setResponseCode(503)
+      return MockResponse().setBody(
+        """{"id":${js(block.itemId)},"rev":${block.revision},"state":${js(block.state)},"total_bytes":${block.body.toByteArray().size},"start":0,"text":${js(block.body)}}"""
+      )
+    }
+  }
+
+private fun shownLiveBodies(fixture: EngineFixture, pulse: String): List<String> =
+  projectMonitor(fixture.database.monitor(), pulse, LinkState.Connected(0), 0, true, assistantEndpoint = "desk")
+    .live?.blocks.orEmpty().filter { it.kind == "answer" }.map { it.body }
+
 private class EngineFixture(
   val engine: SyncEngine,
   val database: MonitorDatabase
@@ -792,7 +921,7 @@ private class ScriptHost {
       return """{"id":${js(turn.itemId)},"rev":${turn.revision},"state":${js(turn.state)},"total_bytes":${turn.body.toByteArray().size},"start":0,"text":${js(turn.body)}}"""
     }
     val row = live?.takeIf { it.itemId == id } ?: return null
-    return """{"id":${js(row.itemId)},"rev":${row.itemRev},"state":${js(row.state)},"total_bytes":${row.bytes},"start":0,"text":"tail"}"""
+    return """{"id":${js(row.itemId)},"rev":${row.itemRev},"state":${js(row.state)},"total_bytes":4,"start":0,"text":"tail"}"""
   }
 
   private fun turnJson(id: String, bodies: Boolean): String? {
