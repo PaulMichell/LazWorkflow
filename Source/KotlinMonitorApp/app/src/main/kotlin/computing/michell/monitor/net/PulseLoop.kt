@@ -73,7 +73,8 @@ data class PulseMessage(
   val rev: Long,
   val json: String,
   val at: Long,
-  val receivedAtMs: Long = System.currentTimeMillis()
+  val receivedAtMs: Long = System.currentTimeMillis(),
+  val requestedAtNanos: Long = System.nanoTime()
 )
 
 sealed class PulseFetch {
@@ -156,6 +157,9 @@ class PulseLoop(
   val state: StateFlow<LinkState> = states.asStateFlow()
   private val pulseFlow = MutableSharedFlow<PulseMessage>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   val pulses: SharedFlow<PulseMessage> = pulseFlow.asSharedFlow()
+  // Commands also need a fresh snapshot when the desktop's revision hasn't changed.
+  private val commandSnapshotsFlow = MutableStateFlow<PulseMessage?>(null)
+  val commandSnapshots: StateFlow<PulseMessage?> = commandSnapshotsFlow.asStateFlow()
 
   @Volatile var intervalMs: Long = PulseIntervalDefaultMs
 
@@ -292,6 +296,7 @@ class PulseLoop(
         if (!running) return@synchronized null
         Triple(generation, nudges, PulseQuery(rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token))
       } ?: continue
+      val requestedAt = System.nanoTime()
       val result = try {
         source.fetch(query) { call ->
           synchronized(gate) {
@@ -314,7 +319,7 @@ class PulseLoop(
         val accepted = if (checked is PulseFetch.Ok &&
           (checked.epoch in retiredEpochs || (checked.epoch == epoch && checked.rev < rev))) PulseFetch.Status(502)
         else checked
-        apply(clock.now(), accepted).also { signalChange() }
+        apply(clock.now(), accepted, requestedAt).also { signalChange() }
       } ?: continue
       clock.delayUntil(waitUntil) { nudges != seen || !running || !scope.isActive }
     }
@@ -335,22 +340,21 @@ class PulseLoop(
     }
   }
 
-  private fun apply(now: Long, result: PulseFetch): Long? {
+  private fun apply(now: Long, result: PulseFetch, requestedAt: Long): Long? {
     when (result) {
       is PulseFetch.Ok -> {
         failureIndex = 0
         awaitingChange = false
-        if (epoch.isNotEmpty() && result.epoch == epoch && result.rev == rev) {
-          states.value = LinkState.Connected(now)
-          return null
-        }
+        val changed = epoch.isEmpty() || result.epoch != epoch || result.rev != rev
         if (result.epoch != epoch) {
           if (epoch.isNotEmpty()) retiredEpochs.add(epoch)
           epoch = result.epoch
         }
         rev = result.rev
         states.value = LinkState.Connected(now)
-        pulseFlow.tryEmit(PulseMessage(epoch, rev, result.json, now))
+        val message = PulseMessage(epoch, rev, result.json, now, requestedAtNanos = requestedAt)
+        commandSnapshotsFlow.value = message
+        if (changed) pulseFlow.tryEmit(message)
         return null
       }
       is PulseFetch.Unauthorized -> {

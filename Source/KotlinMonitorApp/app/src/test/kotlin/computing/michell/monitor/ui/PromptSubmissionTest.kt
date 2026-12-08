@@ -34,6 +34,9 @@ class PromptSubmissionTest {
 
         server.enqueue(MockResponse().setBody("""{"state":"done"}"""))
         server.enqueue(MockResponse().setBody("""{"state":"accepted","turn_id":"t-1"}"""))
+        // On an idle reconnect the latest snapshot arrives before the link wakes the drain.
+        sender.onPulse("""{"epoch":"e","rev":1,"status":{"can_send":true},"conversation":{"id":"c","title":"","etag":"","turn_count":0},"live":null,"plan":{"path":"","etag":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}""")
+        assertEquals(0, server.requestCount)
         sender.noteLink(true)
         assertEquals(2, server.requestCount)
         assertFalse(sender.editPrompt(id, "late edit"))

@@ -4,11 +4,8 @@ package computing.michell.monitor.net
 
    Every action is written down with one id, then sent. Stop, steer, stop
    plan and approval go straight to the network and fail visibly if the link
-   is down. A prompt is posted as soon as the link is up. It does not wait for
-   a pulse to say can_send. The next prompt waits until that turn has finished.
-   A 409 unsaved_edits asks the save question and resends the same id. A 409
-   busy waits for the next can_send. A queued prompt can be edited or deleted
-   until it is sent. */
+   is down. One drain owns prompt POSTs and retries uncertain replies with
+   the original command id when the host is ready. */
 
 import computing.michell.monitor.data.HostRow
 import computing.michell.monitor.data.MonitorDatabase
@@ -51,41 +48,32 @@ class CommandSender(
   private val clock: () -> Long = { System.currentTimeMillis() },
   private val newId: () -> String = { UUID.randomUUID().toString() },
   private val onSaveQuestion: (SaveQuestion) -> Unit = {},
-  private val onResult: (CommandResult) -> Unit = {}
+  private val onResult: (CommandResult) -> Unit = {},
+  private val dispatchDrain: (() -> Unit) -> Unit = { it() }
 ) {
-  @Volatile var linkUp: Boolean = true
+  @Volatile private var connected = true
+  var linkUp: Boolean
+    get() = connected
+    set(up) = noteLink(up)
 
   private val dao = database.monitor()
   private val lock = ReentrantLock()
   private var canSend = false
-  private var pulseGeneration = 0
-  private var acceptedGeneration = -1
-  private var awaitingTurn: String? = null
-  /** A send started before this pulse must not be treated as missed by the pulse already opening. */
-  private var sparePulse = false
-  private var pulsePump = false
-  private var saveHoldId: String? = null
-  private var busyHold = false
-  private var posting = false
+  private var pulseRequestedAt: Long? = null
+  private var readyAfter: Long? = null
+  private var promptSaveId: String? = null
+  private val planSaveIds = mutableSetOf<String>()
+  private var draining = false
   private var ticks = 0L
 
-  init {
-    recoverInterrupted()
-  }
-
-  /** A process death must not leave a prompt stuck in Sending. */
-  private fun recoverInterrupted() {
-    lock.withLock {
-      dao.outboxForAssistant(endpoint).filter { it.state == OutboxSending }.forEach { row ->
-        dao.replaceOutbox(row.copy(state = OutboxPending))
-      }
-    }
-  }
-
-  /** A reconnect must try the outbox. Setting the flag alone does not. */
   fun noteLink(up: Boolean) {
-    lock.withLock { linkUp = up }
-    if (up) pump()
+    val reconnected = lock.withLock {
+      val changed = connected != up
+      connected = up
+      if (!up) canSend = false
+      changed && up
+    }
+    if (reconnected) flushPrompts()
   }
 
   fun send(text: String, mode: String = ""): String = enqueue("send", textArgs(text, false, mode))
@@ -125,7 +113,7 @@ class CommandSender(
   fun deletePrompt(id: String): Boolean {
     return lock.withLock {
       val row = dao.outboxItem(id) ?: return false
-      if (!PromptTypes.contains(row.type) || id == saveHoldId) return false
+      if (!PromptTypes.contains(row.type) || id == promptSaveId) return false
       if (row.state != OutboxPending && row.state != OutboxSent) return false
       dao.deleteOutbox(id)
       true
@@ -134,41 +122,35 @@ class CommandSender(
 
   fun confirmSave(id: String) {
     val held = lock.withLock {
-      if (saveHoldId != id) return
+      if (promptSaveId != id && id !in planSaveIds) return
       val row = dao.outboxItem(id) ?: return
-      val args = savedArgs(row)
-      dao.replaceOutbox(row.copy(argsJson = args, state = OutboxPending, lastError = ""))
-      saveHoldId = null
-      row.copy(argsJson = args, state = OutboxPending)
+      val updated = row.copy(argsJson = savedArgs(row), state = OutboxPending, lastError = "")
+      dao.replaceOutbox(updated)
+      if (promptSaveId == id) promptSaveId = null else planSaveIds.remove(id)
+      updated
     }
-    if (held.type == "run_plan") resend(held) else pump()
+    if (held.type == "run_plan") resend(held) else flushPrompts()
   }
 
   fun declineSave(id: String) {
-    lock.withLock {
-      if (saveHoldId != id) return
+    val type = lock.withLock {
+      if (promptSaveId != id && id !in planSaveIds) return
+      val row = dao.outboxItem(id) ?: return
       dao.deleteOutbox(id)
-      saveHoldId = null
+      if (promptSaveId == id) promptSaveId = null else planSaveIds.remove(id)
+      row.type
     }
-    report(CommandResult(id, "send", false, "declined", "unsaved_edits", "The prompt was not sent.", ""))
+    report(CommandResult(id, type, false, "declined", "unsaved_edits", "The prompt was not sent.", ""))
+    flushPrompts()
   }
 
-  fun onPulse(json: String) {
-    val root = parseJson(json)
-    val status = root?.field("status")
-    val live = parsePulse(json)?.liveTurnId
+  fun onPulse(json: String, requestedAt: Long = System.nanoTime()) {
+    val pulse = parsePulse(json) ?: return
     lock.withLock {
-      pulseGeneration += 1
-      canSend = status?.bool("can_send") ?: false
-      if (canSend) busyHold = false
-      releaseFinishedTurn(live)
-      pulsePump = true
+      pulseRequestedAt = requestedAt
+      canSend = parseJson(json)?.field("status")?.bool("can_send") == true && pulse.liveTurnId == null
     }
-    try {
-      pump()
-    } finally {
-      pulsePump = false
-    }
+    flushPrompts()
   }
 
   private fun enqueue(type: String, argsJson: String): String {
@@ -179,7 +161,20 @@ class CommandSender(
 
   fun recordSend(text: String, mode: String): String = recordPrompt("send", textArgs(text, false, mode))
 
-  fun flushPrompts() = pump()
+  fun flushPrompts() {
+    lock.withLock {
+      if (draining || !readyToClaim()) return
+      draining = true
+    }
+    dispatchDrain(::drain)
+  }
+
+  private fun readyToClaim(): Boolean {
+    if (!linkUp || !canSend || promptSaveId != null) return false
+    val after = readyAfter ?: return true
+    val requestedAt = pulseRequestedAt ?: return false
+    return requestedAt - after > 0
+  }
 
   private fun recordPrompt(type: String, argsJson: String): String {
     val id = newId()
@@ -216,36 +211,50 @@ class CommandSender(
     if (answer != null) applyAnswer(row, answer, queued = false, holdSave = true)
   }
 
-  private fun pump() {
-    val row = lock.withLock {
-      if (posting || saveHoldId != null || awaitingTurn != null || busyHold || !linkUp) return
-      val next = dao.outboxForAssistant(endpoint).firstOrNull { PromptTypes.contains(it.type) && it.state == OutboxPending } ?: return
-      dao.replaceOutbox(next.copy(state = OutboxSending))
-      posting = true
-      next
-    }
-    try {
-      val mode = parseJson(row.argsJson)?.text("mode").orEmpty()
-      if (row.type == "send" && mode.isNotEmpty()) {
-        val modeAnswer = postMode(row, mode)
-        if (modeAnswer == null) {
-          lock.withLock { posting = false }
+  private fun drain() {
+    while (true) {
+      val row = lock.withLock {
+        val next = if (readyToClaim()) dao.outboxForAssistant(endpoint).firstOrNull {
+          it.type in PromptTypes && (it.state == OutboxPending || it.state == OutboxSending)
+        } else null
+        if (next == null) {
+          draining = false
           return
         }
-        if (modeAnswer.code !in 200..299) {
-          applyAnswer(row, modeAnswer, queued = true, holdSave = false)
-          return
+        dao.replaceOutbox(next.copy(state = OutboxSending))
+        next
+      }
+      try {
+        postPrompt(row)
+      } catch (error: Exception) {
+        lock.withLock {
+          waitForFreshReadiness()
+          dao.outboxItem(row.commandId)?.let {
+            dao.replaceOutbox(it.copy(lastError = error.message ?: "The send did not finish."))
+          }
         }
       }
-      val answer = post(row, retryReset = true)
-      if (answer != null) applyAnswer(row, answer, queued = true, holdSave = false)
-      else lock.withLock { posting = false }
-    } catch (error: Exception) {
-      lock.withLock {
-        posting = false
-        dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = error.message ?: "failed")) }
+    }
+  }
+
+  private fun postPrompt(row: OutboxRow) {
+    val mode = parseJson(row.argsJson)?.text("mode").orEmpty()
+    if (row.type == "send" && mode.isNotEmpty()) {
+      val modeAnswer = postMode(row, mode)
+      if (modeAnswer == null) return
+      if (modeAnswer.code !in 200..299) {
+        applyAnswer(row, modeAnswer, queued = true, holdSave = false)
+        return
       }
     }
+    if (!linkUp) return
+    val answer = post(row, retryReset = true)
+    if (answer != null) applyAnswer(row, answer, queued = true, holdSave = false)
+  }
+
+  // A pulse already in flight could still describe the desktop before this POST.
+  private fun waitForFreshReadiness() {
+    readyAfter = System.nanoTime()
   }
 
   /** Mode is recorded on the prompt. A failed change does not send that prompt. */
@@ -261,8 +270,9 @@ class CommandSender(
         http = client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
         if (attempt >= 2) {
           lock.withLock {
+            waitForFreshReadiness()
             dao.outboxItem(sendRow.commandId)?.let {
-              dao.replaceOutbox(it.copy(state = OutboxPending, lastError = error.message ?: "The link reset."))
+              dao.replaceOutbox(it.copy(lastError = error.message ?: "The link reset."))
             }
           }
           return null
@@ -285,7 +295,8 @@ class CommandSender(
         if (!retryReset || attempt >= 2) {
           if (retryReset) {
             lock.withLock {
-              dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = last)) }
+              waitForFreshReadiness()
+              dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(lastError = last)) }
             }
           } else {
             fail(row, "The link is down.")
@@ -317,8 +328,7 @@ class CommandSender(
     val message = parsed?.text("message").orEmpty()
     if (answer.code == 409 && reason == "unsaved_edits" && (queued || holdSave)) {
       lock.withLock {
-        posting = false
-        saveHoldId = row.commandId
+        if (queued) promptSaveId = row.commandId else planSaveIds.add(row.commandId)
         dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = reason)) }
       }
       onSaveQuestion(SaveQuestion(row.commandId, row.type, parseJson(row.argsJson)?.text("text").orEmpty()))
@@ -326,8 +336,7 @@ class CommandSender(
     }
     if (answer.code == 409 && reason == "busy" && queued) {
       lock.withLock {
-        posting = false
-        busyHold = true
+        waitForFreshReadiness()
         dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxPending, lastError = reason)) }
       }
       return
@@ -335,39 +344,28 @@ class CommandSender(
     if (answer.code !in 200..299) {
       if (queued) {
         lock.withLock {
-          posting = false
           dao.outboxItem(row.commandId)?.let {
             dao.replaceOutbox(it.copy(state = OutboxFailed, lastError = reason.ifEmpty { answer.code.toString() }))
           }
         }
         report(CommandResult(row.commandId, row.type, false, "failed", reason, message, ""))
-        pump()
       } else {
         fail(row, message.ifEmpty { reason.ifEmpty { "The command was refused." } })
       }
       return
     }
     lock.withLock {
-      posting = false
-      dao.outboxItem(row.commandId)?.let { dao.replaceOutbox(it.copy(state = OutboxSent, lastError = "")) }
-      if (queued && state != "done") {
-        awaitingTurn = turnId.ifEmpty { row.commandId }
-        acceptedGeneration = pulseGeneration
-        sparePulse = !pulsePump
+      if (queued) {
+        waitForFreshReadiness()
+        // Replay provisional replies with the same UUID. The host finds the live
+        // or stored turn by its client_command_id.
+        if (state != "done" && turnId.isEmpty()) return
+      }
+      dao.outboxItem(row.commandId)?.let {
+        dao.replaceOutbox(it.copy(state = OutboxSent, lastError = ""))
       }
     }
     report(CommandResult(row.commandId, row.type, true, state.ifEmpty { "done" }, "", message, turnId))
-    if (queued && state == "done") pump()
-  }
-
-  private fun releaseFinishedTurn(liveTurnId: String?) {
-    val waiting = awaitingTurn ?: return
-    if (pulseGeneration <= acceptedGeneration) return
-    if (sparePulse) {
-      sparePulse = false
-      return
-    }
-    if (liveTurnId != waiting) awaitingTurn = null
   }
 
   private fun fail(row: OutboxRow, message: String) {
@@ -380,7 +378,7 @@ class CommandSender(
   private fun rewrite(id: String, args: (OutboxRow) -> String): Boolean {
     return lock.withLock {
       val row = dao.outboxItem(id) ?: return false
-      if (row.host != endpoint || !PromptTypes.contains(row.type) || row.state != OutboxPending || id == saveHoldId) return false
+      if (row.host != endpoint || !PromptTypes.contains(row.type) || row.state != OutboxPending || id == promptSaveId) return false
       dao.replaceOutbox(row.copy(argsJson = args(row)))
       true
     }

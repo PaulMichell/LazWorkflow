@@ -22,7 +22,6 @@ import computing.michell.monitor.net.monitorEndpoint
 import computing.michell.monitor.net.OccupiedMessage
 import computing.michell.monitor.net.pulseRetryDelayMs
 import computing.michell.monitor.net.PulseLoop
-import computing.michell.monitor.net.PulseMessage
 import computing.michell.monitor.net.httpPulseSource
 import computing.michell.monitor.net.SyncEngine
 import computing.michell.monitor.net.WifiRoute
@@ -40,7 +39,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.channels.Channel
 import okhttp3.HttpUrl
 import java.util.concurrent.atomic.AtomicReference
 
@@ -251,9 +249,11 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
-    val sender = CommandSender(database, http.commands, url, endpoint, token, onSaveQuestion = { question ->
-      scope.launch { onSaveQuestion(question) }
-    })
+    val sender = CommandSender(
+      database, http.commands, url, endpoint, token,
+      onSaveQuestion = { question -> scope.launch { onSaveQuestion(question) } },
+      dispatchDrain = { drain -> scope.launch(Dispatchers.IO) { drain() } }
+    )
     sender.noteLink(false)
     created.useToken(token)
     loop = created
@@ -276,11 +276,10 @@ class MonitorSession(private val application: Application) : AutoCloseable {
       commands = sender
       paired = true
     }) return
-    val commandPulses = Channel<PulseMessage>(Channel.CONFLATED)
     scope.launch {
       created.state.collect { state ->
         if (!owned(attempt) {
-          sender.linkUp = state is LinkState.Connected
+          if (created.state.value !is LinkState.Connected) sender.noteLink(false)
           linkState.value = state
           when (state) {
             LinkState.Unpaired -> {
@@ -308,16 +307,21 @@ class MonitorSession(private val application: Application) : AutoCloseable {
           seenState.value = message.receivedAtMs
           pulseState.value = message.json
           connectingState.value = false
-          commandPulses.trySend(message)
           WatchBridge.publish(message.json)
           engine.onPulse(message.json)
         }) return@collect
       }
     }
-    scope.launch(Dispatchers.IO) {
-      for (message in commandPulses) {
-        if (!owned(attempt) {}) break
-        if (created.state.value is LinkState.Connected) sender.onPulse(message.json)
+    scope.launch {
+      created.commandSnapshots.collect { message ->
+        if (message == null) return@collect
+        owned(attempt) {
+          val state = created.state.value
+          if (state is LinkState.Connected && state.at == message.at) {
+            sender.onPulse(message.json, message.requestedAtNanos)
+            sender.noteLink(true)
+          }
+        }
       }
     }
     created.start()
@@ -335,7 +339,7 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   private fun detach() {
     synchronized(publication) {
       publicationId += 1
-      commands?.linkUp = false
+      commands?.noteLink(false)
       commands = null
       connectingState.value = false
       pulseState.value = ""

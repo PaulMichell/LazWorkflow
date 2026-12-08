@@ -31,6 +31,27 @@ import org.junit.Test
 
 class PulseLoopTest {
   @Test
+  fun idleReconnectRefreshesCommandReadinessAtTheSameRevision() {
+    val source = script(okPulse("e", 1), PulseFetch.Reset, okPulse("e", 1))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("reconnect scheduled") { scheduledRetry(loop, clock, 2, source.calls) }
+      val before = checkNotNull(loop.commandSnapshots.value)
+      clock.advanceTo(1_000L)
+      await("same-revision command snapshot") { loop.commandSnapshots.value !== before }
+      val after = checkNotNull(loop.commandSnapshots.value)
+      assertEquals(before.epoch, after.epoch)
+      assertEquals(before.rev, after.rev)
+      assertTrue(after.requestedAtNanos - before.requestedAtNanos > 0)
+      assertEquals(before, loop.pulses.replayCache.single())
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
   fun a503ATimeoutAndAResetEachRetryOnTheSchedule() {
     val source = script(PulseFetch.Status(503), PulseFetch.TimedOut, PulseFetch.Reset, okPulse("e", 1))
     val clock = VirtualClock()

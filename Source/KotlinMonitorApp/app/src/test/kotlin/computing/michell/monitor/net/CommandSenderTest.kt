@@ -5,11 +5,13 @@ package computing.michell.monitor.net
    (c) 2026 Michell Computing. */
 
 import computing.michell.monitor.data.OutboxFailed
-import computing.michell.monitor.data.OutboxPending
 import computing.michell.monitor.data.OutboxSending
 import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.data.openTestDatabase
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -135,7 +137,7 @@ class CommandSenderTest {
   }
 
   @Test
-  fun aPromptIsPostedWithoutWaitingForCanSend() {
+  fun aPromptWaitsForCanSendButStopDoesNot() {
     val types = ArrayList<String>()
     withSender(dispatcher = object : Dispatcher() {
       override fun dispatch(request: RecordedRequest): MockResponse {
@@ -145,9 +147,94 @@ class CommandSenderTest {
     }) { sender, server, _ ->
       sender.onPulse(pulse(canSend = false, live = null))
       sender.send("waiting")
-      assertEquals(1, server.requestCount)
+      assertEquals(0, server.requestCount)
       sender.stop()
-      assertEquals(listOf("send", "stop"), types)
+      assertEquals(listOf("stop"), types)
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf("stop", "send"), types)
+    }
+  }
+
+  @Test
+  fun stopAndApprovalCannotReleaseAnOutstandingPromptClaim() {
+    val promptArrived = CountDownLatch(1)
+    val finishPrompt = CountDownLatch(1)
+    val started = mutableListOf<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val raw = request.body.readUtf8()
+        if (jsonType(raw) != "send") return MockResponse().setBody("""{"state":"done"}""")
+        val id = jsonId(raw)
+        val first = synchronized(started) {
+          started.add(id)
+          started.size == 1
+        }
+        if (first) {
+          promptArrived.countDown()
+          check(finishPrompt.await(10, TimeUnit.SECONDS))
+        }
+        return MockResponse().setBody("""{"state":"done","turn_id":"turn-$id"}""")
+      }
+    }) { sender, server, database ->
+      sender.noteLink(false)
+      val first = sender.send("first")
+      val second = sender.send("second")
+      sender.onPulse(pulse(canSend = true, live = null))
+      val reconnect = thread { sender.noteLink(true) }
+      val staleRequest = System.nanoTime()
+      try {
+        assertTrue(promptArrived.await(10, TimeUnit.SECONDS))
+        assertEquals(OutboxSending, database.monitor().outboxItem(first)?.state)
+        sender.stop()
+        sender.approval("tool-1", "allow")
+        sender.onPulse(pulse(canSend = true, live = null), staleRequest)
+        assertEquals(3, server.requestCount)
+      } finally {
+        finishPrompt.countDown()
+        reconnect.join(10_000L)
+      }
+      assertFalse(reconnect.isAlive)
+      sender.onPulse(pulse(canSend = true, live = null), staleRequest)
+      assertEquals(3, server.requestCount)
+      sender.onPulse(pulse(canSend = false, live = "turn-$first"))
+      assertEquals(3, server.requestCount)
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf(first, second), started)
+    }
+  }
+
+  @Test
+  fun lostFinalReplyAndProvisionalReceiptKeepTheSameHeadUntilTheHostFindsItsTurn() {
+    val commands = mutableListOf<String>()
+    val turnsByClientCommandId = linkedMapOf<String, String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val id = jsonId(request.body.readUtf8())
+        commands.add(id)
+        val turn = turnsByClientCommandId.getOrPut(id) { "turn-${turnsByClientCommandId.size + 1}" }
+        return when (commands.size) {
+          1 -> MockResponse().setBody("""{"state":"done","turn_id":"$turn"}""")
+            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+          2 -> MockResponse().setBody("""{"state":"accepted"}""")
+          else -> MockResponse().setBody("""{"state":"done","turn_id":"$turn"}""")
+        }
+      }
+    }) { sender, server, database ->
+      sender.noteLink(false)
+      val first = sender.send("first")
+      val second = sender.send("second")
+      sender.onPulse(pulse(canSend = true, live = null))
+      sender.noteLink(true)
+      assertEquals(listOf(first, first), commands)
+      assertEquals(OutboxSending, database.monitor().outboxItem(first)?.state)
+      sender.onPulse(pulse(canSend = false, live = "turn-1"))
+      assertEquals(2, server.requestCount)
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf(first, first, first), commands)
+      assertEquals(OutboxSent, database.monitor().outboxItem(first)?.state)
+      sender.onPulse(pulse(canSend = true, live = null))
+      assertEquals(listOf(first, first, first, second), commands)
+      assertEquals(listOf(first, second), turnsByClientCommandId.keys.toList())
     }
   }
 
@@ -245,7 +332,7 @@ class CommandSenderTest {
       val row = database.monitor().outboxItem(id)
       database.monitor().replaceOutbox(row!!.copy(state = OutboxSending))
       val resumed = CommandSender(database, client, server.url("/"), "desk", clock = { 2_000L })
-      assertEquals(OutboxPending, database.monitor().outboxItem(id)?.state)
+      assertEquals(OutboxSending, database.monitor().outboxItem(id)?.state)
       resumed.linkUp = true
       resumed.onPulse(pulse(canSend = true, live = null))
       assertEquals(1, server.requestCount)
