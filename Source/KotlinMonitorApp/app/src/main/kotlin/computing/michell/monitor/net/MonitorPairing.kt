@@ -4,6 +4,7 @@ package computing.michell.monitor.net
 
 import android.os.Build
 import android.util.Log
+import computing.michell.monitor.protocol.jsonQuote
 import java.io.IOException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -36,7 +37,7 @@ internal suspend fun requestPairing(
   client: OkHttpClient, url: HttpUrl, code: String, clientId: String, presentedPin: () -> String
 ): EndpointPairing {
   val model = runCatching { Build.MODEL }.getOrNull().orEmpty()
-  val body = """{"code":${jsonString(code)},"client_id":${jsonString(clientId)},"client_name":${jsonString(model)}}"""
+  val body = """{"code":${jsonQuote(code)},"client_id":${jsonQuote(clientId)},"client_name":${jsonQuote(model)}}"""
   val request = Request.Builder().url(url.newBuilder().addPathSegments("v4/pair").build())
     .post(body.toRequestBody("application/json".toMediaType())).build()
   return exchange(client, request) { response, json ->

@@ -29,6 +29,24 @@ import org.junit.Test
 
 class CommandSenderTest {
   @Test
+  fun commandSenderPostsThePascalControlCharacterFixture() {
+    val prompt = "prefix\t\n\r\"\\ \u00e9\u6f22\ud83d\udca1 " + (0..31).map(Int::toChar).joinToString("") + " suffix"
+    val fixture = generateSequence(java.io.File(".").canonicalFile) { it.parentFile }
+      .map { java.io.File(it, "Tests/Fixtures/Monitor/v4/request-send-controls.json") }
+      .first { it.isFile }.readText().trimEnd()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse =
+        MockResponse().setBody("""{"state":"done","turn_id":"turn-1"}""")
+    }) { sender, server, _ ->
+      sender.onPulse(pulse(canSend = true, live = null))
+      val id = sender.send(prompt)
+      val request = server.takeRequest(5, TimeUnit.SECONDS) ?: error("No send request")
+      assertEquals("/v4/commands", request.path)
+      assertEquals(fixture.replace("control-fixture", id), request.body.readUtf8())
+    }
+  }
+
+  @Test
   fun threePromptsQueuedOfflineAreSentInOrderOneAtATime() {
     val bodies = ArrayList<String>()
     val inFlight = AtomicInteger()

@@ -598,6 +598,34 @@ Begin
   Host.Free;
 End;
 
+Procedure TestAndroidPromptFixture;
+Var
+  Host: TPlanHost;
+  Fixture: TStringList;
+  Expected, Answer: String;
+  Index, Status: Integer;
+Begin
+  Expected := 'prefix'#9#10#13'"\ '#$C3#$A9#$E6#$BC#$A2#$F0#$9F#$92#$A1' ';
+  For Index := 0 To 31 Do
+    Expected := Expected + Chr(Index);
+  Expected := Expected + ' suffix';
+  Host := TPlanHost.Create;
+  Fixture := TStringList.Create;
+  SetMonitorCommandHost(Host);
+  ResetMonitorCommands;
+  Try
+    Fixture.LoadFromFile('Tests/Fixtures/Monitor/v4/request-send-controls.json');
+    ServeMonitorCommand(Fixture.Text, Status, Answer);
+    Check('Android prompt reaches the Pascal host byte for byte', (Status = 200) And (Host.Sends = 1) And
+      (Host.Order = 'send:' + Expected + ';'));
+  Finally
+    SetMonitorCommandHost(Nil);
+    ResetMonitorCommands;
+    Fixture.Free;
+    Host.Free;
+  End;
+End;
+
 Begin
   FailCount := 0;
   TestOneSend;
@@ -613,6 +641,7 @@ Begin
   TestThrowingHandler;
   TestRetirementDuringHandler;
   TestOldGeneration;
+  TestAndroidPromptFixture;
   ResetMonitorCommands;
   SetMonitorCommandHost(Nil);
   If FailCount = 0 Then

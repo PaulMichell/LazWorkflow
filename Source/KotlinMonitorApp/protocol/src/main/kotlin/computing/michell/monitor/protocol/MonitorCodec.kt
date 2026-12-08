@@ -17,7 +17,8 @@ fun jsonQuote(value: String): String {
       '\t' -> out.append("\\t")
       '\n' -> out.append("\\n")
       '\r' -> out.append("\\r")
-      else -> out.append(ch)
+      '\u000c' -> out.append("\\f")
+      else -> if (ch < ' ') out.append("\\u").append(ch.code.toString(16).padStart(4, '0')) else out.append(ch)
     }
   }
   out.append('"')
@@ -146,6 +147,8 @@ private class MonitorJsonParser(private val text: String) {
       out.append(when (escaped) {
         '"', '\\', '/' -> escaped
         'b' -> '\b'
+        'f' -> '\u000c'
+        'u' -> text.substring(at, at + 4).toInt(16).toChar().also { at += 4 }
         't' -> '\t'
         'n' -> '\n'
         'r' -> '\r'

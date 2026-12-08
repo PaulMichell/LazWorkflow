@@ -14,6 +14,8 @@ import computing.michell.monitor.data.OutboxPending
 import computing.michell.monitor.data.OutboxRow
 import computing.michell.monitor.data.OutboxSending
 import computing.michell.monitor.data.OutboxSent
+import computing.michell.monitor.protocol.jsonQuote
+import computing.michell.monitor.protocol.monitorCommandRequest
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -88,7 +90,7 @@ class CommandSender(
 
   fun stop(): String = actNow("stop", "{}")
 
-  fun steer(text: String): String = actNow("steer", """{"text":${jsonString(text)}}""")
+  fun steer(text: String): String = actNow("steer", """{"text":${jsonQuote(text)}}""")
 
   fun steerFailure(text: String): String? {
     val row = dao.outboxItem(steer(text))
@@ -104,7 +106,7 @@ class CommandSender(
   fun insertTask(taskId: String, note: String): String = actNow("insert_task", taskArgs(taskId, note, false))
 
   fun approval(toolId: String, decision: String): String {
-    return actNow("approval", """{"tool_id":${jsonString(toolId)},"decision":${jsonString(decision)}}""")
+    return actNow("approval", """{"tool_id":${jsonQuote(toolId)},"decision":${jsonQuote(decision)}}""")
   }
 
   fun approvalFailure(toolId: String, decision: String): String? {
@@ -113,7 +115,7 @@ class CommandSender(
       ?: "The decision was not confirmed."
   }
 
-  fun setMode(mode: String): String = actNow("set_mode", """{"mode":${jsonString(mode)}}""")
+  fun setMode(mode: String): String = actNow("set_mode", """{"mode":${jsonQuote(mode)}}""")
 
   fun editPrompt(id: String, text: String): Boolean = rewrite(id) { row ->
     val task = row.type == "run_task"
@@ -298,7 +300,7 @@ class CommandSender(
 
   /** Mode is recorded on the prompt. A failed change does not send that prompt. */
   private fun postMode(sendRow: OutboxRow, mode: String): HttpAnswer? {
-    val modeRow = OutboxRow(sendRow.commandId + ":mode", endpoint, "set_mode", """{"mode":${jsonString(mode)}}""", 0, OutboxPending, "")
+    val modeRow = OutboxRow(sendRow.commandId + ":mode", endpoint, "set_mode", """{"mode":${jsonQuote(mode)}}""", 0, OutboxPending, "")
     var attempt = 0
     var http = client
     while (true) {
@@ -349,7 +351,7 @@ class CommandSender(
   }
 
   private fun execute(row: OutboxRow, http: OkHttpClient): HttpAnswer {
-    val body = """{"id":${jsonString(row.commandId)},"type":${jsonString(row.type)},"args":${row.argsJson}}"""
+    val body = monitorCommandRequest(row.commandId, row.type, row.argsJson)
     val builder = Request.Builder().url(baseUrl.newBuilder().addPathSegments("v4/commands").build())
       .header("Connection", "close").post(body.toRequestBody(JsonMedia))
     if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
@@ -456,12 +458,12 @@ class CommandSender(
 private data class HttpAnswer(val code: Int, val body: String)
 
 private fun textArgs(text: String, saveFirst: Boolean, mode: String = ""): String {
-  val modeJson = if (mode.isEmpty()) "" else ""","mode":${jsonString(mode)}"""
-  return """{"text":${jsonString(text)},"save_first":$saveFirst$modeJson}"""
+  val modeJson = if (mode.isEmpty()) "" else ""","mode":${jsonQuote(mode)}"""
+  return """{"text":${jsonQuote(text)},"save_first":$saveFirst$modeJson}"""
 }
 
 private fun taskArgs(taskId: String, note: String, saveFirst: Boolean): String {
-  return """{"task_id":${jsonString(taskId)},"note":${jsonString(note)},"save_first":$saveFirst}"""
+  return """{"task_id":${jsonQuote(taskId)},"note":${jsonQuote(note)},"save_first":$saveFirst}"""
 }
 
 private fun planArgs(saveFirst: Boolean): String = """{"save_first":$saveFirst}"""
@@ -473,19 +475,4 @@ private fun savedArgs(row: OutboxRow): String {
     "run_plan" -> planArgs(true)
     else -> textArgs(parsed?.text("text").orEmpty(), true, parsed?.text("mode").orEmpty())
   }
-}
-
-internal fun jsonString(text: String): String {
-  val out = StringBuilder("\"")
-  for (ch in text) {
-    when (ch) {
-      '\\' -> out.append("\\\\")
-      '"' -> out.append("\\\"")
-      '\n' -> out.append("\\n")
-      '\r' -> out.append("\\r")
-      else -> out.append(ch)
-    }
-  }
-  out.append('"')
-  return out.toString()
 }
