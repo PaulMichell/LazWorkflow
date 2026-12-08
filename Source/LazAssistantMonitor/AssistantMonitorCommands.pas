@@ -61,18 +61,23 @@ Uses
   SyncObjs, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorPulse, AssistantMonitorCodec;
 
 Type
+  TCommandState = (csUnused, csPending, csCompleted);
+  TCommandRetry = (crNone, crReady, crSave);
+
   TCommandRecord = Record
-    Id: String;
+    Id, Kind, Answer: String;
     Status: Integer;
-    Answer: String;
-    Used: Boolean;
+    State: TCommandState;
+    Retry: TCommandRetry;
   End;
 
   TCommandJob = Class
-    Kind, CommandId, Text, ConversationId, PlanPath, Title, TaskId, Note, ModeText, ToolId, Decision: String;
+    Kind, CommandId, Text, ConversationId, PlanPath, Title, TaskId, Note, ModeText: String;
     SaveFirst: Boolean;
     SectionIndex: Integer;
-    Priority: Boolean;
+    Status: Integer;
+    Answer: String;
+    ReceiptIndex: Integer;
     Generation: QWord;
     Event: PRTLEvent;
     Refs: Integer;
@@ -209,75 +214,54 @@ Begin
   Result := (Kind = 'stop') Or (Kind = 'steer') Or (Kind = 'stop_plan') Or (Kind = 'approval');
 End;
 
-Function IsIdempotent(Const Kind: String): Boolean;
-Begin
-  Result := (Kind = 'stop') Or (Kind = 'stop_plan') Or (Kind = 'approval');
-End;
-
 Function UsesStoreIdentity(Const Kind: String): Boolean;
 Begin
   Result := (Kind = 'send') Or (Kind = 'run_task');
 End;
 
-Procedure Remember(Const CommandId: String; Status: Integer; Const Answer: String);
+Function FindReceipt(Const CommandId: String): Integer;
 Var
   Index: Integer;
 Begin
-  If CommandId = '' Then
-    Exit;
-  For Index := 0 To MonitorCommandTableLimit - 1 Do
-    If CommandTable[Index].Used And (CommandTable[Index].Id = CommandId) Then
-      Begin
-        CommandTable[Index].Status := Status;
-        CommandTable[Index].Answer := Answer;
-        Exit;
-      End;
-  Index := CommandTableNext;
-  CommandTable[Index].Used := True;
-  CommandTable[Index].Id := CommandId;
+  For Index := 0 To High(CommandTable) Do
+    If (CommandTable[Index].State <> csUnused) And (CommandTable[Index].Id = CommandId) Then
+      Exit(Index);
+  Result := -1;
+End;
+
+Function FindReceiptSlot: Integer;
+Var
+  Offset, Index: Integer;
+Begin
+  For Offset := 0 To High(CommandTable) Do
+    Begin
+      Index := (CommandTableNext + Offset) Mod MonitorCommandTableLimit;
+      If CommandTable[Index].State <> csPending Then
+        Begin
+          CommandTableNext := (Index + 1) Mod MonitorCommandTableLimit;
+          Exit(Index);
+        End;
+    End;
+  Result := -1;
+End;
+
+Procedure StoreAnswer(Index, Status: Integer; Const Answer: String; Retry: TCommandRetry);
+Begin
   CommandTable[Index].Status := Status;
   CommandTable[Index].Answer := Answer;
-  CommandTableNext := (CommandTableNext + 1) Mod MonitorCommandTableLimit;
+  CommandTable[Index].Retry := Retry;
+  CommandTable[Index].State := csCompleted;
 End;
 
-Function Recall(Const CommandId: String; Out Status: Integer; Out Answer: String): Boolean;
-Var
-  Index: Integer;
+Function CommandRetry(Const Kind: String; SaveFirst: Boolean; Const HostAnswer: TMonitorHostAnswer): TCommandRetry;
 Begin
-  Result := False;
-  Status := 0;
-  Answer := '';
-  If CommandId = '' Then
+  Result := crNone;
+  If HostAnswer.Ok Then
     Exit;
-  For Index := 0 To MonitorCommandTableLimit - 1 Do
-    If CommandTable[Index].Used And (CommandTable[Index].Id = CommandId) Then
-      Begin
-        Status := CommandTable[Index].Status;
-        Answer := CommandTable[Index].Answer;
-        Exit(True);
-      End;
-End;
-
-Function StoredAnswerRetries(Const Kind, Answer: String): Boolean;
-Begin
-  Result := UsesStoreIdentity(Kind) And ((Pos('"reason":"busy"', Answer) > 0) Or (Pos('"reason":"unsaved_edits"', Answer) > 0));
-End;
-
-Procedure Forget(Const CommandId: String);
-Var
-  Index: Integer;
-Begin
-  If CommandId = '' Then
-    Exit;
-  For Index := 0 To MonitorCommandTableLimit - 1 Do
-    If CommandTable[Index].Used And (CommandTable[Index].Id = CommandId) Then
-      CommandTable[Index].Used := False;
-End;
-
-Function RetryableIdentity(Const Kind: String; Const HostAnswer: TMonitorHostAnswer): Boolean;
-Begin
-  Result := UsesStoreIdentity(Kind) And (Not HostAnswer.Ok) And
-    ((HostAnswer.Reason = '') Or (HostAnswer.Reason = 'busy') Or (HostAnswer.Reason = 'unsaved_edits'));
+  If (HostAnswer.Reason = 'unsaved_edits') And (Not SaveFirst) And (UsesStoreIdentity(Kind) Or (Kind = 'run_plan')) Then
+    Exit(crSave);
+  If UsesStoreIdentity(Kind) And ((HostAnswer.Reason = '') Or (HostAnswer.Reason = 'busy')) Then
+    Result := crReady;
 End;
 
 Procedure AdvanceMonitorCommandGeneration;
@@ -290,19 +274,32 @@ Begin
     Inc(CommandGeneration);
     CommandTableNext := 0;
     For Index := 0 To MonitorCommandTableLimit - 1 Do
-      CommandTable[Index].Used := False;
+      CommandTable[Index] := Default(TCommandRecord);
   Finally
     LeaveCriticalSection(CommandLock);
   End;
 End;
 
 Procedure RegisterMonitorCommandTurn(Const CommandId, TurnId: String);
+Var
+  Index: Integer;
 Begin
   If (Trim(CommandId) = '') Or (Trim(TurnId) = '') Then
     Exit;
   EnterCriticalSection(CommandLock);
   Try
-    Remember(CommandId, 200, DoneJson('done', TurnId));
+    Index := FindReceipt(CommandId);
+    If Index < 0 Then
+      Begin
+        Index := FindReceiptSlot;
+        If Index < 0 Then
+          Exit;
+        CommandTable[Index] := Default(TCommandRecord);
+        CommandTable[Index].Id := CommandId;
+      End;
+    { The running job publishes its reply, including the turn ID, when it finishes. }
+    If CommandTable[Index].State <> csPending Then
+      StoreAnswer(Index, 200, DoneJson('done', TurnId), crNone);
   Finally
     LeaveCriticalSection(CommandLock);
   End;
@@ -310,20 +307,20 @@ End;
 
 Function LookupMonitorCommandTurn(Const CommandId: String; Out TurnId: String): Boolean;
 Var
-  Status: Integer;
+  Index: Integer;
   Answer: String;
   Data: TJSONData;
 Begin
   TurnId := '';
-  Result := False;
   EnterCriticalSection(CommandLock);
   Try
-    Result := Recall(CommandId, Status, Answer);
+    Index := FindReceipt(CommandId);
+    If (Index < 0) Or (CommandTable[Index].State <> csCompleted) Or (CommandTable[Index].Status <> 200) Then
+      Exit(False);
+    Answer := CommandTable[Index].Answer;
   Finally
     LeaveCriticalSection(CommandLock);
   End;
-  If Not Result Or (Status <> 200) Then
-    Exit(False);
   Data := Nil;
   Try
     Data := GetJSON(Answer);
@@ -361,67 +358,69 @@ Procedure TCommandJob.Execute;
 Var
   Host: TMonitorCommandHost;
   HostAnswer: TMonitorHostAnswer;
-  Status: Integer;
-  Answer: String;
-  CurrentGeneration: QWord;
+  ReplyStatus: Integer;
+  ReplyAnswer: String;
+  Retry: TCommandRetry;
+  Current: Boolean;
 Begin
   EnterCriticalSection(CommandLock);
   Try
-    CurrentGeneration := CommandGeneration;
+    Current := CommandGeneration = Generation;
+    Host := CommandHost;
   Finally
     LeaveCriticalSection(CommandLock);
   End;
-  If CurrentGeneration <> Generation Then
+  If Current And (AssistantModalDepth > 0) Then
     Begin
-      EnterCriticalSection(CommandLock);
-      Try
-        If Assigned(Event) Then
-          RTLEventSetEvent(Event);
-      Finally
-        LeaveCriticalSection(CommandLock);
-      End;
-      Release;
+      TThread.ForceQueue(Nil, @Execute);
       Exit;
     End;
-  If AssistantModalDepth > 0 Then
-    Begin
-      TThread.Queue(Nil, @Execute);
-      Exit;
-    End;
-  Host := CommandHost;
-  HostAnswer := Default(TMonitorHostAnswer);
-  If Not Assigned(Host) Then
-    Begin
-      Status := 503;
-      Answer := ErrorJson('no_session', 'The assistant window is closed.');
-    End
-  Else
-    Case Kind Of
-      'send': HostAnswer := Host.Send(Text, SaveFirst, CommandId);
-      'steer': HostAnswer := Host.Steer(Text);
-      'stop': HostAnswer := Host.Stop;
-      'stop_plan': HostAnswer := Host.StopPlan;
-      'set_mode': HostAnswer := Host.SetMode(ModeText);
-      'new_conversation': HostAnswer := Host.NewConversation;
-      'select_conversation': HostAnswer := Host.SelectConversation(ConversationId);
-      'select_plan': HostAnswer := Host.SelectPlan(PlanPath);
-      'new_plan': HostAnswer := Host.NewPlan(Title);
-      'close_plan': HostAnswer := Host.ClosePlan;
-      'run_plan': HostAnswer := Host.RunPlan(SaveFirst);
-      'work_on_plan': HostAnswer := Host.WorkOnPlan(SectionIndex);
-      'run_task': HostAnswer := Host.RunTask(TaskId, Note, SaveFirst, CommandId);
-      'insert_task': HostAnswer := Host.InsertTask(TaskId, Note);
+  Retry := crNone;
+  Try
+    If Not Current Or (Not Assigned(Host)) Then
+      Begin
+        ReplyStatus := 503;
+        ReplyAnswer := ErrorJson('no_session', 'The assistant window is closed.');
+        Retry := crReady;
+      End
     Else
-      HostAnswer := BusyAnswer('That command is not available.');
-    End;
-  If Assigned(Host) Then
-    Answer := AnswerFromHost(HostAnswer, Status);
-  If (Kind = 'stop') Or (Kind = 'stop_plan') Then
+      Begin
+        Case Kind Of
+          'send': HostAnswer := Host.Send(Text, SaveFirst, CommandId);
+          'steer': HostAnswer := Host.Steer(Text);
+          'stop': HostAnswer := Host.Stop;
+          'stop_plan': HostAnswer := Host.StopPlan;
+          'set_mode': HostAnswer := Host.SetMode(ModeText);
+          'new_conversation': HostAnswer := Host.NewConversation;
+          'select_conversation': HostAnswer := Host.SelectConversation(ConversationId);
+          'select_plan': HostAnswer := Host.SelectPlan(PlanPath);
+          'new_plan': HostAnswer := Host.NewPlan(Title);
+          'close_plan': HostAnswer := Host.ClosePlan;
+          'run_plan': HostAnswer := Host.RunPlan(SaveFirst);
+          'work_on_plan': HostAnswer := Host.WorkOnPlan(SectionIndex);
+          'run_task': HostAnswer := Host.RunTask(TaskId, Note, SaveFirst, CommandId);
+          'insert_task': HostAnswer := Host.InsertTask(TaskId, Note);
+        Else
+          HostAnswer := BusyAnswer('That command is not available.');
+        End;
+        ReplyAnswer := AnswerFromHost(HostAnswer, ReplyStatus);
+        Retry := CommandRetry(Kind, SaveFirst, HostAnswer);
+      End;
+  Except
+    On Error: Exception Do
+      Begin
+        ReplyStatus := 500;
+        ReplyAnswer := ErrorJson('failed', Error.Message);
+      End;
+  End;
+  If Current And ((Kind = 'stop') Or (Kind = 'stop_plan')) Then
     SetMonitorCommandStopPending(False);
   EnterCriticalSection(CommandLock);
   Try
-    If (Not IsIdempotent(Kind)) Or RetryableIdentity(Kind, HostAnswer) Then
-      Remember(CommandId, Status, Answer);
+    Status := ReplyStatus;
+    Answer := ReplyAnswer;
+    If CommandGeneration = Generation Then
+      StoreAnswer(ReceiptIndex, Status, Answer, Retry);
     If Assigned(Event) Then
       RTLEventSetEvent(Event);
   Finally
@@ -493,10 +492,10 @@ Var
   Data: TJSONData;
   Root, Args: TJSONObject;
   Kind, CommandId, TurnId, Decision: String;
-  Job: TCommandJob;
-  Host: TMonitorCommandHost;
+  Job, QueuedJob: TCommandJob;
   Wake: PRTLEvent;
-  AcceptedGeneration: QWord;
+  Index: Integer;
+  Priority, SaveFirst: Boolean;
 Begin
   Result := True;
   Status := 400;
@@ -525,112 +524,132 @@ Begin
         Answer := ErrorJson('protocol', 'That command type is not available.');
         Exit;
       End;
-    If Kind = 'approval' Then
+    Decision := LowerCase(Trim(JsonText(Args, 'decision')));
+    If (Kind = 'approval') And (Decision <> 'allow') And (Decision <> 'deny') Then
       Begin
-        Decision := LowerCase(Trim(JsonText(Args, 'decision')));
-        If (Decision <> 'allow') And (Decision <> 'deny') Then
-          Begin
-            Answer := ErrorJson('protocol', 'The approval decision was not understood.');
-            Exit;
-          End;
-        If Not ApplyApprovalAnswer(Trim(JsonText(Args, 'tool_id')), Decision = 'allow') Then
-          Begin
-            Status := 409;
-            Answer := ErrorJson('protocol', 'That approval is no longer waiting.');
-            Exit;
-          End;
-        Status := 200;
-        Answer := DoneJson('done', '');
-      End;
-    Host := CommandHost;
-    If UsesStoreIdentity(Kind) And Assigned(Host) And Host.KnownTurn(CommandId, TurnId) Then
-      Begin
-        Status := 200;
-        Answer := DoneJson('done', TurnId);
-        EnterCriticalSection(CommandLock);
-        Try
-          Remember(CommandId, Status, Answer);
-        Finally
-          LeaveCriticalSection(CommandLock);
-        End;
+        Answer := ErrorJson('protocol', 'The approval decision was not understood.');
         Exit;
       End;
-    If Not IsIdempotent(Kind) Then
-      Begin
-        EnterCriticalSection(CommandLock);
-        Try
-          If Recall(CommandId, Status, Answer) Then
-            Begin
-              If Not StoredAnswerRetries(Kind, Answer) Then
-                Exit;
-              Forget(CommandId);
-            End;
-          Remember(CommandId, 200, DoneJson('accepted', ''));
-          AcceptedGeneration := CommandGeneration;
-        Finally
-          LeaveCriticalSection(CommandLock);
-        End;
-      End;
-    If Not Assigned(Host) And (Kind <> 'approval') Then
-      Begin
-        Status := 503;
-        Answer := ErrorJson('no_session', 'The assistant window is closed.');
-        Exit;
-      End;
-    Job := TCommandJob.Create;
-    Job.Kind := Kind;
-    Job.CommandId := CommandId;
-    Job.Text := JsonText(Args, 'text');
-    Job.SaveFirst := JsonBool(Args, 'save_first');
-    Job.ConversationId := JsonText(Args, 'id');
-    Job.PlanPath := JsonText(Args, 'path');
-    Job.Title := JsonText(Args, 'title');
-    Job.TaskId := JsonText(Args, 'task_id');
-    Job.Note := JsonText(Args, 'note');
-    Job.ModeText := JsonText(Args, 'mode');
-    Job.ToolId := JsonText(Args, 'tool_id');
-    Job.Decision := Decision;
-    Job.SectionIndex := 0;
-    If Assigned(Args) And Assigned(Args.Find('section')) Then
-      Job.SectionIndex := Args.Get('section', 0);
-    Job.Priority := IsPriority(Kind);
-    EnterCriticalSection(CommandLock);
+    SaveFirst := JsonBool(Args, 'save_first');
+    Priority := IsPriority(Kind);
+    Job := Nil;
     Try
-      If IsIdempotent(Kind) Then
-        AcceptedGeneration := CommandGeneration;
-      Job.Generation := AcceptedGeneration;
-    Finally
-      LeaveCriticalSection(CommandLock);
-    End;
-    Job.Refs := 1;
-    If (Kind = 'stop') Or (Kind = 'stop_plan') Then
-      SetMonitorCommandStopPending(True);
-    If Job.Priority Then
-      Begin
-        TThread.Queue(Nil, @Job.Execute);
-        Status := 200;
-        Answer := DoneJson('accepted', '');
-        Exit;
-      End;
-    Job.Event := RTLEventCreate;
-    InterlockedIncrement(Job.Refs);
-    TThread.Queue(Nil, @Job.Execute);
-    RTLEventWaitFor(Job.Event, MonitorCommandWaitMs);
-    EnterCriticalSection(CommandLock);
-    Try
-      If Not Recall(CommandId, Status, Answer) Then
+      If Kind <> 'approval' Then
         Begin
-          Status := 200;
-          Answer := DoneJson('accepted', '');
+          Job := TCommandJob.Create;
+          Job.Kind := Kind;
+          Job.CommandId := CommandId;
+          Job.Text := JsonText(Args, 'text');
+          Job.SaveFirst := SaveFirst;
+          Job.ConversationId := JsonText(Args, 'id');
+          Job.PlanPath := JsonText(Args, 'path');
+          Job.Title := JsonText(Args, 'title');
+          Job.TaskId := JsonText(Args, 'task_id');
+          Job.Note := JsonText(Args, 'note');
+          Job.ModeText := JsonText(Args, 'mode');
+          If Assigned(Args) And Assigned(Args.Find('section')) Then
+            Job.SectionIndex := Args.Get('section', 0);
         End;
-      Wake := Job.Event;
-      Job.Event := Nil;
-    Finally
-      LeaveCriticalSection(CommandLock);
-    End;
-    If Assigned(Wake) Then
+
+      EnterCriticalSection(CommandLock);
+      Try
+        Index := FindReceipt(CommandId);
+        If Index >= 0 Then
+          Begin
+            If CommandTable[Index].State = csPending Then
+              Begin
+                Status := 200;
+                Answer := DoneJson('accepted', '');
+                Exit;
+              End;
+            If (CommandTable[Index].Retry = crNone) Or
+              ((CommandTable[Index].Kind <> '') And (CommandTable[Index].Kind <> Kind)) Or
+              ((CommandTable[Index].Retry = crSave) And (Not SaveFirst)) Then
+              Begin
+                Status := CommandTable[Index].Status;
+                Answer := CommandTable[Index].Answer;
+                Exit;
+              End;
+          End;
+        If UsesStoreIdentity(Kind) And Assigned(CommandHost) And CommandHost.KnownTurn(CommandId, TurnId) Then
+          Begin
+            Status := 200;
+            Answer := DoneJson('done', TurnId);
+            Exit;
+          End;
+        If (Kind <> 'approval') And (Not Assigned(CommandHost)) Then
+          Begin
+            Status := 503;
+            Answer := ErrorJson('no_session', 'The assistant window is closed.');
+            Exit;
+          End;
+        If Index < 0 Then
+          Index := FindReceiptSlot;
+        If Index < 0 Then
+          Begin
+            Status := 503;
+            Answer := ErrorJson('busy', 'The command queue is full.');
+            Exit;
+          End;
+        CommandTable[Index] := Default(TCommandRecord);
+        CommandTable[Index].Id := CommandId;
+        CommandTable[Index].Kind := Kind;
+        If Kind = 'approval' Then
+          Begin
+            If ApplyApprovalAnswer(Trim(JsonText(Args, 'tool_id')), Decision = 'allow') Then
+              Begin
+                Status := 200;
+                Answer := DoneJson('done', '');
+              End
+            Else
+              Begin
+                Status := 409;
+                Answer := ErrorJson('protocol', 'That approval is no longer waiting.');
+              End;
+            StoreAnswer(Index, Status, Answer, crNone);
+            Exit;
+          End;
+        Job.ReceiptIndex := Index;
+        Job.Generation := CommandGeneration;
+        Job.Refs := 1;
+        If Not Priority Then
+          Begin
+            Job.Event := RTLEventCreate;
+            Inc(Job.Refs);
+          End;
+        CommandTable[Index].State := csPending;
+      Finally
+        LeaveCriticalSection(CommandLock);
+      End;
+
+      If (Kind = 'stop') Or (Kind = 'stop_plan') Then
+        SetMonitorCommandStopPending(True);
+      QueuedJob := Job;
+      Job := Nil;
+      TThread.Queue(Nil, @QueuedJob.Execute);
+      Status := 200;
+      Answer := DoneJson('accepted', '');
+      If Priority Then
+        Exit;
+
+      RTLEventWaitFor(QueuedJob.Event, MonitorCommandWaitMs);
+      EnterCriticalSection(CommandLock);
+      Try
+        If QueuedJob.Status <> 0 Then
+          Begin
+            Status := QueuedJob.Status;
+            Answer := QueuedJob.Answer;
+          End;
+        Wake := QueuedJob.Event;
+        QueuedJob.Event := Nil;
+      Finally
+        LeaveCriticalSection(CommandLock);
+      End;
       RTLEventDestroy(Wake);
-    Job.Release;
+      QueuedJob.Release;
+    Finally
+      Job.Free;
+    End;
   Finally
     Root.Free;
   End;
@@ -638,22 +657,17 @@ End;
 
 Procedure SetMonitorCommandHost(Host: TMonitorCommandHost);
 Begin
-  CommandHost := Host;
-End;
-
-Procedure ResetMonitorCommands;
-Var
-  Index: Integer;
-Begin
-  SetMonitorCommandStopPending(False);
   EnterCriticalSection(CommandLock);
   Try
-    CommandTableNext := 0;
-    For Index := 0 To MonitorCommandTableLimit - 1 Do
-      CommandTable[Index].Used := False;
+    CommandHost := Host;
   Finally
     LeaveCriticalSection(CommandLock);
   End;
+End;
+
+Procedure ResetMonitorCommands;
+Begin
+  AdvanceMonitorCommandGeneration;
 End;
 
 Initialization

@@ -19,23 +19,25 @@ Var
 
 Type
   TFakeHost = Class(TMonitorCommandHost)
-    Sends, Stops: Integer;
+    Sends, Stops, PlanCalls, PlanRuns: Integer;
     StoredId, StoredTurn: String;
     Unsaved: Boolean;
     Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
     Function Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer; Override;
     Function Stop: TMonitorHostAnswer; Override;
+    Function RunPlan(SaveFirst: Boolean): TMonitorHostAnswer; Override;
   End;
 
   TSendThread = Class(TThread)
     Status: Integer;
-    Answer: String;
+    RequestBody, Answer: String;
     Procedure Execute; Override;
   End;
 
   TStopThread = Class(TThread)
     Elapsed: QWord;
-    Status: Integer;
+    Status, RepeatStatus: Integer;
+    RepeatAnswer: String;
     Procedure Execute; Override;
   End;
 
@@ -58,7 +60,7 @@ End;
 
 Function TFakeHost.Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer;
 Begin
-  If Unsaved Then
+  If Unsaved And (Not SaveFirst) Then
     Begin
       Result.Ok := False;
       Result.Reason := 'unsaved_edits';
@@ -82,8 +84,26 @@ Begin
   Result.TurnId := '';
 End;
 
+Function TFakeHost.RunPlan(SaveFirst: Boolean): TMonitorHostAnswer;
+Begin
+  Inc(PlanCalls);
+  Result := Default(TMonitorHostAnswer);
+  If Unsaved And (Not SaveFirst) Then
+    Begin
+      Result.Reason := 'unsaved_edits';
+      Exit;
+    End;
+  Inc(PlanRuns);
+  Result.Ok := True;
+End;
+
 Procedure TSendThread.Execute;
 Begin
+  If RequestBody <> '' Then
+    Begin
+      ServeMonitorCommand(RequestBody, Status, Answer);
+      Exit;
+    End;
   ServeMonitorCommand('{"id":"cmd-send","type":"send","args":{"text":"hello","save_first":false}}', Status, Answer);
   ServeMonitorCommand('{"id":"cmd-send","type":"send","args":{"text":"hello","save_first":false}}', Status, Answer);
 End;
@@ -97,6 +117,7 @@ Begin
   Started := GetTickCount64;
   ServeMonitorCommand('{"id":"cmd-stop","type":"stop","args":{}}', Status, Answer);
   Elapsed := GetTickCount64 - Started;
+  ServeMonitorCommand('{"id":"cmd-stop","type":"stop","args":{}}', RepeatStatus, RepeatAnswer);
 End;
 
 Function StopPending(Const Body: String): Boolean;
@@ -178,12 +199,15 @@ Begin
   Sleep(3000);
   Worker.WaitFor;
   Check('stop answers within 50 ms', (Worker.Status = 200) And (Worker.Elapsed <= 50));
+  Check('duplicate pending stop returns accepted', (Worker.RepeatStatus = 200) And (Pos('"accepted"', Worker.RepeatAnswer) > 0));
   ServeMonitorPulse('cmd', 'epoch-a', 0, 150, Status, Body);
   Check('pulse shows stop pending', StopPending(Body));
   CheckSynchronize(50);
   SetMonitorPulseEpoch('epoch-b');
   ServeMonitorPulse('cmd', 'epoch-a', 0, 150, Status, Body);
   Check('stop pending clears when the queued call runs', Not StopPending(Body));
+  ServeMonitorCommand('{"id":"cmd-stop","type":"stop","args":{}}', Status, Body);
+  Check('duplicate completed stop returns done', (Status = 200) And (Pos('"done"', Body) > 0) And (Host.Stops = 1));
   Worker.Free;
   Host.Free;
 End;
@@ -225,15 +249,51 @@ Begin
   PumpUntil(Worker);
   Check('unsaved does not start a turn', (Host.Sends = 0) And (Worker.Status = 409));
   Worker.Free;
-  Host.Unsaved := False;
   Worker := TSendThread.Create(True);
   Worker.FreeOnTerminate := False;
+  Worker.RequestBody := '{"id":"cmd-send","type":"send","args":{"text":"hello","save_first":true}}';
   Worker.Start;
   PumpUntil(Worker);
   Check('same id retries after unsaved', Host.Sends = 1);
   Check('retried id is done', (Worker.Status = 200) And (Pos('turn-1', Worker.Answer) > 0));
   Worker.Free;
   Host.Free;
+End;
+
+Procedure TestRunPlanReceipts;
+Const
+  RequestPlan = '{"id":"cmd-plan","type":"run_plan","args":{"save_first":false}}';
+  ConfirmPlan = '{"id":"cmd-plan","type":"run_plan","args":{"save_first":true}}';
+Var
+  Host: TFakeHost;
+  Status: Integer;
+  Answer, Receipt: String;
+Begin
+  SetMonitorCommandHost(Nil);
+  ResetMonitorCommands;
+  ServeMonitorCommand(RequestPlan, Status, Answer);
+  Check('missing host returns 503', (Status = 503) And (Pos('no_session', Answer) > 0));
+  ServeMonitorCommand(RequestPlan, Status, Answer);
+  Check('missing host does not reserve the id', Status = 503);
+
+  Host := TFakeHost.Create;
+  Try
+    Host.Unsaved := True;
+    SetMonitorCommandHost(Host);
+    ServeMonitorCommand(RequestPlan, Status, Receipt);
+    Check('same id reaches the available host', (Status = 409) And (Pos('unsaved_edits', Receipt) > 0));
+    ServeMonitorCommand(RequestPlan, Status, Answer);
+    Check('unconfirmed repeat replays the refusal', (Status = 409) And (Answer = Receipt) And
+      (Host.PlanCalls = 1) And (Host.PlanRuns = 0));
+    ServeMonitorCommand(ConfirmPlan, Status, Receipt);
+    Check('save confirmation runs the plan once', (Status = 200) And (Pos('"done"', Receipt) > 0) And (Host.PlanRuns = 1));
+    ServeMonitorCommand(ConfirmPlan, Status, Answer);
+    Check('repeated confirmation replays the completed reply', (Status = 200) And (Answer = Receipt) And
+      (Host.PlanCalls = 2) And (Host.PlanRuns = 1));
+  Finally
+    SetMonitorCommandHost(Nil);
+    Host.Free;
+  End;
 End;
 
 Procedure TestRegisteredTurn;
@@ -333,6 +393,7 @@ Begin
   TestStop;
   TestUnsavedAndUnknown;
   TestSameIdRetriesAfterUnsaved;
+  TestRunPlanReceipts;
   TestRegisteredTurn;
   TestPlanPromptDoesNotPaintThePlan;
   TestOldGeneration;

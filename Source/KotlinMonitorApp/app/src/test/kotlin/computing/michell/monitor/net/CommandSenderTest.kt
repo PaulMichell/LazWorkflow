@@ -286,6 +286,45 @@ class CommandSenderTest {
   }
 
   @Test
+  fun confirmingRunPlanSavePostsTheSameIdWithSaveFirst() {
+    val requests = mutableListOf<String>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val body = request.body.readUtf8()
+        requests.add(body)
+        return if (parseJson(body)?.field("args")?.bool("save_first") == true) {
+          MockResponse().setBody("""{"state":"done"}""")
+        } else {
+          MockResponse().setResponseCode(409).setBody("""{"reason":"unsaved_edits"}""")
+        }
+      }
+    }) { sender, _, database ->
+      val id = sender.runPlan()
+      sender.confirmSave(id)
+      assertEquals(listOf(id, id), requests.map(::jsonId))
+      assertEquals(OutboxSent, database.monitor().outboxItem(id)?.state)
+    }
+  }
+
+  @Test
+  fun decliningRunPlanSaveLeavesTheHostRefusalAsTheOnlyRequest() {
+    var question: SaveQuestion? = null
+    val results = mutableListOf<CommandResult>()
+    withSender(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse =
+        MockResponse().setResponseCode(409).setBody("""{"reason":"unsaved_edits"}""")
+    }, onSaveQuestion = { question = it }, onResult = results::add) { sender, server, database ->
+      val id = sender.runPlan()
+      assertEquals(SaveQuestion(id, "run_plan", ""), question)
+      sender.declineSave(id)
+      sender.confirmSave(id)
+      assertEquals(1, server.requestCount)
+      assertEquals(null, database.monitor().outboxItem(id))
+      assertEquals("declined", results.single().state)
+    }
+  }
+
+  @Test
   fun aBusyRefusalIsRetriedWithTheSameId() {
     val ids = ArrayList<String>()
     withSender(dispatcher = object : Dispatcher() {
@@ -379,6 +418,7 @@ private fun jsonType(body: String): String = parseJson(body)?.text("type").orEmp
 private fun withSender(
   dispatcher: Dispatcher,
   onSaveQuestion: (SaveQuestion) -> Unit = {},
+  onResult: (CommandResult) -> Unit = {},
   body: (CommandSender, MockWebServer, computing.michell.monitor.data.MonitorDatabase) -> Unit
 ) {
   val database = openTestDatabase()
@@ -386,7 +426,9 @@ private fun withSender(
   val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
   server.dispatcher = dispatcher
   server.start()
-  val sender = CommandSender(database, client, server.url("/"), "desk", clock = { 1_000L }, onSaveQuestion = onSaveQuestion)
+  val sender = CommandSender(
+    database, client, server.url("/"), "desk", clock = { 1_000L }, onSaveQuestion = onSaveQuestion, onResult = onResult
+  )
   try {
     body(sender, server, database)
   } finally {
