@@ -104,6 +104,23 @@ class MonitorScreenTest {
   }
 
   @Test
+  fun planActivityOmitsTheTotalAndKeepsTheActivityTimer() {
+    val engine = FakeEngine()
+    try {
+      val seen = parseMonitorTime(ServerTime)
+      engine.pulse(busy = true, activity = "Thinking…", liveId = null, itemKind = "thinking", seenAt = seen)
+      val ui = engine.project().copy(planRunning = true)
+      val phase = linkPhaseOf(ui.linkKind)
+      val fromPhase = ui.copy(view = ui.view.copy(phase = "Thinking… (1:23:45)"))
+      val fromStatus = ui.copy(view = ui.view.copy(phase = "", statusText = "Thinking… (1:23:45)"))
+      assertEquals("Thinking… 3:26", screenActivity(fromPhase, phase, seen, false))
+      assertEquals("Thinking… 3:26", screenActivity(fromStatus, phase, seen, false))
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
   fun eachChipStateComesFromTheLinkAndBusy() {
     val engine = FakeEngine()
     try {

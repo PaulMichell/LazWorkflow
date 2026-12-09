@@ -50,6 +50,7 @@ import computing.michell.monitor.ui.model.emptyView
 import computing.michell.monitor.ui.model.formatActivityClock
 import computing.michell.monitor.ui.model.ideLinkLive
 import computing.michell.monitor.ui.model.idleActivity
+import computing.michell.monitor.ui.model.stripPlanRunSuffix
 
 /** True while the pulse says the host is in a run. The screen ticks this locally. */
 fun screenClockRunning(ui: MonitorUi): Boolean {
@@ -67,7 +68,7 @@ fun screenActivity(ui: MonitorUi, phase: LinkPhase, nowMs: Long, pending: Boolea
     if (pending) return PhaseWaiting
     return idleActivity(ui.view.statusText)
   }
-  val activity = ui.view.phase.trim().ifEmpty { ui.view.statusText.trim() }
+  val activity = stripPlanRunSuffix(ui.view.phase).ifEmpty { stripPlanRunSuffix(ui.view.statusText) }
   if (activity.isEmpty()) return ""
   return activity + activityClock(ui.activityStartedMs, nowMs)
 }
