@@ -119,6 +119,120 @@ class ImageLoaderTest {
       commands.dispatcher.executorService.shutdownNow()
     }
   }
+
+  @Test
+  fun aValidImageIsCachedUnderTheAssistantKey() {
+    withLoader(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return MockResponse().setBody("PNG")
+      }
+    }) { loader, server, database ->
+      loader.load(listOf(want("pic-ok")))
+      assertTrue(loader.awaitIdle())
+      assertTrue(server.takeRequest().path.orEmpty().contains("/v4/images/pic-ok"))
+      val path = database.monitor().image("pic-ok")?.localPath.orEmpty()
+      assertEquals("PNG", File(path).readText())
+      assertTrue(path.contains("desk"))
+      assertTrue(cachedImageDisplaysOffline(File(path)))
+      assertEquals("", imageTileLabel(true, null, false, false))
+    }
+  }
+
+  @Test
+  fun anOversizedImageIsNotRetried() {
+    val body = """{"reason":"too_large","message":"That image is larger than 1 MiB."}"""
+    withLoader(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return MockResponse().setResponseCode(413).setBody(body)
+      }
+    }) { loader, server, _ ->
+      loader.load(listOf(want("huge")))
+      assertTrue(loader.awaitIdle())
+      assertEquals("That image is larger than 1 MiB.", loader.missingReason("huge"))
+      val fetched = server.requestCount
+      loader.load(listOf(want("huge")))
+      assertTrue(loader.awaitIdle())
+      assertEquals(fetched, server.requestCount)
+    }
+  }
+
+  @Test
+  fun aChangedEtagRetriesAMissingImage() {
+    withLoader(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return MockResponse().setResponseCode(404).setBody("""{"reason":"not_found","message":"gone"}""")
+      }
+    }) { loader, server, _ ->
+      loader.load(listOf(want("missing")))
+      assertTrue(loader.awaitIdle())
+      val fetched = server.requestCount
+      loader.load(listOf(want("missing")))
+      assertTrue(loader.awaitIdle())
+      assertEquals(fetched, server.requestCount)
+      loader.load(listOf(want("missing").copy(turnEtag = "etag-2")))
+      assertTrue(loader.awaitIdle())
+      assertEquals(fetched + 1, server.requestCount)
+    }
+  }
+
+  @Test
+  fun aCancelledDownloadIsNotMissingAndCanBeFetchedAgain() {
+    val started = CountDownLatch(1)
+    val calls = AtomicInteger()
+    withLoader(dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (calls.incrementAndGet() == 1) {
+          started.countDown()
+          return MockResponse().setHeadersDelay(5, TimeUnit.SECONDS).setBody("late")
+        }
+        return MockResponse().setBody("PNG")
+      }
+    }) { loader, _, database ->
+      loader.load(listOf(want("slow")))
+      assertTrue(started.await(2, TimeUnit.SECONDS))
+      loader.load(emptyList())
+      assertTrue(loader.awaitIdle())
+      assertEquals("", loader.missingReason("slow"))
+      loader.load(listOf(want("slow")))
+      assertTrue(loader.awaitIdle())
+      assertEquals("PNG", File(database.monitor().image("slow")!!.localPath).readText())
+    }
+  }
+
+  @Test
+  fun aCachedImageDisplaysWithNoSocket() {
+    withLoader { loader, server, database ->
+      val file = cachedImageFile(File(database.monitor().image("unused")?.localPath ?: "unused"), "desk", "pic-offline")
+      val stored = File.createTempFile("pic-offline", ".png")
+      stored.writeBytes(byteArrayOf(9, 8, 7))
+      database.monitor().replaceImage(ImageRow("pic-offline", "t1", "item", "offline.png", 3, stored.absolutePath, 1))
+      loader.load(listOf(want("pic-offline")))
+      assertTrue(loader.awaitIdle())
+      assertEquals(0, server.requestCount)
+      assertTrue(cachedImageDisplaysOffline(stored))
+      assertEquals("", imageTileLabel(true, loader.missingReason("pic-offline"), false, false))
+      file.delete()
+    }
+  }
+
+  @Test
+  fun deletingATurnDeletesItsImageFile() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      dao.replaceHost(host("10.0.0.8:56122"))
+      dao.replaceConversation(conversation("c1", 1, "Chat"))
+      dao.replaceTurn(turn("t1", 0, "prompt", "c1"))
+      val file = File.createTempFile("turn-image", ".png")
+      file.writeBytes(byteArrayOf(1))
+      dao.replaceImage(ImageRow("pic-gone", "t1", "item", "gone.png", 1, file.absolutePath, 1))
+      deleteCachedTurn(dao, "t1")
+      assertTrue(dao.turn("t1") == null)
+      assertTrue(!file.isFile)
+    } finally {
+      database.close()
+    }
+  }
 }
 
 private fun want(id: String): ImageRequest {
@@ -141,7 +255,7 @@ private fun withLoader(
   dao.replaceTurn(turn("t1", 0, "prompt", "c1"))
   if (dispatcher != null) server.dispatcher = dispatcher
   server.start()
-  val loader = ImageLoader(database, images, server.url("/"), storage, clock = { 1_000L })
+  val loader = ImageLoader(database, images, server.url("/"), storage, assistantKey = "desk", clock = { 1_000L })
   try {
     body(loader, server, database)
   } finally {

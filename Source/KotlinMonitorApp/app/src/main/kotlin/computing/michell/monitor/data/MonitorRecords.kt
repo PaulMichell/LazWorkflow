@@ -2,9 +2,12 @@ package computing.michell.monitor.data
 
 /* Room rows for the pulse-and-fetch cache (c) 2026 Michell Computing.
 
-   The token itself stays in encrypted preferences. This table keeps only a
-   reference. updatedAt and modifiedAt are the retention clocks: oldest
-   conversations and images go first. Catalogue 3 tables are not recreated. */
+   The assistant key is the endpoint. A conversation is stored under that
+   endpoint, so a later assistant can keep the same conversation id. Replacing
+   the configured endpoint leaves the previous rows in place. Turns record the
+   same key so retention and sync stay on that assistant. The token itself
+   stays in encrypted preferences. updatedAt and modifiedAt are the retention
+   clocks. Catalogue 3 tables are not recreated. */
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Entity
@@ -23,6 +26,7 @@ data class HostRow(
 
 @Entity(
   tableName = "conversation",
+  primaryKeys = ["host", "id"],
   foreignKeys = [
     ForeignKey(
       entity = HostRow::class,
@@ -34,7 +38,7 @@ data class HostRow(
   indices = [Index("host"), Index("updatedAt")]
 )
 data class ConversationRow(
-  @PrimaryKey val id: String,
+  val id: String,
   val host: String,
   val title: String,
   val etag: String,
@@ -48,12 +52,12 @@ data class ConversationRow(
   foreignKeys = [
     ForeignKey(
       entity = ConversationRow::class,
-      parentColumns = ["id"],
-      childColumns = ["conversationId"],
+      parentColumns = ["host", "id"],
+      childColumns = ["host", "conversationId"],
       onDelete = ForeignKey.CASCADE
     )
   ],
-  indices = [Index("conversationId"), Index("conversationId", "turnIndex")]
+  indices = [Index("host", "conversationId"), Index("conversationId"), Index("conversationId", "turnIndex")]
 )
 data class TurnRow(
   @PrimaryKey val id: String,
@@ -66,7 +70,8 @@ data class TurnRow(
   val outcome: String,
   val duration: Int,
   val errorText: String,
-  val clientCommandId: String
+  val clientCommandId: String,
+  val host: String
 )
 
 @Entity(
@@ -91,8 +96,11 @@ data class ItemRow(
   val toolName: String,
   val body: String,
   val revision: Long,
-  val epoch: String,
-  val byteLength: Long
+  val epoch: String, // Host epoch of the downloaded body.
+  val byteLength: Long,
+  val durationMs: Int = 0,
+  // Null means the cached body has no verified revision, including rows migrated from version 3.
+  val bodyRevision: Long? = null
 )
 
 @Entity(

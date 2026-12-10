@@ -2,6 +2,9 @@ package computing.michell.monitor.ui
 
 /* Bitmap bounds before any pixel allocation (c) 2026 Michell Computing. */
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+
 const val MaxDecodedLongEdge = 2048
 const val DecodedBytesPerPixel = 4
 
@@ -36,6 +39,14 @@ fun bitmapBoundsPlan(width: Int, height: Int, viewWidth: Int = 0): BitmapBoundsP
     if (sample > Int.MAX_VALUE / 2) return BitmapBoundsPlan(false, 0)
     sample *= 2
   }
+}
+
+internal fun decodeCachedBitmap(path: String, viewWidth: Int): Bitmap? {
+  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+  BitmapFactory.decodeFile(path, bounds)
+  val plan = bitmapBoundsPlan(bounds.outWidth, bounds.outHeight, viewWidth)
+  if (!plan.allocate) return null
+  return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = plan.sampleSize })
 }
 
 /** Four bytes per pixel. Returns null when the multiply would overflow. */

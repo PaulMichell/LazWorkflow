@@ -17,12 +17,12 @@ Procedure Register;
 Implementation
 
 Uses
-  LazIDEIntf, StatusFooterFrame, SpellMemo, SpellCheckerSettingsFrame, SpellCheckerConfig, WorkflowLog;
+  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, WorkflowLog;
 
 Procedure Register;
 Begin
-  { Register once here. Consumer packages must not RegisterNoIcon these classes. }
-  RegisterNoIcon([TStatusFooterFrame, TSpellMemo, TSpellCheckerSettingsFrame]);
+  { TSpellMemo is registered by SpellingControls. Do not register it here. }
+  RegisterNoIcon([TStatusFooterFrame, TSpellCheckerSettingsFrame]);
   If Assigned(LazarusIDE) Then
     InitializeSpellCheckerStorage(LazarusIDE.GetPrimaryConfigPath);
   { Start Hunspell as soon as the IDE loads this package so first form open does not wait. }

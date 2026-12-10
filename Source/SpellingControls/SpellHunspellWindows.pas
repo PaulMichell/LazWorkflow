@@ -27,13 +27,20 @@ Procedure AppendWindowsChildDictionaries(Var Dirs: TStringArray; Const Parent: S
 Implementation
 
 Uses
-  LazFileUtils, LazUTF8, WorkflowLog
+  LazFileUtils, LazUTF8, SpellFileScan
   {$IFDEF WINDOWS}
-  , Windows, Registry, Zipper, DirectoryListing
+  , Windows, Registry, Zipper
   {$ENDIF}
   ;
 
 {$IFDEF WINDOWS}
+Procedure NoteSpellScanError(E: Exception);
+Begin
+  { Registry and install scans skip a failed view. The host package owns logging. }
+  If Not Assigned(E) Then
+    Exit;
+End;
+
 Var
   WindowsHunspellLock: TRTLCriticalSection;
   WindowsConfigReady: Boolean = False;
@@ -581,8 +588,7 @@ Var
       End;
     Except
       On E: Exception Do
-        If Assigned(WorkflowLogger) Then
-          WorkflowLogger.Debug('Spell', 'Windows registry scan skipped: ' + E.Message);
+        NoteSpellScanError(E);
     End;
   End;
 Begin
@@ -886,7 +892,7 @@ Begin
       If (Info.Attr And faDirectory) <> 0 Then
         Continue;
       PackedFile := IncludeTrailingPathDelimiter(Folder) + Info.Name;
-      DestDir := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'LazWorkflowSpell\' + ChangeFileExt(Info.Name, '');
+      DestDir := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'SpellingControls\' + ChangeFileExt(Info.Name, '');
       If Not DirectoryHasAffDicPair(DestDir) Then
         Try
           If Not ForceDirectoriesUTF8(DestDir) Then
@@ -946,7 +952,6 @@ Procedure DiscoverWindowsHunspell(Var Libraries, Dictionaries: TStringArray);
 Var
   Roots: TStringArray;
   Index: Integer;
-  FoundText: String;
 Begin
   Libraries := Nil;
   Dictionaries := Nil;
@@ -956,8 +961,7 @@ Begin
     CollectLibreOfficeRoots(Roots);
   Except
     On E: Exception Do
-      If Assigned(WorkflowLogger) Then
-        WorkflowLogger.Debug('Spell', 'Windows Hunspell install scan failed: ' + E.Message);
+      NoteSpellScanError(E);
   End;
   For Index := 0 To High(Roots) Do
     Begin
@@ -977,21 +981,6 @@ Begin
     WindowsDiscoveryNote := 'Found ' + Libraries[0] + ' but no .aff/.dic dictionary'
   Else
     WindowsDiscoveryNote := '';
-  If Not Assigned(WorkflowLogger) Then
-    Exit;
-  If Length(Libraries) = 0 Then
-    WorkflowLogger.Info('Spell', WindowsDiscoveryNote)
-  Else
-    WorkflowLogger.Info('Spell', 'Windows Hunspell library ' + Libraries[0]);
-  If Length(Dictionaries) = 0 Then
-    WorkflowLogger.Debug('Spell', 'Windows Hunspell dictionaries not found')
-  Else
-    Begin
-      FoundText := Dictionaries[0];
-      For Index := 1 To High(Dictionaries) Do
-        FoundText := FoundText + '; ' + Dictionaries[Index];
-      WorkflowLogger.Info('Spell', 'Windows Hunspell dictionaries ' + FoundText);
-    End;
 End;
 
 Procedure EnsureWindowsHunspellConfig;

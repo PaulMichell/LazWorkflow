@@ -104,6 +104,49 @@ class MonitorScreenTest {
   }
 
   @Test
+  fun planActivityOmitsTheTotalAndKeepsTheActivityTimer() {
+    val engine = FakeEngine()
+    try {
+      val seen = parseMonitorTime(ServerTime)
+      engine.pulse(busy = true, activity = "Thinking…", liveId = null, itemKind = "thinking", seenAt = seen)
+      val ui = engine.project().copy(planRunning = true)
+      val phase = linkPhaseOf(ui.linkKind)
+      val fromPhase = ui.copy(view = ui.view.copy(phase = "Thinking… (1:23:45)"))
+      val fromStatus = ui.copy(view = ui.view.copy(phase = "", statusText = "Thinking… (1:23:45)"))
+      assertEquals("Thinking… 3:26", screenActivity(fromPhase, phase, seen, false))
+      assertEquals("Thinking… 3:26", screenActivity(fromStatus, phase, seen, false))
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
+  fun planTabClockUsesTheHostTotalAndClearsWhenThePlanEnds() {
+    val engine = FakeEngine()
+    try {
+      val seen = parseMonitorTime(ServerTime)
+      engine.pulse(busy = true, activity = "Thinking…", liveId = null, itemKind = "thinking",
+        seenAt = seen, planRunning = true, statusText = "Thinking… 3:26 (59:58)")
+      val running = engine.project()
+      val phase = linkPhaseOf(running.linkKind)
+      assertEquals("Running... 59:58", planTabActivity(running, seen))
+      assertEquals("Running... 1:00:03", planTabActivity(running, seen + 5_000L))
+      assertEquals("Thinking… 3:31", screenActivity(running, phase, seen + 5_000L, false))
+
+      engine.pulse(busy = false, activity = "Ready (1:00:04)", liveId = null, itemKind = "",
+        seenAt = seen + 6_000L, planRunning = true)
+      assertEquals("Running... 1:00:04", planTabActivity(engine.project(), seen + 6_000L))
+
+      engine.pulse(busy = false, activity = "Ready", liveId = null, itemKind = "", seenAt = seen + 7_000L)
+      val finished = engine.project()
+      assertEquals("", planTabActivity(finished, seen + 7_000L))
+      assertEquals("Ready", screenActivity(finished, phase, seen + 7_000L, false))
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
   fun eachChipStateComesFromTheLinkAndBusy() {
     val engine = FakeEngine()
     try {
@@ -159,7 +202,7 @@ private class FakeEngine {
   }
 
   fun turn(id: String, outcome: String, prompt: String) {
-    dao.replaceTurn(TurnRow(id, "c1", 1, "t-$id", prompt, "build", 0L, outcome, 0, "", ""))
+    dao.replaceTurn(TurnRow(id, "c1", 1, "t-$id", prompt, "build", 0L, outcome, 0, "", "", Endpoint))
   }
 
   fun item(id: String, kind: String, state: String, title: String, toolName: String, body: String) {
@@ -170,10 +213,18 @@ private class FakeEngine {
     dao.replaceImage(ImageRow(id, "t-pic", itemId, name, 12L, path, 1L))
   }
 
-  fun pulse(busy: Boolean, activity: String, liveId: String?, itemKind: String, seenAt: Long = 1L) {
+  fun pulse(
+    busy: Boolean,
+    activity: String,
+    liveId: String?,
+    itemKind: String,
+    seenAt: Long = 1L,
+    planRunning: Boolean = false,
+    statusText: String = "Ready"
+  ) {
     this.seenAt = seenAt
     val live = if (liveId == null) "null" else """{"turn_id":"$liveId","turn_index":1,"rev":2,"item":{"id":"item","kind":"$itemKind","state":"running","rev":2,"bytes":4}}"""
-    pulse = """{"epoch":"epoch","rev":9,"server_time":"$ServerTime","status":{"available":true,"busy":$busy,"sending":$busy,"plan_running":false,"mode":"build","phase":"tool","status_text":"Ready","activity":"$activity","activity_since":"$ActivitySince","turn_started_at":"$ActivitySince","can_send":${!busy},"can_steer":$busy,"can_stop":$busy,"can_change_mode":false,"stop_pending":false,"remote_approval":false,"error_text":"","usage_caption":"","usage_hint":""},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":$live,"plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
+    pulse = """{"epoch":"epoch","rev":9,"server_time":"$ServerTime","status":{"available":true,"busy":$busy,"sending":$busy,"plan_running":$planRunning,"mode":"build","phase":"tool","status_text":"$statusText","activity":"$activity","activity_since":"$ActivitySince","turn_started_at":"$ActivitySince","can_send":${!busy},"can_steer":$busy,"can_stop":$busy,"can_change_mode":false,"stop_pending":false,"remote_approval":false,"error_text":"","usage_caption":"","usage_hint":""},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":$live,"plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
     dao.replacePlan(PlanCacheRow(Endpoint, "Documents/Plan.md", "Plan", "p", "[]", ""))
   }
 

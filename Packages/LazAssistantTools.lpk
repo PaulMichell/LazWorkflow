@@ -336,6 +336,14 @@
         <UnitName Value="AssistantUsage"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantUsageBenchmark.pas"/>
+        <UnitName Value="AssistantUsageBenchmark"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantBenchmarkFixture.inc"/>
+        <Type Value="Include"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantAccountUsage.pas"/>
         <UnitName Value="AssistantAccountUsage"/>
       </Item>

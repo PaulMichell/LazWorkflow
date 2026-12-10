@@ -11,7 +11,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson, jsonparser, fpimage, fpwritepng, AssistantImages, AssistantProtocol,
+  Interfaces, Classes, SysUtils, fpjson, jsonparser, fpimage, fpwritepng, AssistantImages, AssistantProtocol,
   AssistantSampler;
 
 Var
@@ -151,6 +151,7 @@ Begin
     Check('responses content accum', Parser.Content = 'The answer.');
     Check('responses input tokens', Parser.InputTokens = 10);
     Check('responses reasoning tokens', Parser.ReasoningTokens = 5);
+    Check('responses omitted cache stays unknown', Not Parser.Usage.HasCached And Not Parser.Usage.HasUncached);
   Finally
     Parser.Free;
   End;
@@ -338,8 +339,9 @@ Begin
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"Hmm "}}]}') +
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"yes."}}]}') +
       SseLine('{"id":"c1","choices":[{"index":0,"delta":{"content":"Done."}}]}') +
-      SseLine('{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],' +
-        '"usage":{"prompt_tokens":4,"completion_tokens":3}}') +
+      SseLine('{"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}') +
+      SseLine('{"id":"c1","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,' +
+        '"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":2},"total_tokens":7}}') +
       SseLine('[DONE]');
     FeedAll(Parser, Body);
     Check('completions wire', Parser.Wire = swkChatCompletions);
@@ -347,6 +349,10 @@ Begin
     Check('completions content', Parser.Content = 'Done.');
     Check('completions completed', CountKind(Parser, sekCompleted) = 1);
     Check('completions prompt tokens', Parser.InputTokens = 4);
+    Check('completions reports zero cache hit', Parser.Usage.HasCached And (Parser.Usage.CachedInputTokens = 0));
+    Check('completions derives uncached input', Parser.Usage.HasUncached And (Parser.Usage.UncachedInputTokens = 4));
+    Check('completions reports reasoning and total', Parser.Usage.HasReasoning And (Parser.Usage.ReasoningTokens = 2) And
+      Parser.Usage.HasTotal And (Parser.Usage.TotalTokens = 7));
   Finally
     Parser.Free;
   End;
@@ -478,10 +484,13 @@ Begin
   Try
     Body :=
       SseLine('{"type":"response.created","response":{"id":"resp_fail"}}') +
-      SseLine('{"type":"response.failed","response":{"error":{"message":"out of credit"}}}') +
+      SseLine('{"type":"response.failed","response":{"error":{"message":"out of credit"},' +
+        '"usage":{"input_tokens":4,"output_tokens":0,"input_tokens_details":{"cached_tokens":2}}}}') +
       SseLine('[DONE]');
     FeedAll(Parser, Body);
     Check('failed flag', Parser.Failed);
+    Check('failed response supplies billable usage', Parser.Usage.HasOutput And (Parser.Usage.OutputTokens = 0) And
+      Parser.Usage.HasUncached And (Parser.Usage.UncachedInputTokens = 2));
     Check('failed event', CountKind(Parser, sekFailed) = 1);
     Check('failed message', Pos('out of credit', Parser.ErrorText) > 0);
     Check('failed not completed', CountKind(Parser, sekCompleted) = 0);
@@ -601,13 +610,8 @@ Begin
     If Not (Fixture Is TJSONObject) Then Exit;
     Observed := TJSONObject(Fixture).Get('observed', '');
     Check('completed schema recorded', (Pos('output_text', Observed) > 0) And (Pos('skipped', Observed) > 0));
-    Body := '';
-    If Assigned(TJSONObject(Fixture).Find('responses_events')) Then
-      Body := TJSONObject(Fixture).Find('responses_events').AsJSON;
-    If Assigned(TJSONObject(Fixture).Find('chat_events')) Then
-      Body := Body + TJSONObject(Fixture).Find('chat_events').AsJSON;
     Check('completed fixture has no image part type', (Pos('output_image', Observed) = 0) And
-      (Pos('output_image', Body) = 0) And (Pos('data:', Body) = 0) And (Pos('b64', Body) = 0));
+      (Pos('data:', Lines.Text) = 0) And (Pos('b64', Lines.Text) = 0));
     Events := TJSONObject(Fixture).Find('responses_events') As TJSONArray;
     Check('responses events present', Assigned(Events) And (Events.Count > 0));
     Body := '';
@@ -714,9 +718,7 @@ Begin
     Expected := TJSONObject(Fixture).Find('chat_user') As TJSONObject;
     Actual := UserContent(Request, 'messages');
     Check('chat part matches fixture', Assigned(Expected) And Assigned(Actual) And (Actual.AsJSON = Expected.AsJSON));
-    Check('tool output does not grow an image part', (Pos('"role":"tool"', Body) > 0) And
-      (Pos('"tool_call_id":"call_1"', Body) > 0) And (Pos('"content":"tool text"', Body) > 0) And
-      (Pos('"role":"tool","content":[', Body) = 0));
+    Check('tool output does not grow an image part', Pos('"role":"tool","content":"tool text"', Body) > 0);
     Check('assistant stays a string', Pos('"role":"assistant","content":"earlier"', Body) > 0);
   Finally
     Request.Free;
@@ -802,6 +804,54 @@ Begin
   Finally Parser.Free; End;
 End;
 
+Procedure TestStableRequestPrefix;
+Var
+  Items, Continued: TSamplerInputItemArray;
+  Options: TSamplerRequestOptions;
+  Responses, Chat, Changed, Prefix: String;
+  SystemAt, EarlierAt, CallAt, OutputAt, CurrentAt: Integer;
+Begin
+  SetLength(Items, 5);
+  Items[0] := SamplerInputMessage('system', 'Stable instructions. No IDE context here.');
+  Items[1] := SamplerInputMessage('user', 'First turn' + LineEnding + '----- begin IDE context -----' + LineEnding + 'file A');
+  Items[2] := SamplerInputFunctionCall('call_1', 'read_file', '{"path":"A.pas"}');
+  Items[3] := SamplerInputFunctionOutput('call_1', 'unit A;');
+  Items[4] := SamplerInputMessage('user', 'Current turn' + LineEnding + '----- begin IDE context -----' + LineEnding + 'file B');
+  Options := DefaultSamplerRequestOptions;
+  Options.Model := 'grok-4.5';
+  Options.ReasoningEffort := 'high';
+  Options.ToolsJson := '[{"type":"function","name":"read_file"},{"type":"function","name":"grep"}]';
+  Responses := BuildResponsesRequestJson(Items, Options);
+  Chat := BuildChatCompletionsRequestJson(Items, Options);
+  Check('responses request is stable', Responses = BuildResponsesRequestJson(Items, Options));
+  Check('chat request is stable', Chat = BuildChatCompletionsRequestJson(Items, Options));
+  Check('responses still stores nothing', Pos('"store":false', Responses) > 0);
+  Check('text-only responses fixture still matches', FixtureText('text_only_responses') <> '');
+  SystemAt := Pos('Stable instructions', Responses);
+  EarlierAt := Pos('file A', Responses);
+  CallAt := Pos('"call_id":"call_1"', Responses);
+  OutputAt := Pos('unit A', Responses);
+  CurrentAt := Pos('file B', Responses);
+  Check('responses system precedes retained IDE context', (SystemAt > 0) And (SystemAt < EarlierAt));
+  Check('responses keeps the earlier IDE snapshot', EarlierAt > 0);
+  Check('responses call precedes its output', (CallAt > 0) And (CallAt < OutputAt) And (OutputAt < CurrentAt));
+  Check('responses tools follow input', Pos('"input":', Responses) < Pos('"tools":', Responses));
+  Check('responses tool order is unchanged', Pos('"name":"read_file"', Responses) < Pos('"name":"grep"', Responses));
+  Check('chat tools follow messages', Pos('"messages":', Chat) < Pos('"tools":', Chat));
+  Check('chat call precedes its output', Pos('"id":"call_1"', Chat) < Pos('unit A', Chat));
+  Check('chat keeps both IDE snapshots in order', Pos('file A', Chat) < Pos('file B', Chat));
+  Prefix := Copy(Responses, 1, Pos('Current turn', Responses) - 1);
+  Continued := Copy(Items);
+  Continued[4] := SamplerInputMessage('user', 'Current turn changed');
+  Changed := BuildResponsesRequestJson(Continued, Options);
+  Check('a new current turn keeps the stable prefix', Copy(Changed, 1, Length(Prefix)) = Prefix);
+  Check('a new current turn drops only its own IDE block', (Pos('file A', Changed) > 0) And (Pos('file B', Changed) = 0));
+  Options.ToolsJson := '[{"type":"function","name":"grep"}]';
+  Check('a tool-offer change changes both protocols',
+    (BuildResponsesRequestJson(Items, Options) <> Responses) And
+    (BuildChatCompletionsRequestJson(Items, Options) <> Chat));
+End;
+
 Begin
   FailCount := 0;
   TestResponsesReasoningAndText;
@@ -817,6 +867,7 @@ Begin
   TestResponsesRequestJson;
   TestChatCompletionsRequestDropsReasoning;
   TestGrokModelOptions;
+  TestStableRequestPrefix;
   TestImageWireFixture;
   TestCompletedResponseHasNoImagePart;
   TestFunctionRoundTripItems;

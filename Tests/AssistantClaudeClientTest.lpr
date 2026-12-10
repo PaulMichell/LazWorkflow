@@ -12,9 +12,12 @@ Uses
   {$IFDEF UNIX}
   cthreads, BaseUnix,
   {$ENDIF}
+  {$IFDEF WINDOWS}
+  Windows, Process,
+  {$ENDIF}
   Interfaces, Classes, SysUtils, LazFileUtils, fpjson, jsonparser, AssistantConversation, AssistantClaudeClient,
   AssistantClaudeStream, AssistantClaudeInput,
-  AssistantImages, ClaudeCaptureSupport;
+  AssistantImages, ClaudeCaptureSupport, ProcessSession, AssistantEvents;
 
 Const
   UsageFixture = '{"result":"fixture answer","usage":{"input_tokens":9,"output_tokens":3,"cost":1.25}}';
@@ -273,9 +276,480 @@ Begin
 End;
 
 { The desktop app keeps Claude Code off PATH. A planted tree checks version and finished-download selection. }
+{$IFDEF WINDOWS}
+Function CommandLineToArgvW(CommandLine: PWideChar; Out Count: Integer): PPWideChar; StdCall; External 'shell32.dll';
+
+{ How a Windows program reads its arguments: the C runtime rules, which CommandLineToArgvW implements. }
+Procedure SplitWindowsCommandLine(Const CommandLine: UnicodeString; Words: TStrings);
+Var
+  List: PPWideChar;
+  Count, I: Integer;
+Begin
+  Words.Clear;
+  List := CommandLineToArgvW(PWideChar(CommandLine), Count);
+  If List = Nil Then
+    Exit;
+  Try
+    For I := 0 To Count - 1 Do
+      Words.Add(UTF8Encode(UnicodeString(List[I])));
+  Finally
+    LocalFree(HLOCAL(List));
+  End;
+End;
+
+{ Child half of the round trip: each argument after the flag, as hex so nothing is lost on the way back. }
+Procedure EchoArgumentsAndHalt;
+Var
+  Words: TStringList;
+  I, J: Integer;
+  Line: String;
+Begin
+  Words := TStringList.Create;
+  Try
+    SplitWindowsCommandLine(GetCommandLineW, Words);
+    For I := 2 To Words.Count - 1 Do
+      Begin
+        Line := '';
+        For J := 1 To Length(Words[I]) Do
+          Line := Line + IntToHex(Ord(Words[I][J]), 2);
+        WriteLn('arg:', Line);
+      End;
+  Finally
+    Words.Free;
+  End;
+  Halt(0);
+End;
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+{ Child half of the tree check: start a grandchild, report its id, then wait to be ended. }
+Procedure SpawnGrandchildAndWait;
+Var
+  Grandchild: TProcess;
+Begin
+  Grandchild := TProcess.Create(Nil);
+  Grandchild.Executable := ParamStr(0);
+  Grandchild.Parameters.Add('--sleep');
+  Grandchild.Options := [poNoConsole];
+  Grandchild.Execute;
+  WriteLn('grandchild:', Grandchild.ProcessID);
+  Flush(Output);
+  Sleep(60000);
+  Halt(0);
+End;
+
+{ A stand-in for claude, chosen by the model name fake-model: it reports a subscription, then answers each
+  stream-json user message. SLOW waits and folds in the next message (a steer); DIE ends without a result. }
+Function FakeMessageText(Const Line: String): String;
+Var
+  Data: TJSONData;
+Begin
+  Result := '';
+  Data := GetJSON(Line);
+  Try
+    If Data.FindPath('message.content[0].text') <> Nil Then
+      Result := Data.FindPath('message.content[0].text').AsString;
+  Finally
+    Data.Free;
+  End;
+End;
+
+Procedure FakeAnswer(Const Text: String);
+Begin
+  WriteLn('{"type":"assistant","message":{"content":[{"type":"text","text":"' + StringToJSONString(Text) + '"}]},' +
+    '"session_id":"fake-session"}');
+  WriteLn('{"type":"result","subtype":"success","is_error":false,"result":"' + StringToJSONString(Text) +
+    '","session_id":"fake-session","usage":{"input_tokens":1,"output_tokens":1}}');
+  Flush(Output);
+End;
+
+{ --replay-user-messages: Claude Code echoes each message when it takes it in. }
+Procedure FakeReplay(Const Text: String);
+Begin
+  WriteLn('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"' +
+    StringToJSONString(Text) + '"}]},"session_id":"fake-session"}');
+  Flush(Output);
+End;
+
+Procedure FakeClaudeAndHalt;
+Var
+  Line, Text, Steer: String;
+Begin
+  If ParamStr(1) = 'auth' Then
+    Begin
+      WriteLn('{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}');
+      Halt(0);
+    End;
+  WriteLn('{"type":"system","subtype":"init","session_id":"fake-session","apiKeySource":"none","model":"fake"}');
+  Flush(Output);
+  While Not EOF(Input) Do
+    Begin
+      ReadLn(Input, Line);
+      If Trim(Line) = '' Then
+        Continue;
+      Text := FakeMessageText(Line);
+      FakeReplay(Text);
+      If Text = 'DIE' Then
+        Halt(3);
+      If Pos('SLOW', Text) = 1 Then
+        Begin
+          { Taken in before the answer, as at a tool boundary: one result for both. }
+          Sleep(1500);
+          ReadLn(Input, Steer);
+          FakeReplay(FakeMessageText(Steer));
+          FakeAnswer('steered by ' + FakeMessageText(Steer));
+        End
+      Else If Pos('LATE', Text) = 1 Then
+        Begin
+          { As Claude Code 2.1.330 did with no tool call: the answer and its result, then the added message. }
+          Sleep(1500);
+          FakeAnswer('first answer');
+          ReadLn(Input, Steer);
+          FakeReplay(FakeMessageText(Steer));
+          FakeAnswer('then ' + FakeMessageText(Steer));
+        End
+      Else
+        FakeAnswer('echo: ' + Text);
+    End;
+  Halt(0);
+End;
+
+{ One kept program for several turns (plan 5.1), and a message added to a running turn (plan 5.2). }
+Procedure TestClaudeSessionRun;
+Var
+  Settings, Other: TClaudeTurnSettings;
+  Run: TAssistantClaudeRun;
+  Snap: TClaudeRunSnapshot;
+  None: TClaudeImageArray;
+
+  Function WaitDone: TClaudeRunSnapshot;
+  Var
+    Deadline: QWord;
+  Begin
+    Deadline := GetTickCount64 + 20000;
+    Repeat
+      Sleep(10);
+      Result := Run.Snapshot;
+    Until Result.Done Or (GetTickCount64 > Deadline);
+  End;
+
+Begin
+  None := Nil;
+  ForgetClaudeAccounts;
+  Settings := Default(TClaudeTurnSettings);
+  Settings.Executable := ParamStr(0);
+  Settings.Model := 'fake-model';
+  Settings.ToolScope := awsNone;
+  Settings.WorkingDirectory := GetTempDir(False);
+  Settings.TimeoutMs := 20000;
+  Settings.Session := True;
+  Settings.StreamInput := True;
+  Settings.SessionId := NewClaudeSessionId;
+  Run := TAssistantClaudeRun.Create(Settings, ClaudeUserMessageLine('hello', None));
+  Try
+    Snap := WaitDone;
+    Check('a kept program answers its first turn', Snap.Done And (Snap.ErrorText = '') And (Snap.Content = 'echo: hello'));
+    Check('a kept program is still running after its turn', Run.KeepsSession);
+    Check('the same settings continue the program', Run.CanContinue(Settings));
+    Other := Settings;
+    Other.Model := 'another-model';
+    Check('another model needs a new program', Not Run.CanContinue(Other));
+    Other := Settings;
+    Other.SessionId := NewClaudeSessionId;
+    Check('another session needs a new program', Not Run.CanContinue(Other));
+    Check('the next turn starts in the same program', Run.BeginNextTurn(ClaudeUserMessageLine('second', None), ''));
+    Check('a started turn is not done at once', Not Run.Snapshot.Done);
+    Snap := WaitDone;
+    Check('the second turn answers', Snap.Done And (Snap.ErrorText = '') And (Snap.Content = 'echo: second'));
+    Check('a slow turn starts', Run.BeginNextTurn(ClaudeUserMessageLine('SLOW work', None), ''));
+    Check('a turn cannot start while one runs', Not Run.BeginNextTurn(ClaudeUserMessageLine('queued', None), ''));
+    Check('a message is added to the running turn', Run.Steer(ClaudeUserMessageLine('turn left', None)));
+    Snap := WaitDone;
+    Check('the running turn takes the added message', Snap.Done And (Snap.Content = 'steered by turn left'));
+    Check('a message cannot be added between turns', Not Run.Steer(ClaudeUserMessageLine('late', None)));
+    Check('a turn answered before the added message starts', Run.BeginNextTurn(ClaudeUserMessageLine('LATE list', None), ''));
+    Check('a message is added before the answer ends', Run.Steer(ClaudeUserMessageLine('PINEAPPLE', None)));
+    Snap := WaitDone;
+    Check('the turn waits for the added message''s own result', Snap.Done And (Snap.ErrorText = '') And
+      (Pos('first answer', Snap.Content) > 0) And (Pos('then PINEAPPLE', Snap.Content) > 0));
+    Check('the next turn after a steered one is clean', Run.BeginNextTurn(ClaudeUserMessageLine('after', None), ''));
+    Snap := WaitDone;
+    Check('the next turn has only its own answer', Snap.Done And (Snap.Content = 'echo: after'));
+    Check('a turn whose program ends starts', Run.BeginNextTurn(ClaudeUserMessageLine('DIE', None), ''));
+    Snap := WaitDone;
+    Check('a program that ends during a turn fails the turn', Snap.Done And (Snap.ErrorText <> ''));
+    Check('a program that ended after starting is a turn failure, not a start failure',
+      Run.TurnSnapshot.Fault = afkTurnFailed);
+    Sleep(100);
+    Check('an ended program is not kept', Not Run.KeepsSession);
+    Check('an ended program takes no turn', Not Run.BeginNextTurn(ClaudeUserMessageLine('again', None), ''));
+  Finally
+    Run.Free;
+  End;
+  { A program that is not there never starts: recovery must not wait to retry it. }
+  Settings.Executable := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'no-such-dir' + PathDelim + 'claude.exe';
+  Run := TAssistantClaudeRun.Create(Settings, ClaudeUserMessageLine('hello', None));
+  Try
+    Snap := WaitDone;
+    Check('a missing program fails the turn', Snap.Done And (Snap.ErrorText <> ''));
+    Check('a missing program is a start failure', Run.TurnSnapshot.Fault = afkStartFailed);
+  Finally
+    Run.Free;
+  End;
+End;
+
+{ Stop ends what the program started, not only the program: a stopped turn must not leave ripgrep running. }
+Procedure TestTerminateSessionTree;
+Var
+  Child: TProcess;
+  Line: String;
+  Chunk: Array[0..255] Of Char;
+  Count: Integer;
+  Started: QWord;
+  GrandchildId: DWORD;
+  Handle: THandle;
+Begin
+  Child := TProcess.Create(Nil);
+  Try
+    Child.Executable := ParamStr(0);
+    Child.Parameters.Add('--spawn-grandchild');
+    Child.Options := [poUsePipes, poNoConsole];
+    StartInOwnSession(Child);
+    Child.Execute;
+    Line := '';
+    Started := GetTickCount64;
+    While (Pos(#10, Line) = 0) And (GetTickCount64 - Started < 10000) Do
+      Begin
+        If Child.Output.NumBytesAvailable > 0 Then
+          Begin
+            Count := Child.Output.Read(Chunk, SizeOf(Chunk));
+            Line := Line + Copy(Chunk, 0, Count);
+          End
+        Else
+          Sleep(10);
+      End;
+    GrandchildId := StrToIntDef(Trim(Copy(Line, Pos(':', Line) + 1, Pos(#10, Line) - Pos(':', Line) - 1)), 0);
+    Check('the child reports its grandchild', GrandchildId <> 0);
+    Handle := OpenProcess(SYNCHRONIZE, False, GrandchildId);
+    Check('the grandchild is running', (Handle <> 0) And (WaitForSingleObject(Handle, 0) = WAIT_TIMEOUT));
+    TerminateSession(Child);
+    Check('stopping the child ends it', Not Child.Running);
+    Check('stopping the child ends the grandchild too', (Handle <> 0) And (WaitForSingleObject(Handle, 3000) = WAIT_OBJECT_0));
+    If Handle <> 0 Then
+      CloseHandle(Handle);
+  Finally
+    Child.Free;
+  End;
+End;
+{$ENDIF}
+
+{ An argument that has quotes, backslashes or newlines reaches the program unchanged. FPC's own quoting does not
+  escape a quote, so a harness prompt or a path ending in a backslash used to split. }
+Procedure TestWindowsArguments;
+Const
+  Samples: Array[0..9] Of String = ('plain', '', 'two words', 'say "hi"', 'C:\dir\', 'C:\dir with space\',
+    'a\\"b', '--tools=', 'line one'#13#10'line "two"', 'caf'#$C3#$A9' \"');
+Var
+  Args, Words: TStringList;
+  I: Integer;
+  {$IFDEF WINDOWS}
+  Child: TProcess;
+  Output: TStringList;
+  Hex, ErrorText: String;
+  J: Integer;
+  {$ENDIF}
+Begin
+  Check('a plain argument is not quoted', QuoteWindowsArgument('plain') = 'plain');
+  Check('an empty argument is quoted', QuoteWindowsArgument('') = '""');
+  Check('a quote is escaped', QuoteWindowsArgument('say "hi"') = '"say \"hi\""');
+  Check('backslashes before the closing quote are doubled', QuoteWindowsArgument('C:\dir with space\') =
+    '"C:\dir with space\\"');
+  Check('backslashes not before a quote are kept', QuoteWindowsArgument('C:\a\b') = 'C:\a\b');
+  Args := TStringList.Create;
+  Words := TStringList.Create;
+  Try
+    For I := Low(Samples) To High(Samples) Do
+      Args.Add(Samples[I]);
+    {$IFDEF WINDOWS}
+    SplitWindowsCommandLine(UnicodeString(WindowsCommandLine('C:\Program Files\x\claude.exe', Args)), Words);
+    Check('the C runtime reads back the program and every argument', Words.Count = Args.Count + 1);
+    If Words.Count = Args.Count + 1 Then
+      Begin
+        Check('the program path with a space is one word', Words[0] = 'C:\Program Files\x\claude.exe');
+        For I := 0 To Args.Count - 1 Do
+          Check('argument ' + IntToStr(I) + ' reads back unchanged', Words[I + 1] = Args[I]);
+      End;
+    { A real child: TProcess with AssignProcessArguments, read back by the child itself. }
+    Child := TProcess.Create(Nil);
+    Output := TStringList.Create;
+    Try
+      Child.Executable := ParamStr(0);
+      Child.Options := [poUsePipes, poWaitOnExit, poNoConsole];
+      Args.Insert(0, '--echo-arguments');
+      Check('a child gets its arguments', AssignProcessArguments(Child, Args, ErrorText) And (ErrorText = ''));
+      Args.Delete(0);
+      Child.Execute;
+      Output.LoadFromStream(Child.Output);
+      Check('the child read every argument', Output.Count = Args.Count);
+      For I := 0 To Args.Count - 1 Do
+        If I < Output.Count Then
+          Begin
+            Hex := '';
+            For J := 1 To Length(Args[I]) Do
+              Hex := Hex + IntToHex(Ord(Args[I][J]), 2);
+            Check('the child read argument ' + IntToStr(I) + ' unchanged', Output[I] = 'arg:' + Hex);
+          End;
+    Finally
+      Output.Free;
+      Child.Free;
+    End;
+    { Over the limit: refused before CreateProcessW, with the reason. }
+    Child := TProcess.Create(Nil);
+    Try
+      Child.Executable := ParamStr(0);
+      Args.Clear;
+      Args.Add('--append-system-prompt=' + StringOfChar('x', WindowsCommandLineMaxChars));
+      Check('an over-long command line is refused with the limit',
+        (Not AssignProcessArguments(Child, Args, ErrorText)) And (Pos('32766', ErrorText) > 0));
+    Finally
+      Child.Free;
+    End;
+    {$ENDIF}
+  Finally
+    Words.Free;
+    Args.Free;
+  End;
+End;
+
+{ Captured from Claude Code 2.1.330 with --include-partial-messages: text deltas, then the complete message. }
+Procedure TestPartialMessages;
+Var
+  Lines: TStringList;
+  State: TClaudeStreamState;
+  I, Grew: Integer;
+  Shown, Previous: String;
+Begin
+  Lines := TStringList.Create;
+  Try
+    Lines.Text := FixtureText('partial.jsonl');
+    ClearClaudeStream(State);
+    Previous := '';
+    Grew := 0;
+    For I := 0 To Lines.Count - 1 Do
+      Begin
+        ApplyClaudeStreamLine(Lines[I], State);
+        Shown := ClaudeStreamShownText(State);
+        Check('the shown text only grows', (Previous = '') Or (Pos(Previous, Shown) = 1));
+        If Length(Shown) > Length(Previous) Then
+          Inc(Grew);
+        Previous := Shown;
+      End;
+    Check('the answer appears in many steps, not one', Grew > 10);
+    Check('the finished answer is the complete message, once', (State.Text <> '') And (State.Partial = '') And
+      (ClaudeStreamShownText(State) = State.Text) And (Pos('kingfisher', LowerCase(State.Text)) > 0) And
+      (Pos(Copy(State.Text, 1, 30), Copy(State.Text, 2, MaxInt)) = 0));
+    Check('the partial turn still finishes', State.Finished And (Not State.IsError));
+  Finally
+    Lines.Free;
+  End;
+  ClearClaudeStream(State);
+  State.Text := 'First block.';
+  ApplyClaudeStreamLine('{"type":"stream_event","event":{"type":"content_block_delta","index":1,' +
+    '"delta":{"type":"text_delta","text":"Second"}}}', State);
+  Check('a later block is shown after a blank line', ClaudeStreamShownText(State) =
+    'First block.' + LineEnding + LineEnding + 'Second');
+End;
+
+{ The worker copies the call list only when ToolRevision moves; text lines must not move it. }
+Procedure TestToolRevision;
+Var
+  State: TClaudeStreamState;
+  I, Before: Integer;
+  Started: QWord;
+Begin
+  ClearClaudeStream(State);
+  Started := GetTickCount64;
+  For I := 1 To 200 Do
+    Begin
+      ApplyClaudeStreamLine('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t' + IntToStr(I) +
+        '","name":"Read","input":{"file_path":"a.pas"}}]}}', State);
+      ApplyClaudeStreamLine('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t' +
+        IntToStr(I) + '","content":"text"}]}}', State);
+    End;
+  Check('each call added and finished moves the revision once', (State.ToolRevision = 400) And
+    (Length(State.Tools) = 200) And State.Tools[199].Done);
+  Before := State.ToolRevision;
+  ApplyClaudeStreamLine('{"type":"stream_event","event":{"type":"content_block_delta","index":0,' +
+    '"delta":{"type":"text_delta","text":"more"}}}', State);
+  ApplyClaudeStreamLine('{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}', State);
+  Check('text lines do not move the revision', State.ToolRevision = Before);
+  Check('a 200-call turn folds quickly', GetTickCount64 - Started < 2000);
+End;
+
+{ A conversation reopened after an IDE restart finds its Claude Code session again. }
+Procedure TestClaudeSessionStore;
+Var
+  Store: String;
+  I: Integer;
+Begin
+  Store := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-claude-store-' + IntToStr(GetProcessID) + '.json';
+  DeleteFile(Store);
+  Check('a missing store has no session', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('a session is saved', SaveClaudeSession(Store, 'conn|/work|t1', 'aaaa-1'));
+  Check('the saved session is found by its key', LoadClaudeSession(Store, 'conn|/work|t1') = 'aaaa-1');
+  Check('another conversation has none', LoadClaudeSession(Store, 'conn|/work|t2') = '');
+  SaveClaudeSession(Store, 'conn|/work|t1', 'aaaa-2');
+  Check('a later session replaces the earlier one', LoadClaudeSession(Store, 'conn|/work|t1') = 'aaaa-2');
+  For I := 1 To 205 Do
+    SaveClaudeSession(Store, 'conn|/work|x' + IntToStr(I), 'id-' + IntToStr(I));
+  Check('the store keeps the newest sessions', LoadClaudeSession(Store, 'conn|/work|x205') = 'id-205');
+  Check('the store is bounded', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('no temporary file is left', Not FileExists(Store + '.tmp'));
+  DeleteFile(Store);
+  With TStringList.Create Do
+    Try
+      Text := '{not json';
+      SaveToFile(Store);
+    Finally
+      Free;
+    End;
+  Check('an unreadable store has no session', LoadClaudeSession(Store, 'conn|/work|t1') = '');
+  Check('an unreadable store is replaced on save', SaveClaudeSession(Store, 'conn|/work|t1', 'b') And
+    (LoadClaudeSession(Store, 'conn|/work|t1') = 'b'));
+  DeleteFile(Store);
+End;
+
+{ The harness prompt with a skill body is longer than a Windows command line, so it goes in a file. }
+Procedure TestSystemPromptFile;
+Var
+  Text, FileName, ErrorText, ReadBack: String;
+  Lines: TStringList;
+  I: Integer;
+Begin
+  Text := '';
+  For I := 1 To 2000 Do
+    Text := Text + 'Line ' + IntToStr(I) + ' with "quotes", a back\slash\ and text.' + LineEnding;
+  Check('the sample prompt is longer than a Windows command line', Length(Text) > 32767);
+  Check('a long system prompt is written to a file',
+    WriteClaudeTempFile('lazarus-claude-system-', Text, FileName, ErrorText) And (ErrorText = ''));
+  Check('the file is in the temporary directory with the prefix',
+    (Pos('lazarus-claude-system-', ExtractFileName(FileName)) = 1) And
+    (CompareFilenames(ExtractFilePath(FileName), IncludeTrailingPathDelimiter(GetTempDir(False))) = 0));
+  Lines := TStringList.Create;
+  Try
+    Lines.LoadFromFile(FileName);
+    ReadBack := Lines.Text;
+  Finally
+    Lines.Free;
+  End;
+  Check('the file holds the prompt unchanged', ReadBack = Text);
+  Check('the caller can delete the file', DeleteFile(FileName) And (Not FileExists(FileName)));
+End;
+
 Procedure TestClaudeDesktopDetect;
 Var
   Temporary, Root, DirectRoot, PartialRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
+  Moved: Boolean;
 
   Function Join(Const Parts: Array Of String): String;
   Var
@@ -399,6 +873,19 @@ Begin
     Plant(Only, False);
     Check('an unfinished build is used when it is the only one', FindClaudeInDesktopData(PartialRoot) = Only);
     Check('missing desktop data is empty', FindClaudeInDesktopData(Join([Root, 'missing'])) = '');
+    { A desktop-app update removes the saved version folder. }
+    Found := ResolveClaudeRuntime(Join([Root, 'claude_app', 'claude-code', '2.1.200', 'gone', BinaryName]), Moved);
+    Check('a removed desktop-app copy is found again in its profile', Moved And (Found = Newer));
+    Check('the profile is the folder above claude-code',
+      ClaudeDesktopProfileOf(Winner) = Join([Root, 'claude_app']));
+    Found := ResolveClaudeRuntime(Winner, Moved);
+    Check('a runtime that is still there is kept', (Not Moved) And (Found = Winner));
+    Found := ResolveClaudeRuntime(Join([Root, 'elsewhere', BinaryName]), Moved);
+    Check('a browsed path outside the desktop data is never replaced', (Not Moved) And
+      (Found = Join([Root, 'elsewhere', BinaryName])));
+    Check('a profile with no copy left stays missing',
+      (ResolveClaudeRuntime(Join([Root, 'empty', 'claude-code', '1.0.0', 'x', BinaryName]), Moved) =
+       Join([Root, 'empty', 'claude-code', '1.0.0', 'x', BinaryName])) And (Not Moved));
   Finally
     RemoveTree(Root);
     RemoveTree(DirectRoot);
@@ -433,6 +920,19 @@ Var
   ChildPid: Integer;
   {$ENDIF}
 Begin
+  {$IFDEF WINDOWS}
+  If ParamStr(1) = '--echo-arguments' Then
+    EchoArgumentsAndHalt;
+  If ParamStr(1) = '--spawn-grandchild' Then
+    SpawnGrandchildAndWait;
+  If ((ParamStr(1) = 'auth') And (ParamStr(2) = 'status')) Or (Pos('fake-model', CmdLine) > 0) Then
+    FakeClaudeAndHalt;
+  If ParamStr(1) = '--sleep' Then
+    Begin
+      Sleep(60000);
+      Halt(0);
+    End;
+  {$ENDIF}
   Check('usage fixture records input tokens', ParseClaudeTurnResult(UsageFixture, Turn, ErrorText) And
     (Turn.InputTokens = 9));
   Check('usage fixture records output tokens', Turn.OutputTokens = 3);
@@ -533,6 +1033,13 @@ Begin
   ApplyClaudeStreamLine('{"type":"result","subtype":"success","is_error":true,"result":"Limit reached"}', Stream);
   Check('a refused subscription window reads as quota', (Not ClaudeTurnOutcome(Stream, 1, '', ErrorText)) And
     (Pos('quota', ErrorText) > 0));
+  ClearClaudeStream(Stream);
+  ApplyClaudeStreamLine('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning",' +
+    '"rateLimitType":"five_hour"}}', Stream);
+  ApplyClaudeStreamLine('{"type":"result","subtype":"error_during_execution","is_error":true,' +
+    '"errors":["API Error: 500 overloaded"]}', Stream);
+  Check('a failure near the limit keeps its own cause', (Not ClaudeTurnOutcome(Stream, 1, '', ErrorText)) And
+    (Pos('quota', LowerCase(ErrorText)) = 0));
   Check('single json result parses', ParseClaudeTurnResult(FixtureText('plain-result.json'), Turn, ErrorText) And
     (Turn.Text = 'pong'));
   Check('single json result with noise parses', ParseClaudeTurnResult('Warning: config {legacy} ignored' + LineEnding +
@@ -576,8 +1083,9 @@ Begin
     AppendClaudeTurnArguments('sonnet', '', '', False, Args);
     Check('turn is claude print stream-json', (Args[0] = '-p') And (Args[1] = '--output-format') And
       (Args[2] = 'stream-json') And (Args[3] = '--verbose'));
-    Check('turn sets the connection model', (Args[4] = '--model') And (Args[5] = 'sonnet'));
-    Check('turn leaves Claude Code''s permission mode at its default', (Args.Count = 6) And
+    Check('turn streams text as it is written', Args[4] = '--include-partial-messages');
+    Check('turn sets the connection model', (Args[5] = '--model') And (Args[6] = 'sonnet'));
+    Check('turn leaves Claude Code''s permission mode at its default', (Args.Count = 7) And
       (Args.IndexOf('--permission-mode') < 0));
     Check('turn does not send tools or skills', (Args.IndexOf('--tools') < 0) And (Args.IndexOf('--skill') < 0));
     Check('turn without a session leaves it to Claude Code', (Args.IndexOf('--session-id') < 0) And
@@ -603,12 +1111,13 @@ Begin
     For Scope In [awsReadOnly, awsMarkdown, awsProject] Do
       Begin
         Args.Clear;
-        AppendClaudeModeArguments(Scope, '/tmp/lazarus-mcp-x.json', ClaudeReadImageNote, Args);
+        AppendClaudeModeArguments(Scope, '/tmp/lazarus-mcp-x.json', '/tmp/lazarus-claude-system-x.txt', Args);
         Check('turns outside chat read with Claude Code and act through the Lazarus server', (Args.Count = 5) And
           (Args[0] = '--tools=Read,Grep,Glob') And (Args[1] = '--mcp-config=/tmp/lazarus-mcp-x.json') And
           (Args[2] = '--allowedTools=mcp__lazarus__*') And (Args[4] = '--strict-mcp-config'));
-        Check('a turn with the Lazarus tools is told in its system prompt to show pictures with read_image',
-          (Args[3] = '--append-system-prompt=' + ClaudeReadImageNote) And (Pos('read_image', ClaudeReadImageNote) > 0));
+        Check('the system prompt is named by a file, not passed as text',
+          (Args[3] = '--append-system-prompt-file=/tmp/lazarus-claude-system-x.txt') And
+          (Pos('--append-system-prompt=', Args.Text) = 0));
         Check('turns outside chat have no Claude Code edit, write or shell tool',
           (Pos('Edit', Args.Text) = 0) And (Pos('Write', Args.Text) = 0) And (Pos('Bash', Args.Text) = 0));
       End;
@@ -670,6 +1179,31 @@ Begin
     Check('environment keeps ordinary variables', (Filtered.IndexOf('PATH=/usr/bin') >= 0) And
       (Filtered.IndexOf('HOME=/home/fixture') >= 0) And (Filtered.IndexOf('ANTHROPIC_MODEL=sonnet') >= 0));
     Check('environment drops every metered billing variable', Filtered.Count = 3);
+    { An IDE started from a Claude Code session inherits the host's markers. }
+    ParentVariables.Clear;
+    ParentVariables.Add('PATH=/usr/bin');
+    ParentVariables.Add('CLAUDECODE=1');
+    ParentVariables.Add('CLAUDE_CODE_SIMPLE=1');
+    ParentVariables.Add('CLAUDE_CODE_ENTRYPOINT=claude-desktop');
+    ParentVariables.Add('CLAUDE_CODE_SESSION_ID=fixture');
+    ParentVariables.Add('CLAUDE_CODE_HOST_SESSION_ID=fixture');
+    ParentVariables.Add('CLAUDE_CODE_MESSAGING_SOCKET=fixture');
+    ParentVariables.Add('CLAUDE_AGENT_SDK_VERSION=1');
+    ParentVariables.Add('CLAUDE_PID=1');
+    ParentVariables.Add('claude_code_child_session=1');
+    ParentVariables.Add('CLAUDE_CODE_GIT_BASH_PATH=C:\Gitinash.exe');
+    ParentVariables.Add('CLAUDE_CONFIG_DIR=/home/fixture/.config/claude-code');
+    FilterClaudeEnvironment(ParentVariables, Filtered);
+    Check('a Claude Code host''s markers are not passed to a turn', (Filtered.IndexOfName('CLAUDECODE') < 0) And
+      (Filtered.IndexOfName('CLAUDE_CODE_SIMPLE') < 0) And (Filtered.IndexOfName('CLAUDE_CODE_SESSION_ID') < 0) And
+      (Filtered.IndexOfName('CLAUDE_AGENT_SDK_VERSION') < 0) And (Filtered.IndexOfName('CLAUDE_PID') < 0));
+    Check('host markers are matched without regard to case', Filtered.IndexOfName('claude_code_child_session') < 0);
+    Check('the user''s own Claude Code settings are kept', (Filtered.Count = 3) And
+      (Filtered.IndexOfName('CLAUDE_CODE_GIT_BASH_PATH') >= 0) And (Filtered.IndexOfName('CLAUDE_CONFIG_DIR') >= 0));
+    ParentVariables.Clear;
+    ParentVariables.Add('PATH=/usr/bin');
+    ParentVariables.Add('ANTHROPIC_API_KEY=sk-ant-fixture');
+    FilterClaudeEnvironment(ParentVariables, Filtered);
     BuildClaudeEnvironment(Filtered);
     Check('this process environment is copied', Filtered.Count > 0);
     Check('this process environment has no API key', Filtered.IndexOfName('ANTHROPIC_API_KEY') < 0);
@@ -782,6 +1316,23 @@ Begin
     (Length(Stream.Tools) = 1) And (Stream.Tools[0].Output = 'The picture follows.'));
 
   TestClaudeDesktopDetect;
+  TestSystemPromptFile;
+  TestPartialMessages;
+  TestToolRevision;
+  TestClaudeSessionStore;
+  TestWindowsArguments;
+  {$IFDEF WINDOWS}
+  TestTerminateSessionTree;
+  TestClaudeSessionRun;
+  {$ENDIF}
+  ErrorText := ClaudeStartFailureText('Failed to execute  : 206');
+  Check('a start failure names the system error and its code', (Pos('Claude Code could not start: ', ErrorText) = 1) And
+    (Pos('(error 206).', ErrorText) > 0));
+  ErrorText := ClaudeStartFailureText('The command line is 40000 characters. Windows allows at most 32766.');
+  Check('a refused command line keeps its reason with one full stop', (Pos('40000 characters', ErrorText) > 0) And
+    (Pos('..', ErrorText) = 0));
+  Check('a start failure is not the old retried wording',
+    Pos('could not start claude code', LowerCase(ClaudeStartFailureText('Failed to execute x : 2'))) = 0);
 
   Source := UnitSource;
   Check('client unit is available to scan', Source <> '');

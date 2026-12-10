@@ -8,8 +8,8 @@ Program AssistantOfferSnapshotTest;
   file is updated on purpose. OpenAI-compatible has no turn, so it has no snapshot.
 
   The fixture project is empty of a saved profile, so image output is off. One skill is tagged for
-  every mode, and AGENTS.md is one fixed line. OS, project root, active file and compiler lines are
-  replaced with placeholders so a machine change is not a prompt change.
+  every mode, and AGENTS.md is one fixed line. OS, project root and compiler lines are replaced
+  with placeholders so a machine change is not a prompt change. Live editor state is not in the prefix.
 
   Claude's catalogue is the running IDE with a project open. lazarus_create_file follows
   CanCreateNewText, so the golden marks that name and both gates are checked on every machine.
@@ -25,9 +25,9 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation,
-  AssistantTools, AssistantService, AssistantHarness, AssistantConfig, AssistantSkills, AssistantClaudeClient,
+  AssistantCapabilities, AssistantTools, AssistantService, AssistantHarness, AssistantConfig, AssistantSkills, AssistantClaudeClient,
   AssistantCodexClient, AssistantToolBroker, AssistantMCPBridge, AssistantMCPProtocol, AssistantWorkTarget,
-  AssistantPlan, WorkflowSettings;
+  AssistantPlan, AssistantImages, WorkflowSettings;
 
 Const
   OfferSkillName = 'offer-snapshot';
@@ -451,9 +451,15 @@ Begin
       Attached := ClaudeHarnessPrompt(Mode) + LineEnding + LineEnding + ClaudeReadImageNote
     Else
       Attached := ClaudeHarnessPrompt(Mode);
-    AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, Attached, Args);
+    Attached := Trim(Attached);
+    { The turn writes the text to a file and passes only its name. The golden records the text. }
+    If Attached <> '' Then
+      AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, 'system-prompt.txt', Args)
+    Else
+      AppendClaudeModeArguments(AssistantWriteScopeForMode(Mode), ConfigFile, '', Args);
     AddCommaNames(ArgumentValue(Args, '--tools='), Names);
-    Attached := ArgumentValue(Args, '--append-system-prompt=');
+    Check('Claude system prompt is named by a file', (Attached = '') =
+      (ArgumentValue(Args, ClaudeSystemPromptFileOption) = ''));
     If Not ClaudeTurnUsesMCP(Mode) Then
       Exit;
     Allowed := ArgumentValue(Args, '--allowedTools=');
@@ -721,6 +727,41 @@ Begin
   Result := IncludeTrailingPathDelimiter(Result);
 End;
 
+{ True when one of Names is Tool or ends with __Tool (an MCP name such as mcp__lazarus__todo_write). }
+Function OffersTool(Names: TStrings; Const Tool: String): Boolean;
+Var
+  I: Integer;
+Begin
+  Result := False;
+  For I := 0 To Names.Count - 1 Do
+    If (Names[I] = Tool) Or (Copy(Names[I], Length(Names[I]) - Length(Tool) - 1, MaxInt) = '__' + Tool) Then
+      Exit(True);
+End;
+
+{ The registry and the wire must agree (plan 6.5): a Native row is delivered, and an Absent row is never offered. A
+  row edited without the code, or the code without the row, fails here. }
+Procedure CheckMatrix(Const BackendId: String; Mode: TAssistantMode; Const Prompt: String; Names: TStrings);
+Var
+  Title: String;
+Begin
+  Title := BackendId + ' ' + AssistantModeToStr(Mode) + ': ';
+  If Mode <> amChat Then
+    Begin
+      Check(Title + 'the harness prompt is sent exactly when its row is Native',
+        AssistantCapabilityDelivered(BackendId, acHarnessPrompt) = (Pos('<work_policy>', Prompt) > 0));
+      Check(Title + 'skills and project rules are sent exactly when their row is Native',
+        AssistantCapabilityDelivered(BackendId, acSkillsAndAgents) =
+        ((Pos('<skills>', Prompt) > 0) And (Pos('<project_rules>', Prompt) > 0)));
+    End;
+  If Mode = amBuild Then
+    Check(Title + 'todo_write is offered exactly when its row is Native',
+      AssistantCapabilityDelivered(BackendId, acTodoWrite) = OffersTool(Names, 'todo_write'));
+  If Not AssistantCapabilityDelivered(BackendId, acImageOutput) Then
+    Check(Title + 'write_image is not offered while image output is Absent', Not OffersTool(Names, 'write_image'));
+  If Not AssistantCapabilityDelivered(BackendId, acSubagents) Then
+    Check(Title + 'spawn_subagent is not offered while subagents are Absent', Not OffersTool(Names, 'spawn_subagent'));
+End;
+
 Procedure CaptureMode(Service: TAssistantService; Mode: TAssistantMode);
 Var
   ModeName, GrokText, CodexText, ClaudeText, ErrorText: String;
@@ -737,24 +778,157 @@ Begin
     AddNamesFromJson(Catalogue, GrokNames);
     RefuseWriteImage('Grok ' + ModeName, GrokNames);
     GrokText := GrokPrompt(Service, Mode);
+    Check('Grok ' + ModeName + ' prompt is stable', GrokText = GrokPrompt(Service, Mode));
+    Check('Grok ' + ModeName + ' tools are stable', Catalogue = AssistantParentToolsJson(Mode));
     CompareOne('Grok', ModeName, 'system', GrokText, GrokNames);
+    CheckMatrix('grok', Mode, GrokText, GrokNames);
 
     Catalogue := CodexDynamicToolsFromCatalogue(BuildAssistantToolsJsonForMode(Mode));
     AddNamesFromJson(Catalogue, CodexNames);
     RefuseWriteImage('ChatGPT ' + ModeName, CodexNames);
     CodexText := NormalizeAttached(CodexDeveloperInstructions(Mode));
     CompareOne('ChatGPT', ModeName, 'developer', CodexText, CodexNames);
+    CheckMatrix('codex', Mode, CodexText, CodexNames);
 
     CaptureClaude(Mode, True, ClaudeWith, ClaudeText);
     CaptureClaude(Mode, False, ClaudeWithout, ErrorText);
     Check('Claude ' + ModeName + ' attaches the same text either way', ClaudeText = ErrorText);
     ClaudeText := NormalizeAttached(ClaudeText);
     CompareClaude(ModeName, ClaudeText, ClaudeWith, ClaudeWithout);
+    CheckMatrix('claude', Mode, ClaudeText, ClaudeWith);
   Finally
     ClaudeWithout.Free;
     ClaudeWith.Free;
     CodexNames.Free;
     GrokNames.Free;
+  End;
+End;
+
+Type
+  TSharedDispatch = Class(TAssistantWorkspaceAdapter)
+    Dispatched, ReplaceCalls, CancelCalls: Integer;
+    LastTool: String;
+    Function Identity: String; Override;
+    Function ReadBuffer(Const Path: String; Out CanonicalPath, Text, ErrorText: String): Boolean; Override;
+    Function ReplaceBuffer(Const Path, ExpectedText, NewText: String; Out ErrorText: String): Boolean; Override;
+    Function SaveBuffer(Const Path, ExpectedText: String; Out ErrorText: String): Boolean; Override;
+    Procedure CancelBuild; Override;
+    Function Describe: String; Override;
+    Function UsesSharedDispatcher: Boolean; Override;
+    Function DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+      Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean; Override;
+    Function CanWriteMarkdown: Boolean; Override;
+  End;
+  TDispatchApproval = Class
+    Allow: Boolean;
+    Function Approve(Const Tool, Path, OldText, NewText: String): Boolean;
+  End;
+
+Function TSharedDispatch.Identity: String;
+Begin
+  Result := 'shared-dispatch';
+End;
+
+Function TSharedDispatch.ReadBuffer(Const Path: String; Out CanonicalPath, Text, ErrorText: String): Boolean;
+Begin
+  CanonicalPath := Path;
+  Text := 'alpha';
+  ErrorText := '';
+  Result := True;
+End;
+
+Function TSharedDispatch.ReplaceBuffer(Const Path, ExpectedText, NewText: String; Out ErrorText: String): Boolean;
+Begin
+  Inc(ReplaceCalls);
+  ErrorText := '';
+  Result := True;
+End;
+
+Procedure TSharedDispatch.CancelBuild;
+Begin
+  Inc(CancelCalls);
+End;
+
+Function TSharedDispatch.SaveBuffer(Const Path, ExpectedText: String; Out ErrorText: String): Boolean;
+Begin
+  ErrorText := '';
+  Result := False;
+End;
+
+Function TSharedDispatch.Describe: String;
+Begin
+  Result := '{}';
+End;
+
+Function TSharedDispatch.UsesSharedDispatcher: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TSharedDispatch.DispatchCommon(Const Tool, Arguments: String; Mode: TAssistantMode;
+  Out ResultText, ErrorText: String; Out ImageRefs: TAssistantImageRefArray): Boolean;
+Begin
+  Inc(Dispatched);
+  LastTool := Tool;
+  ResultText := 'shared:' + Tool;
+  ErrorText := '';
+  ImageRefs := Nil;
+  Result := True;
+End;
+
+Function TSharedDispatch.CanWriteMarkdown: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TDispatchApproval.Approve(Const Tool, Path, OldText, NewText: String): Boolean;
+Begin
+  Result := Allow;
+End;
+
+Procedure CheckSharedDispatcherGates;
+Var
+  Workspace: TSharedDispatch;
+  Broker: TAssistantToolBroker;
+  Approval: TDispatchApproval;
+  Run, Reply, Err: String;
+Begin
+  Workspace := TSharedDispatch.Create;
+  Broker := TAssistantToolBroker.Create(Workspace);
+  Approval := TDispatchApproval.Create;
+  Approval.Allow := True;
+  Broker.OnApproval := @Approval.Approve;
+  Try
+    Run := Broker.BeginRun(awsReadOnly, amInspect);
+    Check('an out-of-scope write does not reach the shared dispatcher',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 0));
+    Run := Broker.BeginRun(awsMarkdown, amDocument);
+    Approval.Allow := False;
+    Check('a denied approval does not reach the shared dispatcher',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Pos('declined', Err) > 0) And (Workspace.Dispatched = 0));
+    Approval.Allow := True;
+    Check('an allowed Markdown write uses the shared dispatcher',
+      Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 1) And (Workspace.LastTool = 'update_markdown') And (Reply = 'shared:update_markdown'));
+    Run := Broker.BeginRun(awsProject, amBuild);
+    Check('a buffer read keeps a revision', Broker.Execute(Run, 'read_file', '{"path":"Unit.pas"}', Reply, Err) And
+      (Pos('revision', Reply) > 0));
+    Check('a stale revision does not edit',
+      Not Broker.Execute(Run, 'replace_in_file',
+        '{"path":"Unit.pas","revision":"stale","old_text":"alpha","new_text":"beta"}', Reply, Err) And
+      (Workspace.ReplaceCalls = 0));
+    Workspace.CancelCalls := 0;
+    Broker.Cancel;
+    Check('cancelling the run cancels the fixture build', Workspace.CancelCalls = 1);
+    Check('a cancelled run executes nothing further',
+      Not Broker.Execute(Run, 'update_markdown', '{"path":"Documents/Note.md","old_text":"a","new_text":"b"}', Reply, Err) And
+      (Workspace.Dispatched = 1));
+  Finally
+    Approval.Free;
+    Broker.Free;
+    Workspace.Free;
   End;
 End;
 
@@ -809,6 +983,16 @@ Begin
     DeleteDirectory(ExcludeTrailingPathDelimiter(ProjectDir), False, False);
     DeleteDirectory(ExcludeTrailingPathDelimiter(SettingsDir), False, False);
   End;
+  Check('inspect scope is read-only', AssistantWriteScopeForMode(amInspect) = awsReadOnly);
+  Check('plan scope is markdown', AssistantWriteScopeForMode(amPlan) = awsMarkdown);
+  Check('build scope is the project', AssistantWriteScopeForMode(amBuild) = awsProject);
+  Check('chat scope offers nothing', AssistantWriteScopeForMode(amChat) = awsNone);
+  Check('a scope change changes the tool offer',
+    AssistantParentToolsJson(amInspect) <> AssistantParentToolsJson(amBuild));
+  Check('the same scope keeps the same tool offer',
+    AssistantParentToolsJson(amBuild) = AssistantParentToolsJson(amBuild));
+  Check('chat has no tool array', AssistantParentToolsJson(amChat) = '');
+  CheckSharedDispatcherGates;
   If FailCount = 0 Then
     WriteLn('All offer snapshots matched.')
   Else

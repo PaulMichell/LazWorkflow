@@ -18,12 +18,11 @@ Procedure UnregisterMonitorFormCommands;
 Implementation
 
 Uses
-  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantSaveBeforeTurn;
+  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantSaveBeforeTurn, AssistantMonitorStore;
 
 Type
   TFormCommandHost = Class(TMonitorCommandHost)
   Public
-    Function KnownTurn(Const CommandId: String; Out TurnId: String): Boolean; Override;
     Function Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer; Override;
     Function Steer(Const Text: String): TMonitorHostAnswer; Override;
     Function Stop: TMonitorHostAnswer; Override;
@@ -56,16 +55,22 @@ Begin
     Result.Reason := 'busy';
 End;
 
-Function TFormCommandHost.KnownTurn(Const CommandId: String; Out TurnId: String): Boolean;
+Function ClaimExistingTurn(Const CommandId: String; Out TurnId: String): Boolean;
 Var
   Form: TProjectAssistantForm;
   Turn: TConversationTurn;
 Begin
   TurnId := '';
+  Result := False;
   Form := OpenProjectAssistantForm;
-  Result := Assigned(Form) And Form.TurnForClientCommand(CommandId, Turn);
+  If Not Assigned(Form) Then
+    Exit;
+  Result := Form.TurnForClientCommand(CommandId, Turn);
   If Result Then
-    TurnId := Turn.Id;
+    Begin
+      TurnId := Turn.Id;
+      RegisterMonitorCommandTurn(CommandId, TurnId);
+    End;
 End;
 
 Function TFormCommandHost.Send(Const Text: String; SaveFirst: Boolean; Const CommandId: String): TMonitorHostAnswer;
@@ -73,12 +78,14 @@ Var
   Form: TProjectAssistantForm;
   ErrorText, TurnId: String;
 Begin
+  If ClaimExistingTurn(CommandId, TurnId) Then
+    Exit(MapFormAnswer(True, '', TurnId));
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
   Result := MapFormAnswer(Form.RemoteSubmit(Text, SaveFirst, ErrorText, CommandId), ErrorText, '');
-  If Result.Ok And KnownTurn(CommandId, TurnId) Then
-    Result.TurnId := TurnId;
+  If Result.Ok Then
+    ClaimExistingTurn(CommandId, Result.TurnId);
 End;
 
 Function TFormCommandHost.Steer(Const Text: String): TMonitorHostAnswer;
@@ -139,12 +146,22 @@ End;
 Function TFormCommandHost.SelectConversation(Const ConversationId: String): TMonitorHostAnswer;
 Var
   Form: TProjectAssistantForm;
-  ErrorText: String;
+  ArchiveId, ErrorText: String;
+  Ok: Boolean;
 Begin
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
-  Result := MapFormAnswer(Form.RemoteSelectConversation(ConversationId, ErrorText), ErrorText, '');
+  ArchiveId := ConversationId;
+  If MonitorConversationIdIsValid(ConversationId) Then
+    Begin
+      If Assigned(ProjectAssistantConversation) And SameText(ProjectAssistantConversation.MonitorConversationId, ConversationId) Then
+        ArchiveId := ''
+      Else If Not FindMonitorArchiveId(ConversationId, ArchiveId) Then
+        Exit(MapFormAnswer(False, 'That conversation is no longer in History.', ''));
+    End;
+  Ok := Form.RemoteSelectConversation(ArchiveId, ErrorText);
+  Result := MapFormAnswer(Ok, ErrorText, '');
 End;
 
 Function TFormCommandHost.SelectPlan(Const Path: String): TMonitorHostAnswer;
@@ -207,12 +224,14 @@ Var
   Form: TProjectAssistantForm;
   ErrorText, TurnId: String;
 Begin
+  If ClaimExistingTurn(CommandId, TurnId) Then
+    Exit(MapFormAnswer(True, '', TurnId));
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
   Result := MapFormAnswer(Form.RemoteRunTask(TaskId, Note, SaveFirst, ErrorText, CommandId), ErrorText, '');
-  If Result.Ok And KnownTurn(CommandId, TurnId) Then
-    Result.TurnId := TurnId;
+  If Result.Ok Then
+    ClaimExistingTurn(CommandId, Result.TurnId);
 End;
 
 Function TFormCommandHost.InsertTask(Const TaskId, Note: String): TMonitorHostAnswer;
@@ -230,6 +249,7 @@ End;
 
 Procedure RegisterMonitorFormCommands;
 Begin
+  AdvanceMonitorCommandGeneration;
   If Not Assigned(FormHost) Then
     FormHost := TFormCommandHost.Create;
   SetMonitorCommandHost(FormHost);
@@ -238,7 +258,12 @@ End;
 Procedure UnregisterMonitorFormCommands;
 Begin
   SetMonitorCommandHost(Nil);
-  FreeAndNil(FormHost);
+  AdvanceMonitorCommandGeneration;
+  { A running IDE handler can reenter listener shutdown. The stateless host
+    remains alive until the package finalizes and can be used on restart. }
 End;
+
+Finalization
+  FreeAndNil(FormHost);
 
 End.

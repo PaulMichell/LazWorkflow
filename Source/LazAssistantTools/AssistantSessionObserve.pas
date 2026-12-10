@@ -68,6 +68,7 @@ Type
     CreatedAt: String;
     DurationMs: Integer;
     PromptPreview: String;
+    ClientCommandId: String;
     Live: Boolean;
     Blocks: Array Of TAssistantMonitorBlock;
     Images: Array Of TAssistantMonitorImage;
@@ -179,6 +180,8 @@ Function CurrentAssistantApproval: TAssistantApprovalNotice;
 Procedure BeginAssistantModal;
 /// Decrements the modal depth. Does not go below zero.
 Procedure EndAssistantModal;
+/// Registers the listener for the outermost modal closing.
+Procedure SetAssistantModalExit(Method: TThreadMethod);
 /// Current modal depth. A value above zero means a queued command must not call the form.
 Function AssistantModalDepth: Integer;
 
@@ -191,6 +194,8 @@ Procedure DisarmAssistantApprovalWait(Event: PRTLEvent);
 Function AssistantApprovalWaitArmed: Boolean;
 /// Writes only while the stored decision is aadNone. A later store leaves the first decision in place.
 Procedure StoreAssistantApprovalDecision(Decision: TAssistantApprovalDecision);
+/// Accepts a decision only while the specified remote approval is still waiting.
+Function TryDecideAssistantApproval(Const ToolId: String; Decision: TAssistantApprovalDecision): Boolean;
 /// Stored decision. aadNone means no answer is stored.
 Function ReadAssistantApprovalDecision: TAssistantApprovalDecision;
 /// Sets the stored event while holding the lock, so the waiter cannot disarm and destroy it in between.
@@ -214,6 +219,7 @@ Var
   SessionListener: TAssistantSessionListener;
   ApprovalNotice: TAssistantApprovalNotice;
   ModalDepth: Integer;
+  ModalExit: TThreadMethod;
   ApprovalEvent: PRTLEvent;
   ApprovalDecision: TAssistantApprovalDecision;
   MirrorCounter: Int64;
@@ -391,11 +397,30 @@ Begin
 End;
 
 Procedure EndAssistantModal;
+Var
+  Method: TThreadMethod;
 Begin
+  Method := Nil;
   EnterCriticalSection(ObserveLock);
   Try
     If ModalDepth > 0 Then
-      Dec(ModalDepth);
+      Begin
+        Dec(ModalDepth);
+        If ModalDepth = 0 Then
+          Method := ModalExit;
+      End;
+  Finally
+    LeaveCriticalSection(ObserveLock);
+  End;
+  If Assigned(Method) Then
+    Method();
+End;
+
+Procedure SetAssistantModalExit(Method: TThreadMethod);
+Begin
+  EnterCriticalSection(ObserveLock);
+  Try
+    ModalExit := Method;
   Finally
     LeaveCriticalSection(ObserveLock);
   End;
@@ -453,6 +478,23 @@ Begin
   Try
     If ApprovalDecision = aadNone Then
       ApprovalDecision := Decision;
+  Finally
+    LeaveCriticalSection(ObserveLock);
+  End;
+End;
+
+Function TryDecideAssistantApproval(Const ToolId: String; Decision: TAssistantApprovalDecision): Boolean;
+Begin
+  EnterCriticalSection(ObserveLock);
+  Try
+    Result := (Decision In [aadAllow, aadDeny]) And (ToolId <> '') And ApprovalNotice.Active And
+      ApprovalNotice.DecisionsAccepted And SameText(ApprovalNotice.ToolId, ToolId) And
+      Assigned(ApprovalEvent) And (ApprovalDecision = aadNone);
+    If Result Then
+      Begin
+        ApprovalDecision := Decision;
+        RTLEventSetEvent(ApprovalEvent);
+      End;
   Finally
     LeaveCriticalSection(ObserveLock);
   End;

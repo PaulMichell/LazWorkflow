@@ -65,7 +65,7 @@ Var
 Begin
   Name := QuoteJson(Spec.Name);
   Description := QuoteJson(ToolDescription(Spec, ForBroker, Notes));
-  Schema := ApplyNotes(Spec.Schema, Notes);
+  Schema := Spec.Schema;
   If Trim(Schema) = '' Then
     Schema := '{"type":"object","properties":{}}';
   Case Kind Of

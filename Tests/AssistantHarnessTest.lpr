@@ -12,7 +12,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, AssistantConversation, AssistantConnections,
-  AssistantSkills, AssistantHarness, AssistantConfig, WorkflowSettings;
+  AssistantSkills, AssistantHarness, AssistantConfig, AssistantPlan, WorkflowSettings, AssistantCapabilities;
 
 Var
   FailCount: Integer;
@@ -167,6 +167,22 @@ Begin
     Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md');
     Check('two tagged skills both attach', (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0) And
       (Pos('IMAGINE BODY', Prompt) > 0));
+    { Claude's budget: a body that does not fit is named with a read_skill call, not dropped. }
+    Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md', False, False, 200);
+    Check('a budget attaches the bodies that fit', Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0);
+    Check('a body over the budget is not attached', Pos('IMAGINE BODY', Prompt) = 0);
+    Check('a body over the budget is named with read_skill', (Pos('skill not attached: imagine', Prompt) > 0) And
+      (Pos('call `read_skill` with name "imagine"', Prompt) > 0));
+    Prompt := Harness.BuildSystemPrompt(amBuild, Names, Root, 'Documents/Plan.md', False, False, 10);
+    Check('a tiny budget names every tagged skill', (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) = 0) And
+      (Pos('skill not attached: free-pascal-engineer', Prompt) > 0) And (Pos('skill not attached: imagine', Prompt) > 0));
+    Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '', False, False, 10);
+    Check('chat has no read_skill, so the budget does not apply there',
+      (Pos('ALWAYS USE PASCALCASE KEYWORDS', Prompt) > 0) And (Pos('skill not attached', Prompt) = 0));
+    Check('Claude''s registered budget keeps a 59 KB skill out of the prompt',
+      (AssistantSkillBodyBudget('claude') > 0) And (AssistantSkillBodyBudget('claude') < 59000));
+    Check('Grok and ChatGPT attach every tagged body', (AssistantSkillBodyBudget('grok') = 0) And
+      (AssistantSkillBodyBudget('codex') = 0));
     Names.Clear;
     Prompt := Harness.BuildSystemPrompt(amChat, Names, Root, '');
     Check('chat names general chat', Pos('general chat', Prompt) > 0);
@@ -568,9 +584,44 @@ Begin
   End;
 End;
 
+Procedure TestStablePrefix;
+Var
+  Harness: TAssistantHarness;
+  Names: TStringList;
+  DocumentA, DocumentB, PlanA, PlanB, BuildA, InspectA: String;
+Begin
+  Harness := TAssistantHarness.Create;
+  Names := TStringList.Create;
+  Try
+    SetDocumentRelativePath('Documents/Report-A.md');
+    DocumentA := Harness.BuildSystemPrompt(amDocument, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    SetDocumentRelativePath('Documents/Report-B.md');
+    DocumentB := Harness.BuildSystemPrompt(amDocument, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('document path is not in the stable prefix', DocumentA = DocumentB);
+    Check('a document path is not copied into instructions', Pos('Report-A.md', DocumentA) = 0);
+    Check('the turn directive names the document', Pos('this turn''s directive', DocumentA) > 0);
+    Check('active file is not in the prefix', Pos('Active file:', DocumentA) = 0);
+    Check('IDE context is not in the prefix', Pos('----- begin IDE context', DocumentA) = 0);
+    Check('live editor state stays on the current turn', Pos('only on the current turn', DocumentA) > 0);
+    Check('an attached body is not reloaded', Pos('do not call `read_skill` for that name', DocumentA) > 0);
+    PlanA := Harness.BuildSystemPrompt(amPlan, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    PlanB := Harness.BuildSystemPrompt(amPlan, Names, 'C:\Projects\Sample', 'Documents/Other.md');
+    Check('a plan-path change is a configuration change', PlanA <> PlanB);
+    BuildA := Harness.BuildSystemPrompt(amBuild, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('the same configuration rebuilds the same prefix',
+      BuildA = Harness.BuildSystemPrompt(amBuild, Names, 'C:\Projects\Sample', 'Documents/Plan.md'));
+    InspectA := Harness.BuildSystemPrompt(amInspect, Names, 'C:\Projects\Sample', 'Documents/Plan.md');
+    Check('a mode change changes the prefix', InspectA <> BuildA);
+  Finally
+    Names.Free;
+    Harness.Free;
+  End;
+End;
+
 Begin
   FailCount := 0;
   TestProjectSkillsAreNotDiscovered;
+  TestStablePrefix;
   TestHarnessPrompt;
   TestImageOutputPrompt;
   TestGuidanceNames;

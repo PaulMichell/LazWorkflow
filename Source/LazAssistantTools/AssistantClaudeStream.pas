@@ -51,8 +51,17 @@ Type
     Model: String;
     { Every assistant text block so far, in order. }
     Text: String;
+    { Text of the block being written, from --include-partial-messages deltas. The complete assistant message
+      replaces it, so Text alone is the answer and Partial is only for the live view. }
+    Partial: String;
     ToolCalls: Integer;
     Tools: TClaudeToolSteps;
+    { Counts each call added and each call finished, so a reader copies Tools only when it changed. }
+    ToolRevision: Integer;
+    { With --replay-user-messages: user messages Claude Code has taken in, and result events. A message added to a
+      running turn may be answered after a result, with a result of its own. }
+    Replayed: Integer;
+    Results: Integer;
     { What can be shown of Claude's thinking: Claude Code sends no reasoning text in print mode, only that a
       model call is thinking and an estimate of its size. Finished notes stay; the live note is rewritten. }
     Thinking: String;
@@ -79,6 +88,8 @@ Const
   { The documented aliases, offered before the program has been asked for its list. }
   ClaudeModelAliases: Array[0..4] Of String = ('default', 'opus', 'sonnet', 'fable', 'haiku');
 
+/// What to show while the turn runs: the finished text blocks and the block still being written.
+Function ClaudeStreamShownText(Const State: TClaudeStreamState): String;
 /// An empty stream with usage marked unavailable.
 Procedure ClearClaudeStream(Out State: TClaudeStreamState);
 /// The text from the first opening brace to the last closing brace, for output with stray lines around one object.
@@ -234,6 +245,34 @@ Begin
   Step.ThinkingBefore := Length(State.Thinking);
   SetLength(State.Tools, Length(State.Tools) + 1);
   State.Tools[High(State.Tools)] := Step;
+  Inc(State.ToolRevision);
+End;
+
+Function ClaudeStreamShownText(Const State: TClaudeStreamState): String;
+Begin
+  Result := State.Text;
+  If State.Partial = '' Then
+    Exit;
+  { The same separator ReadAssistantMessage puts between blocks, so the text does not jump when the block ends. }
+  If Result <> '' Then
+    Result := Result + LineEnding + LineEnding;
+  Result := Result + State.Partial;
+End;
+
+{ A partial-message event. Only text deltas are shown; print mode sends no reasoning text, and tool input arrives
+  complete with the assistant message. }
+Procedure ReadStreamEvent(Event: TJSONObject; Var State: TClaudeStreamState);
+Var
+  Inner, Delta: TJSONObject;
+Begin
+  If Not (Event.Find('event') Is TJSONObject) Then
+    Exit;
+  Inner := TJSONObject(Event.Find('event'));
+  If (Inner.Get('type', '') <> 'content_block_delta') Or Not (Inner.Find('delta') Is TJSONObject) Then
+    Exit;
+  Delta := TJSONObject(Inner.Find('delta'));
+  If (Delta.Get('type', '') = 'text_delta') And (Delta.Find('text') Is TJSONString) Then
+    State.Partial := State.Partial + Delta.Get('text', '');
 End;
 
 Procedure ReadAssistantMessage(Event: TJSONObject; Var State: TClaudeStreamState);
@@ -245,6 +284,8 @@ Var
 Begin
   If Not (Event.Find('message') Is TJSONObject) Then
     Exit;
+  { The finished block is in this message. Its deltas are dropped, not added a second time. }
+  State.Partial := '';
   MessageNode := TJSONObject(Event.Find('message'));
   If MessageNode.Find('usage') Is TJSONObject Then
     State.ContextTokens := PromptTokens(TJSONObject(MessageNode.Find('usage')));
@@ -316,6 +357,7 @@ Begin
               State.Tools[J].Output := BoundedText(ToolResultText(Block), ToolOutputLimit);
               State.Tools[J].IsError := (Block.Find('is_error') Is TJSONBoolean) And Block.Get('is_error', False);
               State.Tools[J].Done := True;
+              Inc(State.ToolRevision);
               Break;
             End;
       End;
@@ -328,6 +370,7 @@ Var
   I: Integer;
 Begin
   State.Finished := True;
+  Inc(State.Results);
   State.ResultSubtype := Event.Get('subtype', '');
   State.IsError := (Event.Find('is_error') Is TJSONBoolean) And Event.Get('is_error', False);
   If Event.Find('result') Is TJSONString Then
@@ -398,8 +441,12 @@ Begin
         State.ThinkingTokens := JsonNumber(Event.Find('estimated_tokens'));
         UpdateThinking(State);
       End
+    Else If EventType = 'stream_event' Then
+      ReadStreamEvent(Event, State)
     Else If EventType = 'assistant' Then
       ReadAssistantMessage(Event, State)
+    Else If (EventType = 'user') And (Event.Find('isReplay') Is TJSONBoolean) And Event.Get('isReplay', False) Then
+      Inc(State.Replayed)
     Else If EventType = 'user' Then
       ReadToolResults(Event, State)
     Else If (EventType = 'rate_limit_event') And (Event.Find('rate_limit_info') Is TJSONObject) Then
@@ -425,8 +472,9 @@ Begin
     Exit(True);
   If State.Finished Then
     Begin
-      { The wording 'quota' lets recovery wait for the subscription window to reset. }
-      If (State.RateLimitStatus <> '') And (State.RateLimitStatus <> 'allowed') Then
+      { The wording 'quota' lets recovery wait for the subscription window to reset. Only a refused window is quota:
+        allowed_warning is sent near the limit, and a failure then has its own cause. }
+      If State.RateLimitStatus = 'rejected' Then
         ErrorText := 'Claude subscription quota reached. ' + BoundText(State.ErrorText + ' ' + State.Turn.Text)
       Else If State.ResultSubtype = 'error_max_turns' Then
         ErrorText := 'Claude Code stopped at its turn limit.'

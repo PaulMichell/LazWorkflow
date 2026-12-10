@@ -8,8 +8,8 @@ Unit AssistantClaudeClient;
   stream-json output, folded into TClaudeStreamState so the IDE sees text, tool calls, usage and the
   subscription's rate-limit windows while the turn runs. Outside Chat a turn reaches the IDE's Lazarus tools
   through the MCP server named in its config file. The first request of a session also receives the harness
-  prompt (policy, mode overlay, skills and AGENTS.md) via --append-system-prompt. Claude Code stores that
-  prompt and reuses it on resume. This client does not receive the assistant's own tool list or transcript
+  prompt (policy, mode overlay, skills and AGENTS.md) in a file named by --append-system-prompt-file, never on the
+  command line, which Windows limits to 32,767 characters. Claude Code stores that prompt and reuses it on resume. This client does not receive the assistant's own tool list or transcript
   compactor, and it never reads Claude sign-in files or sets a billing flag.
 
   Size note: over the 1000 line preference. The turn runner and the desktop-app executable
@@ -56,6 +56,9 @@ Type
     StreamInput: Boolean;
     { Events JSONL for this turn. Empty writes nothing. A retry of the same turn reuses the file. }
     EventsFile: String;
+    { Keep the program running after this turn for the next ones (stream-json input on a pipe). The prompt is then
+      one stream-json user message line. A turn that changes any launch setting needs a new run (CanContinue). }
+    Session: Boolean;
   End;
 
   { The Claude session for the plan item being sent. Holding means the conversation session was set aside. }
@@ -99,8 +102,18 @@ Type
     Events: TAssistantEventLog;
     NotedStarts: Integer;
     NotedDone: TStringList;
+    { Stream.ToolRevision when Latest.Tools was last copied. }
+    PublishedToolRevision: Integer;
     CancelFlag: LongInt;
+    { Session mode, under Lock: the next turn's message and events file, steer messages for the running turn, and
+      whether the program has ended. }
+    PendingLine, PendingEventsFile: String;
+    SteerLines: TStringList;
+    Ended: Boolean;
     Function IsCancelled: Boolean;
+    Procedure PublishTurnEnd(Const ErrorText: String);
+    Procedure ExecuteSession;
+    Procedure StartNextTurn(Const EventsFile: String);
     Procedure ProcessStarted;
     Procedure ReceiveLine(Const Line: String);
     Procedure NoteStreamTools;
@@ -117,6 +130,16 @@ Type
     Function TurnSnapshot: TAssistantTurnSnapshot;
     Function TakeEvents: TAssistantEventArray;
     Function KeySource: String;
+    /// Session mode: the program is still running and can take another turn.
+    Function KeepsSession: Boolean;
+    /// True when a kept program can run a turn with these settings: same program, model, effort, tools, working
+    /// directory, MCP config and Claude Code session. The prompt, system prompt and events file may differ.
+    Function CanContinue(Const TurnSettings: TClaudeTurnSettings): Boolean;
+    /// Starts the next turn of a kept program with one stream-json user message line. False when the program has
+    /// ended or a turn is still running.
+    Function BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+    /// Adds a stream-json user message to the running turn. Claude Code reads it before its next model call.
+    Function Steer(Const MessageLine: String): Boolean;
   End;
 
 Const
@@ -130,15 +153,20 @@ Const
     is not repeated in the conversation. }
   ClaudeReadImageNote = 'When the user should see which picture you looked at, open it with the Lazarus read_image ' +
     'tool rather than Read: read_image shows the picture in the conversation.';
-  { Longest line in Tests/Fixtures/Claude (mcp-image.jsonl). No fixture records a longer --append-system-prompt
-    than ClaudeReadImageNote. A longer harness prompt is reported and still sent. }
-  ClaudeFixtureAcceptedTextChars = 5560;
+  { The option that names the system prompt file. The prompt text is never an argument. }
+  ClaudeSystemPromptFileOption = '--append-system-prompt-file=';
 
 /// The claude program on PATH, the native install, or the copy kept by the Claude desktop app. Empty when none is there.
 Function DetectClaudeExecutable: String;
 /// Newest Claude Code binary under a desktop data directory, or empty. The app stores it at
 /// <profile>/claude-code/<version>/<build>/claude, which is not on PATH.
 Function FindClaudeInDesktopData(Const DataRoot: String): String;
+/// The desktop-app profile that holds RuntimePath (the folder above claude-code), or empty when the path is not a
+/// copy kept by the desktop app.
+Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
+/// Saved while it is still there. A desktop-app copy that an update removed is found again in the same profile,
+/// and Moved is then true. A path the user chose anywhere else is returned unchanged, missing or not.
+Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
 /// The expanded path when it names an executable file, otherwise empty.
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;
 /// AssistantWriteScopeForMode. Kept so a Claude call site names the same map as Codex.
@@ -146,11 +174,16 @@ Function ClaudeToolScopeForMode(Mode: TAssistantMode): TAssistantWriteScope;
 /// True when the turn starts the Lazarus MCP server and appends the read-image note. Chat does not.
 Function ClaudeTurnUsesMCP(Mode: TAssistantMode): Boolean;
 /// Tool arguments that hold a turn to Scope. None has no tools. Every other scope reads with Claude Code's own
-/// Read, Grep and Glob and does everything else through the Lazarus tools in MCPConfigFile. SystemPrompt is the
-/// --append-system-prompt body. Empty sends none. The caller adds ClaudeReadImageNote when the Lazarus tools
-/// are loaded. An empty MCPConfigFile loads no server.
-Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPrompt: String;
+/// Read, Grep and Glob and does everything else through the Lazarus tools in MCPConfigFile. SystemPromptFile names
+/// the file that holds the appended system prompt. Empty sends none. The caller adds ClaudeReadImageNote when the
+/// Lazarus tools are loaded. An empty MCPConfigFile loads no server.
+Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPromptFile: String;
   Args: TStrings);
+/// The sentence for a Claude Code program that did not start. ProcessMessage is the EProcess text, whose trailing
+/// number is the operating system's error. Recovery does not retry it: the same command fails the same way.
+Function ClaudeStartFailureText(Const ProcessMessage: String): String;
+/// Writes Text to a new owner-only file in the temporary directory. The caller deletes it. Prefix names the file.
+Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 /// True after this session id was given the harness prompt. A resume that returns false started before that.
 Procedure NoteClaudeHarnessDelivered(Const SessionId: String);
 Function ClaudeHarnessWasDelivered(Const SessionId: String): Boolean;
@@ -175,13 +208,20 @@ Function ApplyClaudePlanItemSession(Var Item: TClaudePlanItemSession; Var Sessio
 Procedure ReleaseClaudePlanItemSession(Var Item: TClaudePlanItemSession; Var SessionId, SessionKey: String);
 /// The models this sign-in offers, as Claude Code's own model picker lists them. No model call is made.
 Function ReadClaudeModels(Const Executable: String; Out ModelsJson, ErrorText: String): Boolean;
+/// The Claude Code session saved for Key in StoreFile, or empty. Key is the form's session key (connection, working
+/// directory and the conversation's first turn), so a conversation reopened after an IDE restart resumes its session.
+Function LoadClaudeSession(Const StoreFile, Key: String): String;
+/// Saves SessionId for Key, newest first, keeping at most ClaudeSessionStoreLimit entries. False when the file
+/// cannot be written; the turn is unaffected and the next one starts from the recap.
+Function SaveClaudeSession(Const StoreFile, Key, SessionId: String): Boolean;
 /// A new lower-case UUID without braces, as --session-id requires. Empty on failure.
 Function NewClaudeSessionId: String;
 /// True when a resumed session no longer exists in Claude Code's history.
 Function ClaudeSessionMissing(Const ErrorText: String): Boolean;
 /// Starts the program's own subscription sign-in. Its output and account files are not read.
 Function StartClaudeSignIn(Const Executable: String; Out ErrorText: String): Boolean;
-/// Copies NAME=VALUE lines from Source without the variables that move Claude Code onto metered billing.
+/// Copies NAME=VALUE lines from Source without the variables that move Claude Code onto metered billing, and
+/// without those a Claude Code host sets for its own children (CLAUDECODE, CLAUDE_CODE_SIMPLE and session markers).
 Procedure FilterClaudeEnvironment(Source, Environment: TStrings);
 /// Sets MCP_TOOL_TIMEOUT to ClaudeMCPToolTimeoutMs, replacing any value already in Environment.
 Procedure SetClaudeToolTimeout(Environment: TStrings);
@@ -202,6 +242,7 @@ Implementation
 
 Uses
   SysUtils, Process, Pipes, FileUtil, LazFileUtils, DirectoryListing, fpjson, jsonparser, ProcessSession,
+  AssistantCodexTransport,
   AssistantMCPProtocol;
 
 Type
@@ -217,10 +258,24 @@ Type
 
 Const
   ClaudeTurnTimeoutMs = 120000;
+  { A kept program's lines can carry pictures, so they may be far larger than a Codex frame. }
+  ClaudeSessionMaxFrameBytes = 67108864;
+  ClaudeSessionMaxQueueBytes = 268435456;
+  ClaudeSessionWriteTimeoutMs = 30000;
+  { Saved Claude sessions kept per project. An older conversation starts from its recap. }
+  ClaudeSessionStoreLimit = 200;
   ClaudeStatusTimeoutMs = 15000;
   { Each of these selects an API key, a gateway, or a cloud provider instead of the subscription. }
   ClaudeMeteredVariables: Array[0..5] Of String = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
     'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY');
+  { Set by a Claude Code host for the processes it starts. An IDE launched from a Claude Code session inherits them,
+    and a turn must not: CLAUDE_CODE_SIMPLE is what --bare sets and makes Claude Code ignore the subscription
+    sign-in, and the others tie the turn to the host's session. User settings such as CLAUDE_CODE_GIT_BASH_PATH stay. }
+  ClaudeHostVariables: Array[0..3] Of String = ('CLAUDECODE', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_PID', 'CLAUDE_EFFORT');
+  ClaudeHostVariablePrefixes: Array[0..14] Of String = ('CLAUDE_AGENT_SDK_', 'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CODE_SESSION_', 'CLAUDE_CODE_HOST_', 'CLAUDE_CODE_MESSAGING_', 'CLAUDE_CODE_CHILD_', 'CLAUDE_CODE_SDK_',
+    'CLAUDE_CODE_EMIT_', 'CLAUDE_CODE_STARTUP_', 'CLAUDE_CODE_TERMINAL_', 'CLAUDE_CODE_DESKTOP_',
+    'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_ACCOUNT_', 'CLAUDE_CODE_ORGANIZATION_', 'CLAUDE_CODE_USER_');
   { The desktop app's own folder name. A sibling such as claude-code-vm is a different program and is not entered. }
   ClaudeDesktopCodeDirectory = 'claude-code';
   {$IFDEF WINDOWS}
@@ -452,6 +507,43 @@ Begin
   Result := FindClaudeNpmExecutable;
 End;
 
+Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
+Var
+  Marker: String;
+  At: Integer;
+Begin
+  Result := '';
+  If CompareFilenames(ExtractFileName(RuntimePath), ClaudeProgramFileName) <> 0 Then
+    Exit;
+  { <profile>/claude-code/<version>[/<build>]/claude. The last marker wins: a profile path may itself contain one. }
+  Marker := PathDelim + ClaudeDesktopCodeDirectory + PathDelim;
+  At := 0;
+  While Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt))) > 0 Do
+    At := At + Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt)));
+  If At > 1 Then
+    Result := Copy(RuntimePath, 1, At - 1);
+End;
+
+Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
+Var
+  Profile, Found: String;
+Begin
+  Moved := False;
+  Result := Saved;
+  If (Saved = '') Or FileIsExecutable(Saved) Then
+    Exit;
+  Profile := ClaudeDesktopProfileOf(Saved);
+  If Profile = '' Then
+    Exit;
+  { Only the same profile: another install or another user's copy is not a silent replacement. }
+  Found := FindClaudeInDesktopData(Profile);
+  If (Found <> '') And (CompareFilenames(Found, Saved) <> 0) Then
+    Begin
+      Result := Found;
+      Moved := True;
+    End;
+End;
+
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;
 Var
   Path: String;
@@ -487,12 +579,10 @@ Begin
   Result := (SessionId <> '') And (HarnessSessions.IndexOf(SessionId) >= 0);
 End;
 
-Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPrompt: String;
+Procedure AppendClaudeModeArguments(Scope: TAssistantWriteScope; Const MCPConfigFile, SystemPromptFile: String;
   Args: TStrings);
 Const
   ReadTools = 'Read,Grep,Glob';
-Var
-  Prompt: String;
 Begin
   If Not Assigned(Args) Then
     Exit;
@@ -510,9 +600,9 @@ Begin
           Args.Add('--allowedTools=mcp__' + MCPServerName + '__*');
         End;
     End;
-  Prompt := Trim(SystemPrompt);
-  If Prompt <> '' Then
-    Args.Add('--append-system-prompt=' + Prompt);
+  { A path, not the text: the harness prompt with a skill body is longer than a Windows command line allows. }
+  If SystemPromptFile <> '' Then
+    Args.Add(ClaudeSystemPromptFileOption + SystemPromptFile);
   { Only the server named above, never one from the user's or the project's Claude Code settings. }
   Args.Add('--strict-mcp-config');
 End;
@@ -529,6 +619,96 @@ Begin
   Separator := Pos('__', Rest);
   If (Separator > 1) And (Separator + 2 <= Length(Rest)) Then
     Result := Copy(Rest, Separator + 2, MaxInt);
+End;
+
+{ The sessions array of StoreFile, or a new empty one. The caller frees it. }
+Function ReadClaudeSessions(Const StoreFile: String): TJSONArray;
+Var
+  Lines: TStringList;
+  Data: TJSONData;
+Begin
+  Result := Nil;
+  If FileExists(StoreFile) Then
+    Begin
+      Lines := TStringList.Create;
+      Try
+        Try
+          Lines.LoadFromFile(StoreFile);
+          Data := GetJSON(Lines.Text);
+          If (Data Is TJSONObject) And (TJSONObject(Data).Find('sessions') Is TJSONArray) Then
+            Result := TJSONArray(TJSONObject(Data).Extract('sessions'));
+          Data.Free;
+        Except
+          { An unreadable store is an empty one: the turn starts from the recap. }
+          FreeAndNil(Result);
+        End;
+      Finally
+        Lines.Free;
+      End;
+    End;
+  If Not Assigned(Result) Then
+    Result := TJSONArray.Create;
+End;
+
+Function LoadClaudeSession(Const StoreFile, Key: String): String;
+Var
+  Sessions: TJSONArray;
+  I: Integer;
+Begin
+  Result := '';
+  If (StoreFile = '') Or (Key = '') Then
+    Exit;
+  Sessions := ReadClaudeSessions(StoreFile);
+  Try
+    For I := 0 To Sessions.Count - 1 Do
+      If (Sessions[I] Is TJSONObject) And (TJSONObject(Sessions[I]).Get('key', '') = Key) Then
+        Exit(TJSONObject(Sessions[I]).Get('session_id', ''));
+  Finally
+    Sessions.Free;
+  End;
+End;
+
+Function SaveClaudeSession(Const StoreFile, Key, SessionId: String): Boolean;
+Var
+  Sessions: TJSONArray;
+  Root: TJSONObject;
+  Lines: TStringList;
+  I: Integer;
+  TempFile: String;
+Begin
+  Result := False;
+  If (StoreFile = '') Or (Key = '') Or (SessionId = '') Then
+    Exit;
+  Sessions := ReadClaudeSessions(StoreFile);
+  Root := TJSONObject.Create;
+  Lines := TStringList.Create;
+  Try
+    For I := Sessions.Count - 1 DownTo 0 Do
+      If (Not (Sessions[I] Is TJSONObject)) Or (TJSONObject(Sessions[I]).Get('key', '') = Key) Then
+        Sessions.Delete(I);
+    Sessions.Insert(0, TJSONObject.Create(['key', Key, 'session_id', SessionId]));
+    While Sessions.Count > ClaudeSessionStoreLimit Do
+      Sessions.Delete(Sessions.Count - 1);
+    Root.Add('sessions', Sessions);
+    Sessions := Nil;
+    Lines.Text := Root.FormatJSON;
+    { Whole-file replace, so a crash leaves the old store or the new one, never half of one. }
+    TempFile := StoreFile + '.tmp';
+    Try
+      If Not ForceDirectories(ExtractFileDir(StoreFile)) Then
+        Exit;
+      Lines.SaveToFile(TempFile);
+      If FileExists(StoreFile) And (Not DeleteFile(StoreFile)) Then
+        Exit;
+      Result := RenameFile(TempFile, StoreFile);
+    Except
+      Result := False;
+    End;
+  Finally
+    Lines.Free;
+    Root.Free;
+    Sessions.Free;
+  End;
 End;
 
 Function NewClaudeSessionId: String;
@@ -555,6 +735,8 @@ Begin
   Args.Add('stream-json');
   { Required with stream-json in print mode. }
   Args.Add('--verbose');
+  { Text deltas, so an answer appears as it is written rather than one whole message at a time. }
+  Args.Add('--include-partial-messages');
   If (Model <> '') And (Model <> ClaudeDefaultModel) Then
     Begin
       Args.Add('--model');
@@ -665,6 +847,21 @@ Begin
   SetString(Result, PAnsiChar(Buffer.Memory), Buffer.Size);
 End;
 
+{ Drops delivered lines once they pass 64 KB, so a long turn's output is not all held. LineStart moves with them. }
+Procedure CompactDelivered(Buffer: TMemoryStream; Var LineStart: Int64);
+Var
+  Remaining: Int64;
+Begin
+  If LineStart < 65536 Then
+    Exit;
+  Remaining := Buffer.Size - LineStart;
+  If Remaining > 0 Then
+    Move((PAnsiChar(Buffer.Memory) + LineStart)^, Buffer.Memory^, Remaining);
+  Buffer.Size := Remaining;
+  Buffer.Position := Remaining;
+  LineStart := 0;
+End;
+
 { Hands each complete line after LineStart to OnLine. Stream-json puts one event on each line. }
 Procedure DeliverLines(Buffer: TMemoryStream; Var LineStart: Int64; OnLine: TClaudeLineEvent);
 Var
@@ -689,39 +886,55 @@ Begin
     End;
 End;
 
-{$IF FPC_FULLVERSION >= 30301}
-{ FPC 3.3.1 TProcess: once Input has been used, its stream owns the pipe and CloseInput no longer closes it, so
-  claude would wait for the end of the prompt until the turn limit. A file as standard input needs no close,
-  cannot block on a full pipe, and cannot raise SIGPIPE. }
-Function WritePromptFile(Const InputText: String; Out PromptFile, ErrorText: String): Boolean;
+Function ClaudeStartFailureText(Const ProcessMessage: String): String;
+Var
+  Detail: String;
+  Code: Integer;
+Begin
+  Detail := Trim(ProcessMessage);
+  { FPC: 'Failed to execute <command> : <code>'. The command can be the whole prompt, so it is not repeated. }
+  Code := 0;
+  If (Pos('Failed to execute', Detail) = 1) And (LastDelimiter(':', Detail) > 0) Then
+    Code := StrToIntDef(Trim(Copy(Detail, LastDelimiter(':', Detail) + 1, MaxInt)), 0);
+  If Code <> 0 Then
+    Detail := Trim(SysErrorMessage(Code)) + ' (error ' + IntToStr(Code) + ')';
+  While (Detail <> '') And (Detail[Length(Detail)] = '.') Do
+    SetLength(Detail, Length(Detail) - 1);
+  If Detail = '' Then
+    Result := 'Claude Code could not start.'
+  Else
+    Result := 'Claude Code could not start: ' + Detail + '.';
+End;
+
+Function WriteClaudeTempFile(Const Prefix, Text: String; Out FileName, ErrorText: String): Boolean;
 Var
   Identifier: TGUID;
   Handle: THandle;
   Offset, Written: Integer;
 Begin
   Result := False;
-  PromptFile := '';
+  FileName := '';
   ErrorText := '';
   If CreateGUID(Identifier) <> 0 Then
     Begin
       ErrorText := 'Could not prepare the prompt for Claude Code.';
       Exit;
     End;
-  PromptFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-claude-' +
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + Prefix +
     LowerCase(Copy(GUIDToString(Identifier), 2, 36)) + '.txt';
   { Owner-only. The prompt can hold project source. }
-  Handle := FileCreate(PromptFile, fmShareExclusive, &600);
+  Handle := FileCreate(FileName, fmShareExclusive, &600);
   If Handle = THandle(-1) Then
     Begin
       ErrorText := 'Could not prepare the prompt for Claude Code.';
-      PromptFile := '';
+      FileName := '';
       Exit;
     End;
   Try
     Offset := 1;
-    While Offset <= Length(InputText) Do
+    While Offset <= Length(Text) Do
       Begin
-        Written := FileWrite(Handle, InputText[Offset], Length(InputText) - Offset + 1);
+        Written := FileWrite(Handle, Text[Offset], Length(Text) - Offset + 1);
         If Written <= 0 Then
           Begin
             ErrorText := 'Could not prepare the prompt for Claude Code.';
@@ -734,10 +947,19 @@ Begin
     FileClose(Handle);
     If Not Result Then
       Begin
-        DeleteFile(PromptFile);
-        PromptFile := '';
+        DeleteFile(FileName);
+        FileName := '';
       End;
   End;
+End;
+
+{$IF FPC_FULLVERSION >= 30301}
+{ FPC 3.3.1 TProcess: once Input has been used, its stream owns the pipe and CloseInput no longer closes it, so
+  claude would wait for the end of the prompt until the turn limit. A file as standard input needs no close,
+  cannot block on a full pipe, and cannot raise SIGPIPE. }
+Function WritePromptFile(Const InputText: String; Out PromptFile, ErrorText: String): Boolean;
+Begin
+  Result := WriteClaudeTempFile('lazarus-claude-', InputText, PromptFile, ErrorText);
 End;
 {$ELSE}
 { False when the pipe is closed. An early exit closes it; the reason is then read from stderr. }
@@ -802,29 +1024,40 @@ Begin
     If WorkingDirectory <> '' Then
       ClaudeProcess.CurrentDirectory := WorkingDirectory;
     ClaudeProcess.Options := [poUsePipes, poNoConsole];
+    { After Executable: on Windows each argument and the program are quoted by the C runtime rules. }
+    If Not AssignProcessArguments(ClaudeProcess, Args, ErrorText) Then
+      Begin
+        ErrorText := ClaudeStartFailureText(ErrorText);
+        Exit;
+      End;
+    If Assigned(Environment) Then
+      ClaudeProcess.Environment.Assign(Environment);
+    { Own process group on Unix; on Windows TerminateSession ends the descendants. Either way a stop also ends the
+      commands and servers Claude Code started. }
+    StartInOwnSession(ClaudeProcess);
+    PreferBackgroundPriority(ClaudeProcess);
+    { The 1 KB default made Claude Code wait for each poll before writing more. }
+    ClaudeProcess.PipeBufferSize := TransportPipeBufferBytes;
     {$IF FPC_FULLVERSION >= 30301}
-    { After Options: poUsePipes resets every descriptor to a pipe. }
+    { Last before Execute. Assigning Options resets every descriptor to a pipe, and on Windows StartInOwnSession
+      adds poNewProcessGroup to Options: a prompt file set earlier became an empty pipe that never closed. }
     If PromptFile <> '' Then
       Begin
-        ClaudeProcess.InputDescriptor.IOType := iotFile;
-        ClaudeProcess.InputDescriptor.FileName := PromptFile;
+        If Not UseFileAsChildInput(ClaudeProcess, PromptFile, ErrorText) Then
+          Begin
+            ErrorText := ClaudeStartFailureText(ErrorText);
+            Exit;
+          End;
       End
     Else
       ClaudeProcess.InputDescriptor.IOType := iotNull;
     {$ENDIF}
-    If Assigned(Args) Then
-      ClaudeProcess.Parameters.Assign(Args);
-    If Assigned(Environment) Then
-      ClaudeProcess.Environment.Assign(Environment);
-    { Own process group, so a stop also ends the commands and servers Claude Code started. }
-    StartInOwnSession(ClaudeProcess);
-    PreferBackgroundPriority(ClaudeProcess);
     Try
       ClaudeProcess.Execute;
     Except
-      On EProcess Do
+      On Error: EProcess Do
         Begin
-          ErrorText := 'Could not start Claude Code.';
+          ErrorText := ClaudeStartFailureText(Error.Message);
           Exit;
         End;
     End;
@@ -856,7 +1089,11 @@ Begin
         DrainPipe(ClaudeProcess.Output, StdoutBuffer);
         DrainPipe(ClaudeProcess.Stderr, StderrBuffer);
         If Assigned(OnLine) Then
-          DeliverLines(StdoutBuffer, LineStart, OnLine);
+          Begin
+            DeliverLines(StdoutBuffer, LineStart, OnLine);
+            { With OnLine, StdoutText is only the undelivered tail; every line has gone to OnLine. }
+            CompactDelivered(StdoutBuffer, LineStart);
+          End;
         If Assigned(StopQuery) And StopQuery() Then
           Begin
             TerminateSession(ClaudeProcess);
@@ -930,6 +1167,12 @@ Begin
       Metered := False;
       For J := Low(ClaudeMeteredVariables) To High(ClaudeMeteredVariables) Do
         If CompareText(VariableName, ClaudeMeteredVariables[J]) = 0 Then
+          Metered := True;
+      For J := Low(ClaudeHostVariables) To High(ClaudeHostVariables) Do
+        If CompareText(VariableName, ClaudeHostVariables[J]) = 0 Then
+          Metered := True;
+      For J := Low(ClaudeHostVariablePrefixes) To High(ClaudeHostVariablePrefixes) Do
+        If CompareText(Copy(VariableName, 1, Length(ClaudeHostVariablePrefixes[J])), ClaudeHostVariablePrefixes[J]) = 0 Then
           Metered := True;
       If Not Metered Then
         Environment.Add(Source[I]);
@@ -1209,15 +1452,24 @@ Begin
 End;
 
 Procedure TAssistantClaudeRun.ReceiveLine(Const Line: String);
+Var
+  ToolsChanged: Boolean;
 Begin
   If Not ApplyClaudeStreamLine(Line, Stream) Then
     Exit;
+  ToolsChanged := False;
   EnterCriticalSection(Lock);
   Try
-    Latest.Content := Stream.Text;
+    Latest.Content := ClaudeStreamShownText(Stream);
     Latest.ToolCalls := Stream.ToolCalls;
-    { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock. }
-    Latest.Tools := Copy(Stream.Tools);
+    { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock.
+      Copied only when a call was added or finished: most lines are text, and the copy grows with the turn. }
+    If Stream.ToolRevision <> PublishedToolRevision Then
+      Begin
+        Latest.Tools := Copy(Stream.Tools);
+        PublishedToolRevision := Stream.ToolRevision;
+        ToolsChanged := True;
+      End;
     Latest.Thinking := Stream.Thinking;
     Latest.Denials := Stream.Denials;
     Latest.SessionId := Stream.SessionId;
@@ -1230,7 +1482,8 @@ Begin
     Latest.OutputTokens := Stream.Turn.OutputTokens;
     Latest.CachedInputTokens := Stream.Turn.CachedInputTokens;
     Latest.HasCached := Stream.Turn.HasCached;
-    NoteStreamTools;
+    If ToolsChanged Then
+      NoteStreamTools;
   Finally
     LeaveCriticalSection(Lock);
   End;
@@ -1248,6 +1501,7 @@ Begin
   Latest.UsageState := ClaudeUsageUnavailable;
   Events := TAssistantEventLog.Create(Settings.EventsFile);
   NotedDone := TStringList.Create;
+  SteerLines := TStringList.Create;
   NotedStarts := 0;
   CancelFlag := 0;
   FreeOnTerminate := False;
@@ -1261,6 +1515,7 @@ Begin
   WaitFor;
   FreeAndNil(Events);
   FreeAndNil(NotedDone);
+  FreeAndNil(SteerLines);
   DoneCriticalSection(Lock);
   Inherited Destroy;
 End;
@@ -1292,10 +1547,16 @@ End;
 
 Function TAssistantClaudeRun.TakeEvents: TAssistantEventArray;
 Begin
-  If Assigned(Events) Then
-    Result := Events.TakePending
-  Else
-    Result := Nil;
+  { Under Lock: a kept program's worker replaces the log between turns. }
+  EnterCriticalSection(Lock);
+  Try
+    If Assigned(Events) Then
+      Result := Events.TakePending
+    Else
+      Result := Nil;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Function TAssistantClaudeRun.TurnSnapshot: TAssistantTurnSnapshot;
@@ -1308,6 +1569,15 @@ Begin
     Result.Content := Latest.Content;
     Result.Thinking := Latest.Thinking;
     Result.ErrorText := Latest.ErrorText;
+    { A program that never started has run nothing; one that started may have. }
+    If Latest.ErrorText = '' Then
+      Result.Fault := afkNone
+    Else If (Latest.ErrorText = 'Cancelled.') Or IsCancelled Then
+      Result.Fault := afkCancelled
+    Else If Not Latest.Started Then
+      Result.Fault := afkStartFailed
+    Else
+      Result.Fault := afkTurnFailed;
     Result.Done := Latest.Done;
     Result.ToolCount := Latest.ToolCalls;
     Result.ReplaySafe := Latest.ToolCalls = 0;
@@ -1331,12 +1601,17 @@ Begin
     Result.Phase := AssistantPhaseThinking
   Else
     Result.Phase := AssistantPhaseWaiting;
-  If Assigned(Events) Then
-    Begin
-      Result.EventsFile := Events.FileName;
-      If Events.ToolRan Then
-        Result.ReplaySafe := False;
-    End;
+  EnterCriticalSection(Lock);
+  Try
+    If Assigned(Events) Then
+      Begin
+        Result.EventsFile := Events.FileName;
+        If Events.ToolRan Then
+          Result.ReplaySafe := False;
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Function CheckTurnSettings(Const Settings: TClaudeTurnSettings; Out ErrorText: String): Boolean;
@@ -1356,11 +1631,17 @@ End;
 Procedure TAssistantClaudeRun.Execute;
 Var
   Args, Environment: TStringList;
-  StdoutText, StderrText, ErrorText: String;
+  StdoutText, StderrText, ErrorText, SystemPromptFile: String;
   ExitCode: Integer;
   Answered: Boolean;
 Begin
+  If Settings.Session Then
+    Begin
+      ExecuteSession;
+      Exit;
+    End;
   ErrorText := '';
+  SystemPromptFile := '';
   Answered := False;
   Args := TStringList.Create;
   Environment := TStringList.Create;
@@ -1369,10 +1650,12 @@ Begin
     Try
       If IsCancelled Then
         ErrorText := 'Cancelled.'
-      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) Then
+      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) And
+        ((Trim(Settings.SystemPrompt) = '') Or
+         WriteClaudeTempFile('lazarus-claude-system-', Trim(Settings.SystemPrompt), SystemPromptFile, ErrorText)) Then
         Begin
           AppendClaudeTurnArguments(Settings.Model, Settings.Effort, Settings.SessionId, Settings.Resume, Args);
-          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, Settings.SystemPrompt, Args);
+          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, SystemPromptFile, Args);
           If Settings.StreamInput Then
             Begin
               Args.Add('--input-format');
@@ -1397,9 +1680,17 @@ Begin
           ErrorText := Error.ClassName;
     End;
   Finally
+    If SystemPromptFile <> '' Then
+      DeleteFile(SystemPromptFile);
     Environment.Free;
     Args.Free;
   End;
+  PublishTurnEnd(ErrorText);
+End;
+
+{ The finished turn's text, usage and calls, then Done. ErrorText empty is an answer. }
+Procedure TAssistantClaudeRun.PublishTurnEnd(Const ErrorText: String);
+Begin
   EnterCriticalSection(Lock);
   Try
     If ErrorText = '' Then
@@ -1428,6 +1719,276 @@ Begin
     NoteEvent(aekError, ErrorText, '', '', False)
   Else
     NoteEvent(aekTurnEnded, Latest.Content);
+End;
+
+{ One stream-json line without its line ending: the transport adds its own and refuses a frame that holds one. }
+Function MessageFrame(Const MessageLine: String): String;
+Begin
+  Result := MessageLine;
+  While (Result <> '') And (Result[Length(Result)] In [#10, #13]) Do
+    SetLength(Result, Length(Result) - 1);
+End;
+
+{ Worker side of BeginNextTurn: a new stream and events file for the turn. The init event came once, at the start
+  of the program, so its billing source is kept. }
+Procedure TAssistantClaudeRun.StartNextTurn(Const EventsFile: String);
+Var
+  Billing: String;
+Begin
+  Billing := Stream.KeySource;
+  ClearClaudeStream(Stream);
+  Stream.KeySource := Billing;
+  EnterCriticalSection(Lock);
+  Try
+    FreeAndNil(Events);
+    Events := TAssistantEventLog.Create(EventsFile);
+    NotedStarts := 0;
+    NotedDone.Clear;
+    PublishedToolRevision := 0;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  NoteEvent(aekTurnStarted, Settings.Model);
+End;
+
+{ One program for many turns. Each turn is one user message line and ends at its result event; the program then
+  waits for the next line. Cancel, the turn limit, or the program ending stops it, and a turn in progress then fails
+  with that reason. A turn that ran a tool is never sent again here: recovery decides that, as for a single turn. }
+Procedure TAssistantClaudeRun.ExecuteSession;
+Var
+  Args, Environment, Steers: TStringList;
+  Transport: TAssistantCodexTransport;
+  ErrorText, SystemPromptFile, Frame, NextLine, NextEvents, Detail: String;
+  TurnStarted: QWord;
+  Busy, Got: Boolean;
+  I, Sent, SeenResults: Integer;
+Begin
+  ErrorText := '';
+  SystemPromptFile := '';
+  Busy := True;
+  Sent := 1;
+  SeenResults := 0;
+  Transport := Nil;
+  Args := TStringList.Create;
+  Environment := TStringList.Create;
+  Steers := TStringList.Create;
+  NoteEvent(aekTurnStarted, Settings.Model);
+  Try
+    Try
+      If IsCancelled Then
+        ErrorText := 'Cancelled.'
+      Else If CheckTurnSettings(Settings, ErrorText) And EnsureClaudeSubscription(Settings.Executable, ErrorText) And
+        ((Trim(Settings.SystemPrompt) = '') Or
+         WriteClaudeTempFile('lazarus-claude-system-', Trim(Settings.SystemPrompt), SystemPromptFile, ErrorText)) Then
+        Begin
+          AppendClaudeTurnArguments(Settings.Model, Settings.Effort, Settings.SessionId, Settings.Resume, Args);
+          AppendClaudeModeArguments(Settings.ToolScope, Settings.MCPConfigFile, SystemPromptFile, Args);
+          Args.Add('--input-format');
+          Args.Add('stream-json');
+          { Each message is echoed when Claude Code takes it in, so a turn knows when an added message is answered. }
+          Args.Add('--replay-user-messages');
+          BuildClaudeEnvironment(Environment);
+          Transport := TAssistantCodexTransport.Create(ClaudeSessionWriteTimeoutMs, 'Claude Code',
+            ClaudeSessionMaxFrameBytes, ClaudeSessionMaxQueueBytes);
+          If Not Transport.Start(Settings.Executable, Settings.WorkingDirectory, Args, Environment) Then
+            ErrorText := ClaudeStartFailureText(Transport.LastError)
+          Else
+            Begin
+              ProcessStarted;
+              Transport.Queue(MessageFrame(Prompt));
+              TurnStarted := GetTickCount64;
+              While True Do
+                Begin
+                  If IsCancelled Then
+                    Begin
+                      ErrorText := 'Cancelled.';
+                      Break;
+                    End;
+                  Transport.Poll;
+                  Got := False;
+                  While Transport.TakeFrame(Frame) Do
+                    Begin
+                      Got := True;
+                      ReceiveLine(Frame);
+                      { A result ends the turn once every message sent in it has been taken in. Claude Code answers a
+                        message added after the model finished with a further result (seen with 2.1.330). }
+                      If Busy And (Stream.Results <> SeenResults) And (Stream.Replayed >= Sent) Then
+                        Begin
+                          SeenResults := Stream.Results;
+                          If ClaudeTurnOutcome(Stream, 0, '', Detail) Then
+                            Detail := '';
+                          { Done only if no message is waiting to be added; Steer is refused once Done is set. }
+                          EnterCriticalSection(Lock);
+                          Try
+                            If SteerLines.Count = 0 Then
+                              Begin
+                                PublishTurnEnd(Detail);
+                                Busy := False;
+                              End;
+                          Finally
+                            LeaveCriticalSection(Lock);
+                          End;
+                        End;
+                    End;
+                  If Transport.LastError <> '' Then
+                    Begin
+                      { The program ended. While idle that only ends the session; during a turn it is the turn's error. }
+                      If Busy Then
+                        If (Not ClaudeTurnOutcome(Stream, Transport.ExitCode, Transport.StderrTail, ErrorText)) And
+                          (ErrorText = 'Claude Code did not complete the turn.') Then
+                          ErrorText := Transport.LastError;
+                      Break;
+                    End;
+                  If Busy And (GetTickCount64 - TurnStarted >= QWord(Settings.TimeoutMs)) Then
+                    Begin
+                      ErrorText := 'Claude Code did not finish within the turn limit.';
+                      Break;
+                    End;
+                  NextLine := '';
+                  NextEvents := '';
+                  Steers.Clear;
+                  EnterCriticalSection(Lock);
+                  Try
+                    If Busy Then
+                      Begin
+                        Steers.AddStrings(SteerLines);
+                        SteerLines.Clear;
+                      End
+                    Else If PendingLine <> '' Then
+                      Begin
+                        NextLine := PendingLine;
+                        NextEvents := PendingEventsFile;
+                        PendingLine := '';
+                        PendingEventsFile := '';
+                      End;
+                  Finally
+                    LeaveCriticalSection(Lock);
+                  End;
+                  For I := 0 To Steers.Count - 1 Do
+                    If Transport.Queue(MessageFrame(Steers[I])) Then
+                      Inc(Sent);
+                  If NextLine <> '' Then
+                    Begin
+                      StartNextTurn(NextEvents);
+                      Transport.Queue(MessageFrame(NextLine));
+                      TurnStarted := GetTickCount64;
+                      Busy := True;
+                      Sent := 1;
+                      SeenResults := 0;
+                    End;
+                  If Not Got Then
+                    Sleep(5);
+                End;
+            End;
+        End;
+      If (ErrorText = 'Cancelled.') Or IsCancelled Then
+        ErrorText := 'Cancelled.';
+    Except
+      On Error: Exception Do
+        If IsCancelled Then
+          ErrorText := 'Cancelled.'
+        Else If Error.Message <> '' Then
+          ErrorText := Error.Message
+        Else
+          ErrorText := Error.ClassName;
+    End;
+  Finally
+    { Stop ends the program and everything it started. }
+    If Assigned(Transport) Then
+      Transport.Stop;
+    FreeAndNil(Transport);
+    If SystemPromptFile <> '' Then
+      DeleteFile(SystemPromptFile);
+    Steers.Free;
+    Environment.Free;
+    Args.Free;
+  End;
+  EnterCriticalSection(Lock);
+  Try
+    Ended := True;
+    { A turn waiting to start never ran: it fails like a program that did not start. }
+    If PendingLine <> '' Then
+      Begin
+        PendingLine := '';
+        Busy := True;
+        If ErrorText = '' Then
+          ErrorText := 'Claude Code ended before the turn started.';
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  If Busy Then
+    Begin
+      If ErrorText = '' Then
+        ErrorText := 'Claude Code did not complete the turn.';
+      PublishTurnEnd(ErrorText);
+    End;
+End;
+
+Function TAssistantClaudeRun.KeepsSession: Boolean;
+Begin
+  EnterCriticalSection(Lock);
+  Try
+    Result := Settings.Session And (Not Ended) And (Not IsCancelled);
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+End;
+
+Function TAssistantClaudeRun.CanContinue(Const TurnSettings: TClaudeTurnSettings): Boolean;
+Begin
+  Result := KeepsSession And TurnSettings.Session And (TurnSettings.Executable = Settings.Executable) And
+    (TurnSettings.Model = Settings.Model) And (TurnSettings.Effort = Settings.Effort) And
+    (TurnSettings.ToolScope = Settings.ToolScope) And (TurnSettings.WorkingDirectory = Settings.WorkingDirectory) And
+    (TurnSettings.MCPConfigFile = Settings.MCPConfigFile) And (TurnSettings.SessionId = Settings.SessionId) And
+    (TurnSettings.SessionId <> '');
+End;
+
+Function TAssistantClaudeRun.BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+Begin
+  Result := False;
+  If MessageLine = '' Then
+    Exit;
+  EnterCriticalSection(Lock);
+  Try
+    If (Not Settings.Session) Or Ended Or IsCancelled Or (Not Latest.Done) Or (PendingLine <> '') Then
+      Exit;
+    PendingLine := MessageLine;
+    PendingEventsFile := EventsFile;
+    { The new turn is visible at once, so a poll before the worker takes it does not see the last turn's end. }
+    Latest.Content := '';
+    Latest.ErrorText := '';
+    Latest.ToolCalls := 0;
+    Latest.Tools := Nil;
+    Latest.Thinking := '';
+    Latest.Denials := 0;
+    Latest.UsageState := ClaudeUsageUnavailable;
+    Latest.InputTokens := 0;
+    Latest.OutputTokens := 0;
+    Latest.CachedInputTokens := 0;
+    Latest.HasCached := False;
+    Latest.Done := False;
+    SteerLines.Clear;
+    Result := True;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+End;
+
+Function TAssistantClaudeRun.Steer(Const MessageLine: String): Boolean;
+Begin
+  Result := False;
+  If MessageLine = '' Then
+    Exit;
+  EnterCriticalSection(Lock);
+  Try
+    If (Not Settings.Session) Or Ended Or IsCancelled Or Latest.Done Then
+      Exit;
+    SteerLines.Add(MessageLine);
+    Result := True;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
 End;
 
 Initialization

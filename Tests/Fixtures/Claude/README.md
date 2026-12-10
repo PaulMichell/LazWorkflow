@@ -17,6 +17,7 @@ signatures and `commands_changed` events are removed. Session IDs, message IDs a
 | `resume.jsonl` | as above, `--resume <same uuid>` | The resumed session remembers the earlier read. |
 | `denied.jsonl` | as above, `--tools Read,Write` | A denied `Write`: the turn still ends `success`, with `permission_denials`. |
 | `maxturns.jsonl` | as above, `--max-turns 1` | `error_max_turns`: `is_error`, no `result`, reason in `errors`. |
+| `partial.jsonl` | `-p --model haiku --output-format stream-json --verbose --include-partial-messages --tools=` (Claude Code 2.1.330, Windows, 4 December 2026) | `stream_event` text deltas, then the complete `assistant` message with the same text. `init` keeps only the fields the client reads. |
 | `badresume.jsonl` | `--resume` with an unknown session | `error_during_execution`, `errors: ["No conversation found …"]`. |
 | `image-input.jsonl` | `-p --input-format stream-json --output-format stream-json --verbose --session-id <uuid> --tools=`; stdin is one user message with a text block and a base64 PNG `image` block | The plain user-message shape is accepted and the turn describes the picture (a red circle on yellow). |
 | `image-resume.jsonl` | as above, `--resume <same uuid>`; stdin is one text-only user message | The resumed session still knows the earlier picture without it being sent again. |
@@ -84,9 +85,10 @@ user material. Commit no other picture, and no prompt other than the program's o
 request bodies Claude Code sends to a `--mcp-config` server called `lazarus`, in the order it sends them
 (`server/discover`, `initialize`, `notifications/initialized`, `tools/list`, `tools/call` for `read_buffer`).
 
-**Not yet captured.** The lines are written by hand in the shape of the MCP TypeScript SDK that Claude Code uses;
-the methods and their order are the ones seen with a stub server (review §12.1), but that run kept no request
-bodies. To capture: serve a stub over HTTP that logs each request body and offers one tool `read_buffer`, run
+Captured on 4 December 2026 from Claude Code 2.1.330 on Windows, with `--model haiku`, from a logging stub server.
+Only the `tools/call` path is redacted to `Main.pas`. The `tools/call` request carries Claude's `tool_use` id in
+`params._meta["claudecode/toolUseId"]`, the same id the stream's `tool_use` block has, and `server/discover` has a
+string id. To capture again: serve a stub over HTTP that logs each request body and offers one tool `read_buffer`, run
 `claude -p --model haiku --tools=Read --mcp-config=<file> --strict-mcp-config --allowedTools=mcp__lazarus__*` with
 a prompt asking it to read `Main.pas` through that tool, then replace the lines with the logged bodies, keeping the
 `tools/call` arguments as `{"path":"Main.pas"}`.

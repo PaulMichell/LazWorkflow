@@ -1,14 +1,29 @@
 package computing.michell.monitor.net
 
-/* Pulse loop against a fake clock. Failures retry. Unpaired and pin mismatch do not.
+/* Pulse loop against a fake clock. One change is delivered once. A late attempt is discarded.
    (c) 2026 Michell Computing. */
 
+import computing.michell.monitor.data.ConversationRow
+import computing.michell.monitor.data.host
+import computing.michell.monitor.data.openTestDatabase
+import computing.michell.monitor.ui.linkPhaseOf
+import computing.michell.monitor.ui.projectMonitor
+import computing.michell.monitor.ui.screenActivity
 import java.util.ArrayDeque
 import java.util.Random
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
+import okio.Timeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -16,8 +31,64 @@ import org.junit.Test
 
 class PulseLoopTest {
   @Test
+  fun idleReconnectRefreshesCommandReadinessAtTheSameRevision() {
+    val source = script(okPulse("e", 1), PulseFetch.Reset, okPulse("e", 1))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("reconnect scheduled") { scheduledRetry(loop, clock, 2, source.calls) }
+      val before = checkNotNull(loop.heartbeats.replayCache.lastOrNull())
+      clock.advanceTo(1_000L)
+      await("same-revision heartbeat") { loop.heartbeats.replayCache.lastOrNull() !== before }
+      val after = checkNotNull(loop.heartbeats.replayCache.lastOrNull())
+      assertEquals(before.epoch, after.epoch)
+      assertEquals(before.rev, after.rev)
+      assertTrue(after.requestedAtNanos - before.requestedAtNanos > 0)
+      assertEquals(before, loop.pulses.replayCache.single())
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aSameRevisionHeartbeatCarriesStopSetAndClearWithoutPublishingContent() {
+    val set = CountDownLatch(1)
+    val clear = CountDownLatch(1)
+    val replies = java.util.concurrent.atomic.AtomicInteger()
+    val clock = VirtualClock()
+    val source = PulseSource {
+      val reply = replies.incrementAndGet()
+      when (reply) {
+        1 -> Unit
+        2 -> check(set.await(3, TimeUnit.SECONDS))
+        3 -> check(clear.await(3, TimeUnit.SECONDS))
+        else -> CountDownLatch(1).await()
+      }
+      okPulse("e", 2, envelope("e", 2).replace(""""status":{}""", """"status":{"stop_pending":${reply == 2}}"""))
+    }
+    val loop = PulseLoop(source, clock)
+    try {
+      loop.start()
+      await("initial heartbeat") { loop.heartbeats.replayCache.lastOrNull()?.at == 0L }
+      val content = loop.pulses.replayCache.single()
+      clock.advanceTo(100)
+      set.countDown()
+      await("Stop set") { loop.heartbeats.replayCache.lastOrNull()?.stopPending == true }
+      assertEquals(100L, loop.heartbeats.replayCache.lastOrNull()?.at)
+      clock.advanceTo(200)
+      clear.countDown()
+      await("Stop cleared") { loop.heartbeats.replayCache.lastOrNull()?.at == 200L }
+      assertEquals(false, loop.heartbeats.replayCache.lastOrNull()?.stopPending)
+      assertEquals(content, loop.pulses.replayCache.single())
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
   fun a503ATimeoutAndAResetEachRetryOnTheSchedule() {
-    val source = script(PulseFetch.Status(503), PulseFetch.TimedOut, PulseFetch.Reset, PulseFetch.Ok("e", 1, "{}"))
+    val source = script(PulseFetch.Status(503), PulseFetch.TimedOut, PulseFetch.Reset, okPulse("e", 1))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -73,7 +144,7 @@ class PulseLoopTest {
 
   @Test
   fun a403StopsUntilANewPairing() {
-    val source = script(PulseFetch.Unauthorized(403), PulseFetch.Ok("e", 4, "{}"))
+    val source = script(PulseFetch.Unauthorized(403), okPulse("e", 4, "{}"))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -100,7 +171,7 @@ class PulseLoopTest {
 
   @Test
   fun aPinMismatchStopsUntilTheNewPinIsAccepted() {
-    val source = script(PulseFetch.PinMismatch, PulseFetch.Ok("e", 2, "{}"))
+    val source = script(PulseFetch.PinMismatch, okPulse("e", 2, "{}"))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -133,7 +204,7 @@ class PulseLoopTest {
         else -> PulseFetch.Reset
       }
     }
-    val source = script(*failures, PulseFetch.Ok("epoch-z", 9, "{}"))
+    val source = script(*failures, okPulse("epoch-z", 9, "{}"))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -163,9 +234,9 @@ class PulseLoopTest {
       var release = false
       override fun fetch(query: PulseQuery): PulseFetch {
         calls += 1
-        if (calls == 1) return PulseFetch.Ok("e", 1, "{}")
+        if (calls == 1) return okPulse("e", 1)
         clock.delayUntil(Long.MAX_VALUE) { release }
-        return PulseFetch.Ok("e", 2, "{}")
+        return okPulse("e", 2, "{}")
       }
     }
     val loop = PulseLoop(source, clock) { 999 }
@@ -194,7 +265,9 @@ class PulseLoopTest {
       server.enqueue(MockResponse().setResponseCode(503).setBody("{\"reason\":\"no_session\"}"))
       server.enqueue(MockResponse().setResponseCode(403).setBody("{\"reason\":\"revoked\"}"))
       server.enqueue(MockResponse().setResponseCode(401).setBody("{\"reason\":\"auth\"}"))
-      server.enqueue(MockResponse().setBody("{\"epoch\":\"abc\",\"rev\":12,\"status\":{}}"))
+      val invalidBodies = listOf("", "{", """{"epoch":"abc","rev":12,"status":{}}""")
+      for (body in invalidBodies) server.enqueue(MockResponse().setBody(body))
+      server.enqueue(MockResponse().setBody(ValidPulse))
       val url = server.url("/").newBuilder().encodedPath("/").build()
       val base = "http://${server.hostName}:${server.port}/".toHttpUrl()
       val denied = requestPulse(client, base, PulseQuery(0, "", 250, "secret-token"))
@@ -203,6 +276,9 @@ class PulseLoopTest {
       assertTrue(revoked is PulseFetch.Unauthorized && revoked.code == 403)
       val unknown = requestPulse(client, base, PulseQuery(0, "", 250, "secret-token"))
       assertTrue(unknown is PulseFetch.Unauthorized && unknown.code == 401)
+      for (body in invalidBodies) {
+        assertEquals("Invalid envelope: $body", PulseFetch.Status(502), requestPulse(client, base, PulseQuery(0, "", 250, "")))
+      }
       val ok = requestPulse(client, base, PulseQuery(3, "old", 250, "secret-token"))
       assertTrue(ok is PulseFetch.Ok)
       assertEquals("abc", (ok as PulseFetch.Ok).epoch)
@@ -214,6 +290,111 @@ class PulseLoopTest {
     } finally {
       client.dispatcher.executorService.shutdown()
       server.shutdown()
+    }
+  }
+
+  @Test
+  fun disconnectCancelsASilentRequestAndRestartCanPublish() {
+    val server = MockWebServer()
+    server.start()
+    server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+    server.enqueue(MockResponse().setBody(ValidPulse))
+    server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+    val client = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build()
+    val loop = PulseLoop(httpPulseSource(client, server.url("/")) {})
+    try {
+      loop.start()
+      assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null)
+      loop.disconnect()
+      assertEquals(LinkState.Stopped, loop.state.value)
+      assertTrue(loop.pulses.replayCache.isEmpty())
+      loop.start()
+      await("fresh request after cancellation") { loop.pulses.replayCache.lastOrNull()?.rev == 12L }
+      assertTrue(loop.state.value is LinkState.Connected)
+    } finally {
+      loop.close()
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun aResultThatArrivesAfterDisconnectIsNotConnected() {
+    val release = AtomicBoolean(false)
+    val started = CountDownLatch(1)
+    val source = object : PulseSource {
+      override fun fetch(query: PulseQuery): PulseFetch {
+        started.countDown()
+        while (!release.get()) Thread.sleep(1)
+        return okPulse("e", 1)
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.disconnect()
+      release.set(true)
+      Thread.sleep(50)
+      assertEquals(LinkState.Stopped, loop.state.value)
+      assertTrue(loop.pulses.replayCache.isEmpty())
+    } finally {
+      release.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aWifiChangeDiscardsTheInFlightPulse() {
+    val release = AtomicBoolean(false)
+    val started = CountDownLatch(1)
+    val source = object : PulseSource {
+      var calls = 0
+      override fun fetch(query: PulseQuery): PulseFetch {
+        val call = synchronized(this) { calls += 1; calls }
+        if (call == 1) {
+          started.countDown()
+          while (!release.get()) Thread.sleep(1)
+          return okPulse("old", 1, "{}")
+        }
+        return okPulse("new", 2, "{}")
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.wifiChanged()
+      release.set(true)
+      await("replacement") { loop.pulses.replayCache.lastOrNull()?.epoch == "new" }
+      assertTrue(loop.pulses.replayCache.none { it.epoch == "old" })
+      assertTrue(loop.state.value is LinkState.Connected)
+    } finally {
+      release.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun anOlderEpochIsRejectedAndTheAcceptedPulseRemains() {
+    val source = script(
+      okPulse("old", 1, "{}"),
+      okPulse("new", 1, "{}"),
+      okPulse("old", 99, "{}"),
+      okPulse("new", 2, "{}")
+    )
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("moved on") { source.calls >= 2 && loop.pulses.replayCache.lastOrNull()?.epoch == "new" }
+      await("rejected") { source.calls >= 3 && loop.state.value is LinkState.Retrying }
+      assertEquals("new", loop.pulses.replayCache.last().epoch)
+      assertEquals(1L, loop.pulses.replayCache.last().rev)
+      clock.advanceTo((loop.state.value as LinkState.Retrying).nextAttemptAt)
+      await("resumed") { loop.pulses.replayCache.lastOrNull()?.rev == 2L }
+      assertEquals("new", loop.pulses.replayCache.last().epoch)
+    } finally {
+      loop.close()
     }
   }
 
@@ -231,8 +412,191 @@ class PulseLoopTest {
     assertEquals(PulseFetch.TimedOut, classifyPulseFailure(java.net.SocketTimeoutException("timed out")))
   }
 
+  @Test
+  fun oneChangeIsDeliveredOnce() {
+    val releaseSame = AtomicBoolean(false)
+    val releaseNext = AtomicBoolean(false)
+    val source = object : PulseSource {
+      var calls = 0
+      override fun fetch(query: PulseQuery): PulseFetch {
+        val call = synchronized(this) { calls += 1; calls }
+        return when (call) {
+          1 -> okPulse("e", 1)
+          2 -> {
+            while (!releaseSame.get()) Thread.sleep(1)
+            okPulse("e", 1)
+          }
+          else -> {
+            while (!releaseNext.get()) Thread.sleep(1)
+            okPulse("e", 2)
+          }
+        }
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      await("first") { loop.pulses.replayCache.lastOrNull()?.rev == 1L }
+      val first = loop.pulses.replayCache.last()
+      releaseSame.set(true)
+      await("same rev fetched") { source.calls >= 2 }
+      Thread.sleep(30)
+      assertTrue(loop.pulses.replayCache.last() === first)
+      assertEquals(1L, first.rev)
+      releaseNext.set(true)
+      await("next rev") { loop.pulses.replayCache.lastOrNull()?.rev == 2L }
+      assertTrue(loop.pulses.replayCache.last() !== first)
+      assertEquals(2L, loop.pulses.replayCache.last().rev)
+    } finally {
+      releaseSame.set(true)
+      releaseNext.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun idleAfterFailureDoesNotSpin() {
+    val source = script(PulseFetch.TimedOut, okPulse("e", 1))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("backoff") { scheduledRetry(loop, clock, 1, source.calls) }
+      val at = (loop.state.value as LinkState.Retrying).nextAttemptAt
+      clock.advanceTo(at - 1)
+      Thread.sleep(40)
+      assertEquals(1, source.calls)
+      assertTrue(loop.state.value is LinkState.Retrying)
+      assertTrue(clock.now() < at)
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun anInvalidEnvelopeDoesNotShowConnected() {
+    val source = script(okPulse("e", 1, "{"), okPulse("e", 2))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("rejected") { scheduledRetry(loop, clock, 1, source.calls) }
+      assertTrue(loop.pulses.replayCache.isEmpty())
+      assertTrue(loop.state.value !is LinkState.Connected)
+      clock.advanceTo((loop.state.value as LinkState.Retrying).nextAttemptAt)
+      await("valid") { loop.state.value is LinkState.Connected }
+      assertEquals("e", loop.pulses.replayCache.last().epoch)
+      assertEquals(2L, loop.pulses.replayCache.last().rev)
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aSupersededAttemptDoesNotPublish() {
+    val started = CountDownLatch(1)
+    val cancelled = AtomicBoolean(false)
+    val allowFresh = AtomicBoolean(false)
+    val clock = VirtualClock(5_000L)
+    val source = object : PulseSource {
+      var calls = 0
+      override fun fetch(query: PulseQuery): PulseFetch = fetch(query) { true }
+      override fun fetch(query: PulseQuery, register: (Call) -> Boolean): PulseFetch {
+        val callNumber = synchronized(this) { calls += 1; calls }
+        if (callNumber == 1) {
+          val wake = CountDownLatch(1)
+          val call = StubCall {
+            cancelled.set(true)
+            wake.countDown()
+          }
+          if (!register(call)) wake.countDown()
+          started.countDown()
+          assertTrue(wake.await(3, TimeUnit.SECONDS))
+          return okPulse("stale", 1, envelope("stale", 1, "1999-01-01T00:00:00.000Z"))
+        }
+        while (!allowFresh.get()) Thread.sleep(1)
+        return okPulse("fresh", 2, envelope("fresh", 2, "2026-11-24T10:15:02.120Z"))
+      }
+    }
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.useToken("old-token")
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.useToken("new-token")
+      await("discarded") { source.calls >= 2 && loop.pulses.replayCache.isEmpty() }
+      assertTrue(cancelled.get())
+      assertTrue(loop.state.value !is LinkState.Connected)
+      clock.advanceTo(9_000L)
+      allowFresh.set(true)
+      await("fresh") { loop.pulses.replayCache.lastOrNull()?.epoch == "fresh" }
+      val message = loop.pulses.replayCache.last()
+      assertEquals(9_000L, message.at)
+      assertTrue(message.json.contains("2026-11-24T10:15:02.120Z"))
+      assertTrue(!message.json.contains("1999-01-01"))
+      assertEquals("fresh", message.epoch)
+    } finally {
+      allowFresh.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun anOccupiedPulseRetriesAfterBackoff() {
+    val source = script(PulseFetch.Status(409), okPulse("e", 3))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.useToken("saved")
+      loop.start()
+      await("occupied backoff") { scheduledRetry(loop, clock, 1, source.calls) }
+      assertEquals(1_000L, (loop.state.value as LinkState.Retrying).nextAttemptAt)
+      clock.advanceTo(999)
+      assertEquals(1, source.calls)
+      clock.advanceTo(1_000)
+      await("slot available") { loop.state.value is LinkState.Connected }
+      assertEquals(2, source.calls)
+      assertEquals("saved", source.queries.last().token)
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun theCaptionAdvancesWithoutANewPulse() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      val endpoint = "10.0.0.8:56122"
+      dao.replaceHost(host(endpoint))
+      dao.replaceConversation(ConversationRow("c1", endpoint, "Chat", "etag", 1, true, 1L))
+      val since = "2026-11-24T10:11:36.004Z"
+      val serverTime = "2026-11-24T10:15:02.120Z"
+      val json = """{"epoch":"epoch","rev":9,"server_time":"$serverTime","status":{"available":true,"busy":true,"sending":true,"activity":"Thinking…","activity_since":"$since","phase":"tool","status_text":"Ready"},"conversation":{"id":"c1"},"plan":{}}"""
+      val source = script(okPulse("epoch", 9, json))
+      val seen = parseMonitorTime(serverTime)
+      val clock = VirtualClock()
+      val loop = PulseLoop(source, clock) { 999 }
+      try {
+        loop.start()
+        await("pulse") { loop.pulses.replayCache.lastOrNull()?.rev == 9L }
+        val message = loop.pulses.replayCache.last()
+        val ui = projectMonitor(dao, message.json, loop.state.value, seen, true)
+        val phase = linkPhaseOf(ui.linkKind)
+        assertEquals("Thinking…", ui.view.phase)
+        assertEquals("Thinking… 3:26", screenActivity(ui, phase, seen, false))
+        assertEquals("Thinking… 3:31", screenActivity(ui, phase, seen + 5_000L, false))
+        assertEquals(message.json, loop.pulses.replayCache.last().json)
+      } finally {
+        loop.close()
+      }
+    } finally {
+      database.close()
+    }
+  }
+
   private fun assertFirstDelay(failure: PulseFetch) {
-    val source = script(failure, PulseFetch.Ok("e", 1, "{}"))
+    val source = script(failure, okPulse("e", 1))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -251,7 +615,7 @@ class PulseLoopTest {
   }
 
   private fun nudgeRetriesAtOnce(nudge: (PulseLoop) -> Unit) {
-    val source = script(PulseFetch.Status(503), PulseFetch.Ok("e", 1, "{}"))
+    val source = script(PulseFetch.Status(503), okPulse("e", 1))
     val clock = VirtualClock()
     val loop = PulseLoop(source, clock) { 999 }
     try {
@@ -267,6 +631,28 @@ class PulseLoopTest {
       loop.close()
     }
   }
+}
+
+private const val ValidPulse = """{"epoch":"abc","rev":12,"status":{},"conversation":{},"plan":{}}"""
+
+private fun envelope(epoch: String, rev: Long, serverTime: String = "2026-11-24T10:15:02.120Z"): String {
+  return """{"epoch":"$epoch","rev":$rev,"server_time":"$serverTime","status":{},"conversation":{},"plan":{}}"""
+}
+
+private fun okPulse(epoch: String, rev: Long, json: String = "{}"): PulseFetch.Ok {
+  val body = if (json == "{}") envelope(epoch, rev) else json
+  return PulseFetch.Ok(epoch, rev, body)
+}
+
+private class StubCall(private val onCancel: () -> Unit) : Call {
+  override fun cancel() = onCancel()
+  override fun request(): Request = Request.Builder().url("https://monitor.test/v4/pulse").build()
+  override fun execute(): Response = error("unused")
+  override fun enqueue(responseCallback: Callback) {}
+  override fun isExecuted(): Boolean = true
+  override fun isCanceled(): Boolean = false
+  override fun timeout(): Timeout = Timeout()
+  override fun clone(): Call = StubCall(onCancel)
 }
 
 private class ScriptedPulse(private val script: ArrayDeque<PulseFetch>) : PulseSource {

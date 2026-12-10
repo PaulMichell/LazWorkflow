@@ -3,8 +3,8 @@ Unit AssistantMonitorMain;
 { IDE menu for the remote monitor (c) 2026 Michell Computing.
 
   Looks up the Assistant menu registered by LazAssistantTools. Does not create a
-  second top-level Assistant menu, and does not edit that package. Catalogue 3
-  is removed. The menu and the dialog start and stop the HTTPS listener.
+  second top-level Assistant menu, and does not edit that package. The menu and
+  the dialog start and stop the HTTPS listener.
   Unregister the menu commands before stopping the listener. Shutdown WaitFor
   pumps the main thread, and a command that still points here could re-enter stop. }
 
@@ -22,22 +22,33 @@ Procedure RegisterAssistantMonitor;
 Procedure StopAssistantMonitorListener;
 Function StartAssistantMonitorListener(Out ErrorText: String): Boolean;
 Function AssistantMonitorListenerRunning: Boolean;
+Function AssistantMonitorStartError: String;
 
 Implementation
 
 Uses
-  Classes, Contnrs, Dialogs, LCLType, MenuIntf, IDECommands, WorkflowLog, AssistantMonitorForm, AssistantMonitorSettings,
-  AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation, AssistantPlan,
-  AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost;
+  Classes, Contnrs, Dialogs, LazFileUtils, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
+  AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
+  AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost,
+  AssistantMonitorCodec;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
+  Private
+    Metadata: TMonitorSnapshot;
+    MetadataRoot: String;
+    MetadataForm: TProjectAssistantForm;
+    MetadataPlanAge: TDateTime;
+    MetadataPlanSize: Int64;
+  Public
+    Destructor Destroy; Override;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
 
 Var
   RemoteMonitorCommand, StartCommand, StopCommand: TIDECommand;
   StoppingListener: Boolean;
+  ListenerStartError: String;
 
 Function HashText(Const Text: String): String;
 Var
@@ -47,6 +58,13 @@ Begin
   If Text <> '' Then
     AssistantPlanHashFold(Hash, Text[1], Length(Text));
   Result := AssistantPlanHashHex(Hash);
+End;
+
+Destructor TIdeSnapshotSource.Destroy;
+Begin
+  If Assigned(Metadata) Then
+    Metadata.Release;
+  Inherited Destroy;
 End;
 
 Function TIdeSnapshotSource.Fill(Snap: TMonitorSnapshot): Boolean;
@@ -61,10 +79,16 @@ Var
   Tasks: TAssistantTaskArray;
   Index: Integer;
   FromCatalog: Boolean;
-  Resolved: String;
+  Resolved, ItemJson: String;
+  PlanRows: TAssistantMonitorPlanRows;
+  TaskRows: TAssistantMonitorTaskRows;
+  ChoicePaths, ChoiceCaptions: TStringList;
+  Root: String;
+  PlanAge: TDateTime;
+  PlanSize: Int64;
+  RefreshAll: Boolean;
 Begin
   Result := True;
-  SetLength(Tasks, 0);
   Form := OpenProjectAssistantForm;
   If Assigned(Form) Then
     Begin
@@ -100,6 +124,8 @@ Begin
           Snap.HasLive := Turn.Id <> '';
           Snap.LiveTurnId := Turn.Id;
           Snap.LiveTurnIndex := Turn.TurnIndex;
+          Snap.Prompt := Turn.Prompt;
+          Snap.ClientCommandId := Turn.ClientCommandId;
           CopyMonitorTurn(Turn, Snap);
         End;
     End;
@@ -109,36 +135,150 @@ Begin
       Snap.ConversationTitle := ProjectAssistantConversation.MonitorTitle;
       Snap.TurnCount := ProjectAssistantConversation.TurnCount;
       Snap.ConversationEtag := HashText(Snap.ConversationId + '#' + IntToStr(Snap.TurnCount));
-      History := TObjectList.Create(True);
-      Paths := TStringList.Create;
-      Try
-        Joined := '';
-        If ProjectAssistantConversation.ListHistory(History) Then
-          For Index := 0 To History.Count - 1 Do
-            Begin
-              Item := TConversationHistoryItem(History[Index]);
-              Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + IntToStr(Item.TurnCount) + #10;
-            End;
-        Snap.ListConversations := HashText(Joined);
-        Joined := '';
-        If ProjectAssistantConversation.LoadAvailablePlanPaths(Paths) Then
-          For Index := 0 To Paths.Count - 1 Do
-            Joined := Joined + Paths[Index] + #10;
-        Snap.ListPlans := HashText(Joined);
-      Finally
-        Paths.Free;
-        History.Free;
-      End;
     End;
-  If (Snap.PlanPath <> '') And ResolvePlanPath(Snap.PlanPath, Resolved, ErrorText) Then
-    Snap.PlanEtag := AssistantPlanHashFile(Resolved);
-  If LoadAssistantTasks(Tasks, FromCatalog, ErrorText) Then
+  Root := '';
+  If Assigned(ProjectAssistantConversation) Then
+    Root := ProjectAssistantConversation.ProjectRoot;
+  RefreshAll := (Not Assigned(Metadata)) Or (MetadataRoot <> Root) Or (MetadataForm <> Form);
+  If Not Assigned(Metadata) Then
+    Metadata := TMonitorSnapshot.Create;
+  If RefreshAll Or (Metadata.ConversationEtag <> Snap.ConversationEtag) Or
+    (Snap.Notices * [asnIdentity, asnSession, asnTarget] <> []) Then
     Begin
-      Joined := '';
-      For Index := 0 To High(Tasks) Do
-        Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + #10;
-      Snap.ListTasks := HashText(Joined);
+      Metadata.ListConversations := '';
+      If Assigned(ProjectAssistantConversation) Then
+        Begin
+          History := TObjectList.Create(True);
+          Try
+            Joined := '';
+            If ProjectAssistantConversation.ListHistory(History) Then
+              For Index := 0 To History.Count - 1 Do
+                Begin
+                  Item := TConversationHistoryItem(History[Index]);
+                  Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + Item.CreatedAt + '|' +
+                    IntToStr(Item.TurnCount) + '|' + IntToStr(Ord(Item.IsCurrent)) + #10;
+                End;
+            Metadata.ListConversations := HashText(Joined);
+          Finally
+            History.Free;
+          End;
+        End;
+      Metadata.ConversationEtag := Snap.ConversationEtag;
     End;
+  PlanAge := -1;
+  PlanSize := -1;
+  If (Snap.PlanPath <> '') And ResolvePlanPath(Snap.PlanPath, Resolved, ErrorText) Then
+    Begin
+      If Not FileAge(Resolved, PlanAge) Then
+        PlanAge := -1;
+      PlanSize := FileSizeUTF8(Resolved);
+    End;
+  If RefreshAll Or (Metadata.PlanPath <> Snap.PlanPath) Or (MetadataPlanAge <> PlanAge) Or (MetadataPlanSize <> PlanSize) Or
+    (Snap.Notices * [asnPlan, asnTasks, asnSession, asnTarget] <> []) Then
+    Begin
+      Metadata.PlanPath := Snap.PlanPath;
+      Metadata.PlanTitle := '';
+      Metadata.PlanEtag := '';
+      Metadata.ListPlans := '';
+      Metadata.ListTasks := '';
+      Metadata.PlanRowsJson := '';
+      Metadata.PlanDocument := '';
+      Metadata.PlansJson := '';
+      Metadata.TasksJson := '';
+      If Assigned(ProjectAssistantConversation) Then
+        Begin
+          Paths := TStringList.Create;
+          Try
+            Joined := '';
+            If ProjectAssistantConversation.LoadAvailablePlanPaths(Paths) Then
+              For Index := 0 To Paths.Count - 1 Do
+                Joined := Joined + Paths[Index] + #10;
+            Metadata.ListPlans := HashText(Joined);
+          Finally
+            Paths.Free;
+          End;
+        End;
+      If (Metadata.PlanPath <> '') And ResolvePlanPath(Metadata.PlanPath, Resolved, ErrorText) Then
+        Metadata.PlanEtag := AssistantPlanHashFile(Resolved);
+      If LoadAssistantTasks(Tasks, FromCatalog, ErrorText) Then
+        Begin
+          Joined := '';
+          For Index := 0 To High(Tasks) Do
+            Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + '|' + Tasks[Index].Summary + '|' +
+              IntToStr(Ord(Tasks[Index].Mode)) + '|' + IntToStr(Ord(Tasks[Index].Enabled)) + '|' +
+              IntToStr(Ord(Tasks[Index].Hidden)) + #10;
+          Metadata.ListTasks := HashText(Joined);
+        End;
+      If Assigned(Form) Then
+        Begin
+          Form.FillMonitorPlan(PlanRows);
+          Joined := '[';
+          For Index := 0 To High(PlanRows) Do
+            Begin
+              If Index > 0 Then
+                Joined := Joined + ',';
+              If PlanRows[Index].Actionable Then
+                ItemJson := 'true'
+              Else
+                ItemJson := 'false';
+              Joined := Joined + '{"index":' + IntToStr(PlanRows[Index].Index) + ',"level":' + IntToStr(PlanRows[Index].Level) +
+                ',"title":' + MonitorJsonQuote(PlanRows[Index].Title) + ',"parent_title":' +
+                MonitorJsonQuote(PlanRows[Index].ParentTitle) + ',"status":' + MonitorJsonQuote(PlanRows[Index].Status) +
+                ',"actionable":' + ItemJson + '}';
+            End;
+          Metadata.PlanRowsJson := Joined + ']';
+          Metadata.PlanDocument := Form.ReadMonitorPlanPreview;
+          ChoicePaths := TStringList.Create;
+          ChoiceCaptions := TStringList.Create;
+          Try
+            Form.FillMonitorPlanChoices(ChoicePaths, ChoiceCaptions);
+            Joined := '[';
+            For Index := 0 To ChoicePaths.Count - 1 Do
+              Begin
+                If Index > 0 Then
+                  Joined := Joined + ',';
+                If Index < ChoiceCaptions.Count Then
+                  ItemJson := ChoiceCaptions[Index]
+                Else
+                  ItemJson := '';
+                Joined := Joined + '{"path":' + MonitorJsonQuote(ChoicePaths[Index]) + ',"title":' + MonitorJsonQuote(ItemJson) + '}';
+                If ChoicePaths[Index] = String(Metadata.PlanPath) Then
+                  Metadata.PlanTitle := ItemJson;
+              End;
+            Metadata.PlansJson := Joined + ']';
+          Finally
+            ChoiceCaptions.Free;
+            ChoicePaths.Free;
+          End;
+          Form.FillMonitorTasks(TaskRows);
+          Joined := '[';
+          For Index := 0 To High(TaskRows) Do
+            Begin
+              If Index > 0 Then
+                Joined := Joined + ',';
+              If TaskRows[Index].NeedsNote Then
+                ItemJson := 'true'
+              Else
+                ItemJson := 'false';
+              Joined := Joined + '{"id":' + MonitorJsonQuote(TaskRows[Index].Id) + ',"title":' +
+                MonitorJsonQuote(TaskRows[Index].Title) + ',"needs_note":' + ItemJson + '}';
+            End;
+          Metadata.TasksJson := Joined + ']';
+        End;
+      MetadataPlanAge := PlanAge;
+      MetadataPlanSize := PlanSize;
+    End;
+  MetadataRoot := Root;
+  MetadataForm := Form;
+  Snap.ListConversations := Metadata.ListConversations;
+  Snap.ListPlans := Metadata.ListPlans;
+  Snap.ListTasks := Metadata.ListTasks;
+  Snap.PlanTitle := Metadata.PlanTitle;
+  Snap.PlanEtag := Metadata.PlanEtag;
+  Snap.PlanRowsJson := Metadata.PlanRowsJson;
+  Snap.PlanDocument := Metadata.PlanDocument;
+  Snap.PlansJson := Metadata.PlansJson;
+  Snap.TasksJson := Metadata.TasksJson;
 End;
 
 Function AssistantMonitorListenerRunning: Boolean;
@@ -158,17 +298,23 @@ End;
 
 Procedure StopAssistantMonitorListener;
 Begin
-  { WaitFor pumps the main thread. A second entry must not join the listen thread again. }
+  { A second entry must not join the listen thread again. }
   If StoppingListener Then
     Exit;
   StoppingListener := True;
   Try
-    UnregisterMonitorFormCommands;
     StopMonitorHttps;
+    UnregisterMonitorFormCommands;
     StopMonitorSnapshot;
+    ListenerStartError := '';
   Finally
     StoppingListener := False;
   End;
+End;
+
+Function AssistantMonitorStartError: String;
+Begin
+  Result := ListenerStartError;
 End;
 
 Function StartAssistantMonitorListener(Out ErrorText: String): Boolean;
@@ -178,28 +324,42 @@ Var
 Begin
   Result := False;
   ErrorText := '';
-  If AssistantMonitorListenerRunning Then
+  If StoppingListener Then
     Begin
-      Result := True;
+      ErrorText := 'The monitor listener is stopping.';
       Exit;
     End;
-  If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
-  If Not ResolveMonitorBind(Settings, Address, ErrorText) Then
-    Exit;
-  If (Settings.Port <= 0) Or (Settings.Port > 65535) Then
-    Begin
-      ErrorText := 'The monitor port is not valid.';
+  Try
+    If AssistantMonitorListenerRunning Then
+      Begin
+        Result := True;
+        Exit;
+      End;
+    If Not LoadMonitorSettings(Settings, ErrorText) Then
       Exit;
-    End;
-  SettleLegacyMonitorPairings(ErrorText);
-  If Assigned(ProjectAssistantConversation) Then
-    SetMonitorStoreRoot(ProjectAssistantConversation.ProjectRoot);
-  RegisterMonitorFormCommands;
-  StartMonitorSnapshot(TIdeSnapshotSource.Create);
-  Result := StartMonitorHttps(Address, Settings.Port, ErrorText);
-  If Not Result Then
-    StopMonitorSnapshot;
+    If Not ResolveMonitorBind(Settings, Address, ErrorText) Then
+      Exit;
+    If (Settings.Port <= 0) Or (Settings.Port > 65535) Then
+      Begin
+        ErrorText := 'The monitor port is not valid.';
+        Exit;
+      End;
+    If Assigned(ProjectAssistantConversation) Then
+      SetMonitorStoreRoot(ProjectAssistantConversation.ProjectRoot);
+    RegisterMonitorFormCommands;
+    StartMonitorSnapshot(TIdeSnapshotSource.Create);
+    Result := StartMonitorHttps(Address, Settings.Port, ErrorText);
+    If Not Result Then
+      Begin
+        UnregisterMonitorFormCommands;
+        StopMonitorSnapshot;
+      End;
+  Finally
+    If Result Then
+      ListenerStartError := ''
+    Else
+      ListenerStartError := ErrorText;
+  End;
 End;
 
 Procedure ShowRemoteMonitor(Sender: TObject);
@@ -209,10 +369,17 @@ End;
 
 Procedure StartFromMenu(Sender: TObject);
 Var
+  Settings: TMonitorSettings;
   ErrorText: String;
 Begin
   If AssistantMonitorListenerRunning Then
     Exit;
+  If LoadMonitorSettings(Settings, ErrorText) Then
+    Begin
+      Settings.Enabled := True;
+      If Not SaveMonitorSettings(Settings, ErrorText) Then
+        WorkflowLogger.Warning('AssistantMonitor', 'listen enabled was not stored: ' + ErrorText);
+    End;
   If Not StartAssistantMonitorListener(ErrorText) Then
     MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
 End;
@@ -270,8 +437,13 @@ Var
   ErrorText: String;
 Begin
   RegisterRemoteMonitorMenu;
+  If (WorkflowSettingsDirectory = '') And Assigned(LazarusIDE) Then
+    SetWorkflowSettingsDirectory(LazarusIDE.GetPrimaryConfigPath);
   If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
+    Begin
+      WorkflowLogger.Warning('AssistantMonitor', 'monitor settings were not read: ' + ErrorText);
+      Exit;
+    End;
   If Not Settings.Enabled Then
     Exit;
   If Not StartAssistantMonitorListener(ErrorText) Then

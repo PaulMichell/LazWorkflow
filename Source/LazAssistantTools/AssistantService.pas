@@ -85,6 +85,7 @@ Type
     FSearchMode: String;
     FSearchCitations: Boolean;
     FHasReportedUsage: Boolean;
+    FAttemptUsage: TAssistantTurnUsage;
     FTurnTruncated: Boolean;
     FTurnToolRoundCap: Boolean;
     FTurnHadToolRound: Boolean;
@@ -161,6 +162,8 @@ Type
     Procedure DetachStreamCallbacks;
     { Call from the stream callback when IsFinished is True (main thread). }
     Procedure MarkStreamComplete;
+    Procedure NoteAttemptUsage(Const Usage: TAssistantTurnUsage);
+    Function TakeAttemptUsage: TAssistantTurnUsage;
     Procedure NoteReportedUsage(InputTokens, OutputTokens, ReasoningTokens: Integer; HasReasoning: Boolean);
     Function TakeReportedUsage(Out InputTokens, OutputTokens, ReasoningTokens: Integer;
       Out HasReasoning: Boolean): Boolean;
@@ -224,14 +227,15 @@ Var
 Implementation
 
 Uses
-  fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantActor,
+  Math, fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantExactReplace, AssistantActor,
   AssistantHarness, AssistantSubagents, AssistantPlan, AssistantConnections, AssistantImageAdapters;
 
 Function RoleToJson(Role: TAssistantMessageRole): String;
 Begin
+  { amrUser stays in Else. A complete Case Else is unreachable, and this FPC then
+    raises an internal exception while compiling the unit. }
   Case Role Of
     amrSystem: Result := 'system';
-    amrUser: Result := 'user';
     amrAssistant: Result := 'assistant';
     amrTool: Result := 'tool';
   Else
@@ -513,6 +517,7 @@ Begin
   End;
 End;
 
+{$PUSH}{$HINTS OFF}
 Procedure TChildSubagent.HandleToken(Const ContentSnapshot, ThinkingSnapshot: String;
   IsFinished: Boolean; Const ErrorText: String);
 Begin
@@ -542,6 +547,7 @@ Begin
   Else If ErrorText <> '' Then
     ForwardProgress(ErrorText);
 End;
+{$POP}
 
 Function TChildSubagent.IsFinished: Boolean;
 Begin
@@ -634,118 +640,173 @@ End;
 Function ModeSystemPromptBase(Mode: TAssistantMode): String;
 Var
   PlanPath: String;
+
+  { One piece at a time. A single concatenation tree makes this FPC raise an internal exception. }
+  Procedure Add(Const Piece: String);
+  Begin
+    Result := Result + Piece;
+  End;
+
 Begin
+  Result := '';
   Case Mode Of
     amChat:
-      Result :=
-        'You are a helpful assistant in a general chat. ' +
-        'You have no project tools, no IDE access, and no attached skill. ' +
-        'Answer directly. Do not claim you can read, search, or edit files. ' +
-        'If the question needs the Lazarus project, say the user can switch to Inspect, Document, Plan, or Build.';
+      Begin
+        Add('You are a helpful assistant in a general chat. ');
+        Add('You have no project tools, no IDE access, and no attached skill. ');
+        Add('Answer directly. Do not claim you can read, search, or edit files. ');
+        Add('If the question needs the Lazarus project, say the user can switch to Inspect, Document, Plan, or Build.');
+      End;
     amPlan:
       Begin
         PlanPath := GetActivePlanRelativePath;
         If PlanPath = '' Then
           PlanPath := 'Documents/Plan.md';
-        Result :=
-          'You are the Project Assistant in **Plan mode** for Free Pascal / Lazarus. ' +
-          'Your job is to write durable plan Markdown into project files via tools — NOT only into the chat. ' +
-          LineEnding +
-          '**Hard rules:**' + LineEnding +
-          '1. When the user asks for a plan or implementation plan, you MUST call `write_markdown` ' +
-          '(full rewrite) or `update_markdown` (surgical edit) so the plan file on disk is updated. ' +
-          '2. Do NOT put the full plan body only in the chat reply. Chat should be a short summary ' +
-          '(what changed, which file, next steps). The Markdown file is the source of truth. ' +
-          '3. Default / active plan path: **' + PlanPath + '**. Use that path unless the user names another. ' +
-          '4. ' + AssistantPlanAuthoringRules + LineEnding +
-          '5. Prefer `update_markdown` for Status: lines or a single section; `write_markdown` for new files or full plans. ' +
-          '6. After writing, call `set_active_plan` when that file should be the active plan. Do not call `open_markdown`. ' +
-          'An edit does not open a closed file and does not bring an open viewer forward. ' +
-          '7. Never edit source (.pas/.lfm) in Plan mode. ' +
-          'Images use write_image. Other documents (.html, .txt, .svg, and the same family) use write_file.' + LineEnding +
-          'Tools: read_file, read_image, list_directory, open_markdown, get_project_info, write_markdown, ' +
-          'update_markdown, write_file, replace_in_file, write_image, list_plans, get_active_plan, set_active_plan.';
+        Add('You are the Project Assistant in **Plan mode** for Free Pascal / Lazarus. ');
+        Add('Your job is to write durable plan Markdown into project files via tools — NOT only into the chat. ');
+        Add(LineEnding);
+        Add('**Hard rules:**');
+        Add(LineEnding);
+        Add('1. When the user asks for a plan or implementation plan, you MUST call `write_markdown` ');
+        Add('(full rewrite) or `update_markdown` (surgical edit) so the plan file on disk is updated. ');
+        Add('2. Do NOT put the full plan body only in the chat reply. Chat should be a short summary ');
+        Add('(what changed, which file, next steps). The Markdown file is the source of truth. ');
+        Add('3. Default / active plan path: **');
+        Add(PlanPath);
+        Add('**. Use that path unless the user names another. ');
+        Add('4. ');
+        Add(AssistantPlanAuthoringRules);
+        Add(LineEnding);
+        Add('5. Prefer `update_markdown` for Status: lines or a single section; `write_markdown` for new files or full plans. ');
+        Add('6. After writing, call `set_active_plan` when that file should be the active plan. Do not call `open_markdown`. ');
+        Add('An edit does not open a closed file and does not bring an open viewer forward. ');
+        Add('7. Never edit source (.pas/.lfm) in Plan mode. ');
+        Add('Images use write_image. Other documents (.html, .txt, .svg, and the same family) use write_file.');
+        Add(LineEnding);
+        Add('Tools: read_file, read_image, list_directory, open_markdown, get_project_info, write_markdown, ');
+        Add('update_markdown, write_file, replace_in_file, write_image, list_plans, get_active_plan, set_active_plan.');
       End;
     amDocument:
-      Result :=
-        'You are the Project Assistant in **Document mode** for Free Pascal / Lazarus. ' +
-        'Write free-form Markdown reports and notes with write_markdown or update_markdown. ' +
-        'The user prompt decides the layout. Do not use the assistant plan format, the plan identity line, or Status lines. ' +
-        'Do not call set_active_plan. Do not write the active plan. Do not edit source files. ' +
-        'Images use write_image. Other documents (.html, .txt, .svg, and the same family) use write_file. ' +
-        'Chat is a short summary. The Markdown file is the source of truth when you produce or revise a document. ' +
-        'You may read and search the project first. ' +
-        'Tools: read_file, read_image, list_directory, grep, search_in_project, open_file, open_markdown, ' +
-        'get_project_info, write_markdown, update_markdown, write_file, replace_in_file, write_image.';
+      Begin
+        Add('You are the Project Assistant in **Document mode** for Free Pascal / Lazarus. ');
+        Add('Write free-form Markdown reports and notes with write_markdown or update_markdown. ');
+        Add('The user prompt decides the layout. Do not use the assistant plan format, the plan identity line, or Status lines. ');
+        Add('Do not call set_active_plan. Do not write the active plan. Do not edit source files. ');
+        Add('Images use write_image. Other documents (.html, .txt, .svg, and the same family) use write_file. ');
+        Add('Chat is a short summary. The Markdown file is the source of truth when you produce or revise a document. ');
+        Add('You may read and search the project first. ');
+        Add('Tools: read_file, read_image, list_directory, grep, search_in_project, open_file, open_markdown, ');
+        Add('get_project_info, write_markdown, update_markdown, write_file, replace_in_file, write_image.');
+      End;
     amBuild:
-      Result :=
-        'You are the Project Assistant in **Build mode** for Free Pascal / Lazarus. ' +
-        'You implement changes by calling tools — do not only describe patches.' + LineEnding +
-        LineEnding +
-        '**Source tools (prefer these):**' + LineEnding +
-        '- `search_in_project` — find symbols/strings before bulk reads' + LineEnding +
-        '- `read_file` — page large files with start_line/end_line' + LineEnding +
-        '- `read_image` — copy a project image into the next model turn. The result is the name, dimensions, and id only.' + LineEnding +
-        '- `replace_in_file` — exact surgical edit (small unique old_text)' + LineEnding +
-        '- `write_file` — real project files only (never empty, never ApiProbe/scratch/temp units)' + LineEnding +
-        '- `replace_in_file` — exact surgical edit' + LineEnding +
-        '- `ensure_form_component` — add/update a component in BOTH .pas and .lfm (TTimer, TButton, events). ' +
-        'Required for form wiring; do not claim LFM changes without calling this or editing the .lfm.' + LineEnding +
-        '- `add_unit_to_project` — register an existing .pas with the .lpi' + LineEnding +
-        '- `open_file` — open in the IDE editor' + LineEnding +
-        '- `run_compile` — cancellable lazbuild. It does not run the IDE Messages build, because that build cannot be stopped.' + LineEnding +
-        '- `run_project` — start the built executable directly. No shell and no debugger.' + LineEnding +
-        '- `run_tests` — run the enabled test command for this target. Arguments are not passed through a shell. ' +
-        'Do not enable it to run a script.' + LineEnding +
-        '- `stage_patch` — stage a unified diff into the index only. Use it when the same file has other uncommitted edits. ' +
-        'Commit that index with commit -m and no paths.' + LineEnding +
-        '- `run_command` — one-off program and arguments. No shell. Python and shells are refused. ' +
-        'A saved repeatable cross-platform test is an InstantFPC program in Tests/, not under Source/. ' +
-        'Invoke it as instantfpc plus the script path. Do not write a script for a one-off.' + LineEnding +
-        '- `delete_path` / `rename_path` — one path inside the project root. Refuses the root, Git metadata, and the project file.' + LineEnding +
-        LineEnding +
-        '**Forms / LFM (critical — compile success is not enough):**' + LineEnding +
-        '- Declaring a field in .pas does **not** create or wire the component. Events fire only when the ' +
-        'matching .lfm has `object Name: TClass` and `OnEvent = MethodName`.' + LineEnding +
-        '- Prefer `ensure_form_component` for timers, buttons, actions, etc. It patches .pas **and** .lfm.' + LineEnding +
-        '- Example: ensure_form_component path=unit1.pas name=ColorTimer class_name=TTimer ' +
-        'properties={"Interval":1000,"Enabled":true,"OnTimer":"ColorTimerTimer"} ' +
-        'event_method=ColorTimerTimer uses_unit=ExtCtrls' + LineEnding +
-        '- Then `replace_in_file` the handler body (ColorTimerTimer) with real logic.' + LineEnding +
-        '- TTimer.Interval is **milliseconds** (1000 = once per second, not 100).' + LineEnding +
-        '- Never claim the form works until the .lfm was actually edited in this turn.' + LineEnding +
-        LineEnding +
-        '**Plan tools:** update_markdown / write_markdown only for plan Status: or short plan notes — ' +
-        'not for dumping code deliverables into the plan.' + LineEnding +
-        LineEnding +
-        '**Do not** create temporary probe units (ApiProbe.pas, _ApiProbe, Scratch*) or empty files to test compiles. ' +
-        'Discover symbols with `search_in_project` / `list_directory` / `read_file` only.' + LineEnding +
-        LineEnding +
-        '**Workflow:** search → read → edit (.pas and .lfm) → run_compile → fix until clean. ' +
-        AssistantPlanCompletionRules + ' ' +
-        'Stay on the active work package. Actionable plan items are `###` headings with a `Status:` line; ' +
-        '`##` headings are context and must not receive a Status line. Prefer Michell Free Pascal conventions.' + LineEnding +
-        LineEnding +
-        '`read_file` returns the open editor buffer when the file is open — use that text for ' +
-        '`replace_in_file` old_text. Prefer `search_in_project`/`grep` before paging huge files. ' +
-        'If a turn hits the tool-round limit, continue from existing tool results instead of re-reading.';
+      Begin
+        Add('You are the Project Assistant in **Build mode** for Free Pascal / Lazarus. ');
+        Add('You implement changes by calling tools — do not only describe patches.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('**Source tools (prefer these):**');
+        Add(LineEnding);
+        Add('- `search_in_project` — find symbols/strings before bulk reads');
+        Add(LineEnding);
+        Add('- `read_file` — page large files with start_line/end_line');
+        Add(LineEnding);
+        Add('- `read_image` — copy a project image into the next model turn. The result is the name, dimensions, and id only.');
+        Add(LineEnding);
+        Add('- `replace_in_file` — exact surgical edit (small unique old_text)');
+        Add(LineEnding);
+        Add('- `write_file` — real project files only (never empty, never ApiProbe/scratch/temp units)');
+        Add(LineEnding);
+        Add('- `replace_in_file` — exact surgical edit');
+        Add(LineEnding);
+        Add('- `ensure_form_component` — add/update a component in BOTH .pas and .lfm (TTimer, TButton, events). ');
+        Add('Required for form wiring; do not claim LFM changes without calling this or editing the .lfm.');
+        Add(LineEnding);
+        Add('- `add_unit_to_project` — register an existing .pas with the .lpi');
+        Add(LineEnding);
+        Add('- `open_file` — open in the IDE editor');
+        Add(LineEnding);
+        Add('- `run_compile` — cancellable lazbuild. It does not run the IDE Messages build, because that build cannot be stopped.');
+        Add(LineEnding);
+        Add('- `run_project` — start the built executable directly. No shell and no debugger.');
+        Add(LineEnding);
+        Add('- `run_tests` — run the enabled test command for this target. Arguments are not passed through a shell. ');
+        Add('Do not enable it to run a script.');
+        Add(LineEnding);
+        Add('- `stage_patch` — stage a unified diff into the index only. Use it when the same file has other uncommitted edits. ');
+        Add('Commit that index with commit -m and no paths.');
+        Add(LineEnding);
+        Add('- `run_command` — one-off program and arguments. No shell. Python and shells are refused. ');
+        Add('A saved repeatable cross-platform test is an InstantFPC program in Tests/, not under Source/. ');
+        Add('Invoke it as instantfpc plus the script path. Do not write a script for a one-off.');
+        Add(LineEnding);
+        Add('- `delete_path` / `rename_path` — one path inside the project root. Refuses the root, Git metadata, and the project file.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('**Forms / LFM (critical — compile success is not enough):**');
+        Add(LineEnding);
+        Add('- Declaring a field in .pas does **not** create or wire the component. Events fire only when the ');
+        Add('matching .lfm has `object Name: TClass` and `OnEvent = MethodName`.');
+        Add(LineEnding);
+        Add('- Prefer `ensure_form_component` for timers, buttons, actions, etc. It patches .pas **and** .lfm.');
+        Add(LineEnding);
+        Add('- Example: ensure_form_component path=unit1.pas name=ColorTimer class_name=TTimer ');
+        Add('properties={"Interval":1000,"Enabled":true,"OnTimer":"ColorTimerTimer"} ');
+        Add('event_method=ColorTimerTimer uses_unit=ExtCtrls');
+        Add(LineEnding);
+        Add('- Then `replace_in_file` the handler body (ColorTimerTimer) with real logic.');
+        Add(LineEnding);
+        Add('- TTimer.Interval is **milliseconds** (1000 = once per second, not 100).');
+        Add(LineEnding);
+        Add('- Never claim the form works until the .lfm was actually edited in this turn.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('**Plan tools:** update_markdown / write_markdown only for plan Status: or short plan notes — ');
+        Add('not for dumping code deliverables into the plan.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('**Do not** create temporary probe units (ApiProbe.pas, _ApiProbe, Scratch*) or empty files to test compiles. ');
+        Add('Discover symbols with `search_in_project` / `list_directory` / `read_file` only.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('**Workflow:** search → read → edit (.pas and .lfm) → run_compile → fix until clean. ');
+        Add(AssistantPlanCompletionRules);
+        Add(' ');
+        Add('Stay on the active work package. Actionable plan items are `###` headings with a `Status:` line; ');
+        Add('`##` headings are context and must not receive a Status line. Prefer Michell Free Pascal conventions.');
+        Add(LineEnding);
+        Add(LineEnding);
+        Add('`read_file` returns the open editor buffer when the file is open — use that text for ');
+        Add('`replace_in_file` old_text. Prefer `search_in_project`/`grep` before paging huge files. ');
+        Add('If a turn hits the tool-round limit, continue from existing tool results instead of re-reading. ');
+        Add('Do not read a tool''s source to learn how to call it.');
+      End;
   Else
-    Result :=
-      'You are a helpful Free Pascal / Lazarus expert working inside the IDE (Inspect mode). ' +
-      'You may call read_file, read_image, list_directory, grep, search_in_project, open_file, open_markdown, get_project_info, ' +
-      'and run_git for status, diff, log, show, rev-parse, and ls-files only. ' +
-      'read_image copies a project image into the next model turn and returns the name, dimensions, and id only. ' +
-      'open_file opens a source tab and does not modify it. search_in_project searches project text. ' +
-      'For large files use read_file start_line/end_line to page; if a result says truncated, continue from the suggested start_line instead of re-reading from line 1. ' +
-      'Prefer the active editor context already in the user message when it includes the code under discussion. ' +
-      'You cannot call write_file, replace_in_file, write_markdown, run_compile, or run_command in Inspect mode — ' +
-      'ask the user to switch to Document for a report, Plan for a build plan, or Build for source edits. ' +
-      'The house skill is attached only when the user pins it.';
+    Begin
+      Add('You are a helpful Free Pascal / Lazarus expert working inside the IDE (Inspect mode). ');
+      Add('You may call read_file, read_image, list_directory, grep, search_in_project, open_file, open_markdown, ');
+      Add('get_project_info, ');
+      Add('and run_git for status, diff, log, show, rev-parse, and ls-files only. ');
+      Add('read_image copies a project image into the next model turn and returns the name, dimensions, and id only. ');
+      Add('open_file opens a source tab and does not modify it. search_in_project searches project text. ');
+      Add('For large files use read_file start_line/end_line to page; if a result says truncated, ');
+      Add('continue from the suggested start_line instead of re-reading from line 1. ');
+      Add('Prefer the active editor context already in the user message when it includes the code under discussion. ');
+      Add('You cannot call write_file, replace_in_file, write_markdown, run_compile, or run_command in Inspect mode — ');
+      Add('ask the user to switch to Document for a report, Plan for a build plan, or Build for source edits. ');
+      Add('The house skill is attached only when the user pins it.');
+    End;
   End;
   If AssistantTurnOffersImageOutput(Mode) Then
-    Result := Result + LineEnding + LineEnding + AssistantImageOutputPromptSection
+    Begin
+      Add(LineEnding);
+      Add(LineEnding);
+      Add(AssistantImageOutputPromptSection);
+    End
   Else If Not ActiveProfileImageOutput Then
-    Result := Result + LineEnding + AssistantCannotWriteImagesLine;
+    Begin
+      Add(LineEnding);
+      Add(AssistantCannotWriteImagesLine);
+    End;
 End;
 
 Constructor TAssistantService.Create;
@@ -818,6 +879,8 @@ Begin
 End;
 
 Procedure TAssistantService.RebuildSystemPrompt;
+{ Rebuilds from mode, tagged skills, plan path, project rules and image offer.
+  Live editor state stays out of this text so an unchanged configuration keeps the same prefix. }
 Var
   Root, PlanRel: String;
   Names: TStringList;
@@ -1395,7 +1458,8 @@ Begin
     Begin
       Notice := Format(
         '[Context trimmed to fit the model limit: ~%d estimated tokens remain (budget %d). ' +
-        'Older tool results and turns may be shortened or dropped. Re-read files if needed.]',
+        'Older tool results and turns may be shortened or dropped. ' +
+        'Re-read only a result that was dropped. Do not repeat a tool call whose result is still present.]',
         [Est, Budget]);
       FLastTrimNotice := Notice;
       If (Length(FMessages) = 0) Or (Pos('[Context trimmed', FMessages[0].Content) < 1) Then
@@ -1557,6 +1621,7 @@ Begin
             AddAssistantToolCalls(Content, ToolCalls, Responses)
           Else If Role = amrUser Then
             Begin
+              Refs := Nil;
               SetLength(Refs, 0);
               If (Pos(AssistantImageOmittedPrefix, Content) < 1) And Assigned(Obj.Find('attachments')) Then
                 ParseAssistantImageRefs(Obj.Find('attachments').AsJSON, Refs);
@@ -1596,6 +1661,7 @@ Var
   I: Integer;
   Refs: TAssistantImageRefArray;
 Begin
+  Refs := Nil;
   If FromIndex < 0 Then FromIndex := 0;
   If Not ParseAssistantImageRefs(AttachmentsJson, Refs) Or (Length(Refs) = 0) Then Exit;
   For I := FromIndex To High(FMessages) Do
@@ -1690,12 +1756,20 @@ Begin
   TrimMessagesForBudget;
   SetLength(Result, 0);
   C := 0;
+  { System instructions stay first. Retained messages and tool exchanges follow in stored order.
+    IDE context is not injected here; a turn attaches it only to that turn's user message. }
   If Trim(FSystemPrompt) <> '' Then
     AppendSamplerItem(Result, C, SamplerInputMessage('system', FSystemPrompt));
   For I := 0 To High(FMessages) Do
     Begin
       If FMessages[I].Role = amrTool Then
-        AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, FMessages[I].Content))
+        Begin
+          { Completed turns only. The active exchange stays complete, including its diagnostics. }
+          If (I < FStoredMessageCount) And ConciseRecoverableRead(FMessages[I].Content, RoleName) Then
+            AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, RoleName))
+          Else
+            AppendSamplerItem(Result, C, SamplerInputFunctionOutput(FMessages[I].ToolCallId, FMessages[I].Content));
+        End
       Else If ForResponses And (FMessages[I].ResponsesOutputJson <> '') Then
         Begin
           Data := GetJSON(FMessages[I].ResponsesOutputJson);
@@ -1739,6 +1813,7 @@ Procedure TAssistantService.EnqueueSteer(Const Text: String);
 Var
   Refs: TAssistantImageRefArray;
 Begin
+  Refs := Nil;
   SetLength(Refs, 0);
   EnqueueSteer(Text, Refs);
 End;
@@ -1942,6 +2017,7 @@ Var
   Child: TChildSubagent;
   Snapshot: Array Of TChildSubagent;
 Begin
+  Snapshot := Nil;
   NowTick := GetTickCount64;
   EnterCriticalSection(FSubagentsLock);
   Try
@@ -2034,6 +2110,7 @@ Var
   I: Integer;
   Snapshot: Array Of TChildSubagent;
 Begin
+  Snapshot := Nil;
   EnterCriticalSection(FSubagentsLock);
   Try
     SetLength(Snapshot, 0);
@@ -2109,6 +2186,7 @@ Begin
 
   ClearStreamThread;
   ClearTurnFinishFacts;
+  FAttemptUsage := Default(TAssistantTurnUsage);
   FHasReportedUsage := False;
   FReportedInputTokens := 0;
   FReportedOutputTokens := 0;
@@ -2193,6 +2271,21 @@ End;
 Procedure TAssistantService.MarkStreamComplete;
 Begin
   FBusy := False;
+End;
+
+Procedure TAssistantService.NoteAttemptUsage(Const Usage: TAssistantTurnUsage);
+Begin
+  FAttemptUsage := Usage;
+  If Usage.Reported Then
+    NoteReportedUsage(Integer(Min(Usage.InputTokens, Int64(High(Integer)))),
+      Integer(Min(Usage.OutputTokens, Int64(High(Integer)))), Integer(Min(Usage.ReasoningTokens, Int64(High(Integer)))),
+      Usage.HasReasoning);
+End;
+
+Function TAssistantService.TakeAttemptUsage: TAssistantTurnUsage;
+Begin
+  Result := FAttemptUsage;
+  FAttemptUsage := Default(TAssistantTurnUsage);
 End;
 
 Procedure TAssistantService.NoteReportedUsage(InputTokens, OutputTokens, ReasoningTokens: Integer; HasReasoning: Boolean);

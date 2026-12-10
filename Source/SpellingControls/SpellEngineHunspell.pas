@@ -55,8 +55,8 @@ Implementation
 
 
 Uses
-  DynLibs, LazFileUtils, LazUTF8, LConvEncoding, SpellCheckerOptions, WorkflowLog, SpellHunspellWindows,
-  {$IFDEF DARWIN}CocoaAll,{$ENDIF} DirectoryListing;
+  DynLibs, LazFileUtils, LazUTF8, LConvEncoding, SpellCheckerOptions, SpellHunspellWindows, SpellFileScan
+  {$IFDEF DARWIN}, CocoaAll{$ENDIF};
 
 Type
   THunspellCreate = Function(AffPath, DicPath: PChar): Pointer; CDecl;
@@ -162,8 +162,9 @@ Begin
   { A full path on Windows must not use the default search order. DynLibs loads every other name. }
   If TryLoadHunspellAlteredSearch(FileName, Result, ErrorText) Then
     Begin
-      If (Result = NilHandle) And (ErrorText <> '') And Assigned(WorkflowLogger) Then
-        WorkflowLogger.Warning('Spell', ErrorText);
+      { ErrorText is the load failure. The caller reports it; this unit has no host log. }
+      If (Result = NilHandle) And (ErrorText = '') Then
+        Result := NilHandle;
       Exit;
     End;
   Result := LoadLibrary(FileName);

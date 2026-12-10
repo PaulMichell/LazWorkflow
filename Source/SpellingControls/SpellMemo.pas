@@ -4,7 +4,8 @@ Unit SpellMemo;
 
   Size note: exceeds the 1000 line preference. Wrap layout, caret/selection,
   undo grouping and spell markup are one painted control so edits and
-  underlines stay widgetset-free. Reviewed 2026-10-26: no hidden sibling material. }
+  underlines stay widgetset-free. Reviewed 2026-12-08: host config stays
+  outside this unit; language, library path, and dictionary settings are properties. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -15,7 +16,7 @@ Interface
 
 Uses
   Classes, SysUtils, Controls, StdCtrls, Menus, ExtCtrls, Graphics, Forms, LCLType, LMessages,
-  SpellMemoMarkup, SpellWordBreaker;
+  SpellMemoMarkup, SpellWordBreaker, SpellEngine, SpellSession;
 
 Type
   TSpellPaintLine = Record
@@ -119,6 +120,21 @@ Type
     Procedure ApplicationFocusChanged(Sender: TObject);
     Procedure ScreenActiveFormChanged(Sender: TObject; Form: TCustomForm);
     Procedure ScreenActiveControlChanged(Sender: TObject; LastControl: TControl);
+    Function ActiveSession: TSpellSession;
+    Procedure BindSession;
+    Procedure UnbindSession;
+    Procedure ApplyOwnEngine;
+    Function GetEngineKind: TSpellEngineKind;
+    Procedure SetEngineKind(Value: TSpellEngineKind);
+    Function GetLanguage: String;
+    Procedure SetLanguage(Const Value: String);
+    Function GetLibraryPath: String;
+    Procedure SetLibraryPath(Const Value: String);
+    Function GetDictionaryDirectory: String;
+    Procedure SetDictionaryDirectory(Const Value: String);
+    Function GetPersonalDictionary: String;
+    Procedure SetPersonalDictionary(Const Value: String);
+    Procedure SetUseSharedConfig(Value: Boolean);
     Procedure ConfigChanged(Sender: TObject);
     Procedure RestartDebounce;
     Procedure ClearSpellMenu(Menu: TPopupMenu);
@@ -240,7 +256,12 @@ Type
     Property TabOrder;
     Property TabStop Default True;
     Property Text;
-    Property UseSharedConfig: Boolean Read FUseSharedConfig Write FUseSharedConfig Default True;
+    Property DictionaryDirectory: String Read GetDictionaryDirectory Write SetDictionaryDirectory;
+    Property EngineKind: TSpellEngineKind Read GetEngineKind Write SetEngineKind Default sekAuto;
+    Property Language: String Read GetLanguage Write SetLanguage;
+    Property LibraryPath: String Read GetLibraryPath Write SetLibraryPath;
+    Property PersonalDictionary: String Read GetPersonalDictionary Write SetPersonalDictionary;
+    Property UseSharedConfig: Boolean Read FUseSharedConfig Write SetUseSharedConfig Default True;
     Property Visible;
     Property WantReturns: Boolean Read FWantReturns Write SetWantReturns Default True;
     Property WantTabs: Boolean Read FWantTabs Write SetWantTabs Default False;
@@ -264,7 +285,7 @@ Type
 Implementation
 
 Uses
-  Dialogs, Clipbrd, LCLIntf, LazUTF8, SpellCheckerConfig, SpellEngine, WorkflowLog;
+  Dialogs, Clipbrd, LCLIntf, LazUTF8;
 
 Const
   SpellUndoLimit = 200;
@@ -310,6 +331,124 @@ Begin
     Exit;
   PrevChar := UTF8Copy(Previous.Inserted, UTF8Length(Previous.Inserted), 1);
   Result := (PrevChar = ' ') = (Added = ' ');
+End;
+
+Function TSpellMemo.ActiveSession: TSpellSession;
+Begin
+  Result := SharedSpellSession;
+End;
+
+Procedure TSpellMemo.BindSession;
+Begin
+  If Assigned(ActiveSession) Then
+    ActiveSession.RegisterChangedHandler(@ConfigChanged);
+End;
+
+Procedure TSpellMemo.UnbindSession;
+Begin
+  If Assigned(SharedSpellSession) Then
+    SharedSpellSession.UnregisterChangedHandler(@ConfigChanged);
+End;
+
+Procedure TSpellMemo.ApplyOwnEngine;
+Var
+  Session: TSpellSession;
+Begin
+  Session := ActiveSession;
+  If Not Assigned(Session) Then
+    Exit;
+  If FUseSharedConfig And (Not Session.UsesHostChecker) And (Not (csDesigning In ComponentState)) Then
+    Session.Apply
+  Else
+    RestartDebounce;
+End;
+
+Function TSpellMemo.GetEngineKind: TSpellEngineKind;
+Begin
+  If Assigned(ActiveSession) Then
+    Result := ActiveSession.EngineKind
+  Else
+    Result := sekAuto;
+End;
+
+Procedure TSpellMemo.SetEngineKind(Value: TSpellEngineKind);
+Begin
+  If Not Assigned(ActiveSession) Or (ActiveSession.EngineKind = Value) Then
+    Exit;
+  ActiveSession.EngineKind := Value;
+  ApplyOwnEngine;
+End;
+
+Function TSpellMemo.GetLanguage: String;
+Begin
+  If Assigned(ActiveSession) Then
+    Result := ActiveSession.Language
+  Else
+    Result := '';
+End;
+
+Procedure TSpellMemo.SetLanguage(Const Value: String);
+Begin
+  If Not Assigned(ActiveSession) Or (ActiveSession.Language = Value) Then
+    Exit;
+  ActiveSession.Language := Value;
+  ApplyOwnEngine;
+End;
+
+Function TSpellMemo.GetLibraryPath: String;
+Begin
+  If Assigned(ActiveSession) Then
+    Result := ActiveSession.LibraryPath
+  Else
+    Result := '';
+End;
+
+Procedure TSpellMemo.SetLibraryPath(Const Value: String);
+Begin
+  If Not Assigned(ActiveSession) Or (ActiveSession.LibraryPath = Value) Then
+    Exit;
+  ActiveSession.LibraryPath := Value;
+  ApplyOwnEngine;
+End;
+
+Function TSpellMemo.GetDictionaryDirectory: String;
+Begin
+  If Assigned(ActiveSession) Then
+    Result := ActiveSession.DictionaryDirectory
+  Else
+    Result := '';
+End;
+
+Procedure TSpellMemo.SetDictionaryDirectory(Const Value: String);
+Begin
+  If Not Assigned(ActiveSession) Or (ActiveSession.DictionaryDirectory = Value) Then
+    Exit;
+  ActiveSession.DictionaryDirectory := Value;
+  ApplyOwnEngine;
+End;
+
+Function TSpellMemo.GetPersonalDictionary: String;
+Begin
+  If Assigned(ActiveSession) Then
+    Result := ActiveSession.PersonalFileName
+  Else
+    Result := '';
+End;
+
+Procedure TSpellMemo.SetPersonalDictionary(Const Value: String);
+Begin
+  If Not Assigned(ActiveSession) Or (ActiveSession.PersonalFileName = Value) Then
+    Exit;
+  ActiveSession.PersonalFileName := Value;
+  ApplyOwnEngine;
+End;
+
+Procedure TSpellMemo.SetUseSharedConfig(Value: Boolean);
+Begin
+  If FUseSharedConfig = Value Then
+    Exit;
+  FUseSharedConfig := Value;
+  RestartDebounce;
 End;
 
 Constructor TSpellMemo.Create(TheOwner: TComponent);
@@ -358,8 +497,7 @@ Begin
   FHookedForm := Nil;
   FFocusHooks := False;
   FScrollBar := Nil;
-  If Assigned(WorkflowSpellConfig) Then
-    WorkflowSpellConfig.RegisterChangedHandler(@ConfigChanged);
+  BindSession;
   FReady := True;
 End;
 
@@ -369,8 +507,7 @@ Begin
   UnhookHostForm;
   RemoveFocusHooks;
   Application.RemoveAsyncCalls(Self);
-  If Assigned(WorkflowSpellConfig) Then
-    WorkflowSpellConfig.UnregisterChangedHandler(@ConfigChanged);
+  UnbindSession;
   UnhookPopup;
   If Assigned(FDebounce) Then
     FDebounce.Enabled := False;
@@ -484,7 +621,7 @@ End;
 
 Function TSpellMemo.SpellActive: Boolean;
 Begin
-  Result := FUseSharedConfig And Assigned(WorkflowSpellConfig) And WorkflowSpellConfig.IsReady And
+  Result := FUseSharedConfig And Assigned(ActiveSession) And ActiveSession.IsReady And
     (Not (csDesigning In ComponentState));
 End;
 
@@ -2093,7 +2230,7 @@ Begin
     Begin
       If (FSelLength = 0) And (Not SpellWordIsComplete(FText, Tokens[Index], CaretByte)) Then
         Continue;
-      If Not WorkflowSpellConfig.IsWordCorrect(Tokens[Index].Text) Then
+      If Not ActiveSession.IsWordCorrect(Tokens[Index].Text) Then
         Begin
           If Count >= Length(FRanges) Then
             SetLength(FRanges, Count + 16);
@@ -2103,9 +2240,6 @@ Begin
         End;
     End;
   SetLength(FRanges, Count);
-  If Assigned(WorkflowLogger) Then
-    WorkflowLogger.Debug('SpellMemo', Format('Rescan words=%d errors=%d status=%s',
-      [Length(Tokens), Count, WorkflowSpellConfig.LastStatus]));
   Invalidate;
 End;
 
@@ -2341,9 +2475,9 @@ Begin
   If Not Assigned(Menu) Or Not SpellActive Then
     Exit;
   LocateTokenAtCaret;
-  If (FActiveToken = '') Or WorkflowSpellConfig.IsWordCorrect(FActiveToken) Then
+  If (FActiveToken = '') Or ActiveSession.IsWordCorrect(FActiveToken) Then
     Exit;
-  Suggestions := WorkflowSpellConfig.GetSuggestions(FActiveToken, 12);
+  Suggestions := ActiveSession.GetSuggestions(FActiveToken, 12);
   For Index := 0 To High(Suggestions) Do
     AddSpellSuggestion(Menu, Suggestions[Index]);
   If FSpellItemCount > 0 Then
@@ -2440,15 +2574,16 @@ End;
 
 Procedure TSpellMemo.IgnoreClick(Sender: TObject);
 Begin
-  If Assigned(WorkflowSpellConfig) And (FActiveToken <> '') Then
-    WorkflowSpellConfig.IgnoreWord(FActiveToken);
+  If (FActiveToken <> '') And Assigned(ActiveSession) Then
+    ActiveSession.IgnoreWord(FActiveToken);
 End;
 
 Procedure TSpellMemo.AddClick(Sender: TObject);
 Begin
-  If Assigned(WorkflowSpellConfig) And (FActiveToken <> '') Then
-    If Not WorkflowSpellConfig.AddToPersonal(FActiveToken) Then
-      MessageDlg(WorkflowSpellConfig.LastStatus, mtWarning, [mbOK], 0);
+  If (FActiveToken = '') Or Not Assigned(ActiveSession) Then
+    Exit;
+  If Not ActiveSession.AddToPersonal(FActiveToken) Then
+    MessageDlg(ActiveSession.LastStatus, mtWarning, [mbOK], 0);
 End;
 
 Initialization

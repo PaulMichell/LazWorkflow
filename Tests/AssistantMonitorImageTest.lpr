@@ -13,7 +13,8 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, SyncObjs, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorSnapshot,
-  AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages;
+  AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages, AssistantMonitorPair, AssistantMonitorServer,
+  fphttpclient, opensslsockets, WorkflowSettings;
 
 Var
   FailCount: Integer;
@@ -205,10 +206,84 @@ Begin
   ResetMonitorPulseClients;
 End;
 
+Procedure TestImageRoute;
+Const
+  ListenerPort = 56132;
+  ImagePrefix = 'https://127.0.0.1:56132/v4/images/';
+  DisplayId = '11111111-1111-1111-1111-111111111111';
+  MissingId = '22222222-2222-2222-2222-222222222222';
+  OversizedId = '33333333-3333-3333-3333-333333333333';
+Var
+  Client: TFPHTTPClient;
+  Reply: TStringStream;
+  PairReply: TJSONData;
+  Status: Integer;
+  ErrorText, Answer, Token: String;
+
+  Procedure GetImage(Const Suffix: String);
+  Begin
+    Reply.Size := 0;
+    Reply.Position := 0;
+    Client.HTTPMethod('GET', ImagePrefix + Suffix, Reply, [200, 404, 413]);
+  End;
+
+Begin
+  SetWorkflowSettingsDirectory(MonitorAssistantDirectory);
+  BeginMonitorPairFixture(False);
+  Try
+    If Not StartMonitorHttps('127.0.0.1', ListenerPort, ErrorText) Then
+      Begin
+        Check('HTTPS listener starts: ' + ErrorText, False);
+        Exit;
+      End;
+    If Not ServeMonitorPair('{"client_id":"image-route-test"}', Status, Answer) Or (Status <> 200) Then
+      Begin
+        Check('image route test pairs', False);
+        Exit;
+      End;
+    PairReply := GetJSON(Answer);
+    Try
+      Token := TJSONObject(PairReply).Get('token', '');
+    Finally
+      PairReply.Free;
+    End;
+    Client := TFPHTTPClient.Create(Nil);
+    Reply := TStringStream.Create('');
+    Try
+      Client.VerifySSLCertificate := False; // The fixture uses a self-signed loopback certificate.
+      Client.IOTimeout := 5000;
+      Client.AddHeader('Authorization', 'Bearer ' + Token);
+      GetImage(DisplayId);
+      Check('image route streams the display bytes', (Client.ResponseStatusCode = 200) And
+        (Reply.DataString = #1#2#3#4#5#6#7#8));
+      Check('image route sends image/png', Client.GetHeader(Client.ResponseHeaders, 'Content-Type') = 'image/png');
+      GetImage(MissingId);
+      Check('image route reports missing as 404', (Client.ResponseStatusCode = 404) And (Pos('not_found', Reply.DataString) > 0));
+      GetImage(OversizedId);
+      Check('image route reports oversized as 413', (Client.ResponseStatusCode = 413) And (Pos('too_large', Reply.DataString) > 0));
+      GetImage('');
+      Check('image route rejects an empty ID', Client.ResponseStatusCode = 404);
+      GetImage(DisplayId + '/');
+      Check('image route rejects a trailing slash', Client.ResponseStatusCode = 404);
+      GetImage(DisplayId + '/nested');
+      Check('image route rejects a nested ID', Client.ResponseStatusCode = 404);
+    Finally
+      Reply.Free;
+      Client.Free;
+    End;
+  Finally
+    StopMonitorHttps;
+    EndMonitorPairFixture;
+    SetWorkflowSettingsDirectory('');
+  End;
+End;
+
 Begin
   FailCount := 0;
   TempSerial := 0;
   TestBytesAndMissing;
+  If ParamStr(1) = '--https' Then
+    TestImageRoute;
   TestDoesNotBlockPulseOrCommand;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorImageTest passed')

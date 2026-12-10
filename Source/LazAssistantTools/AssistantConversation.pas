@@ -201,8 +201,8 @@ Var
 
 Function AssistantModeToStr(Mode: TAssistantMode): String;
 Begin
+  { amChat stays in Else. A complete Case Else is unreachable and crashes this FPC. }
   Case Mode Of
-    amChat: Result := 'chat';
     amInspect: Result := 'inspect';
     amDocument: Result := 'document';
     amPlan: Result := 'plan';

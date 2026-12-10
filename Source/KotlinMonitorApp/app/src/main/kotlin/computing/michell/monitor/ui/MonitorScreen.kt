@@ -11,6 +11,7 @@ package computing.michell.monitor.ui
 import computing.michell.monitor.data.ImageRow
 import computing.michell.monitor.data.ItemRow
 import computing.michell.monitor.data.MonitorDao
+import computing.michell.monitor.data.OutboxFailed
 import computing.michell.monitor.data.OutboxPending
 import computing.michell.monitor.data.OutboxRow
 import computing.michell.monitor.data.OutboxSending
@@ -20,6 +21,7 @@ import computing.michell.monitor.data.TurnRow
 import computing.michell.monitor.net.JsonValue
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.net.LiveTurnOutcome
+import computing.michell.monitor.net.TaskCachePath
 import computing.michell.monitor.net.array
 import computing.michell.monitor.net.bool
 import computing.michell.monitor.net.field
@@ -27,6 +29,7 @@ import computing.michell.monitor.net.int
 import computing.michell.monitor.net.parseJson
 import computing.michell.monitor.net.parseMonitorTime
 import computing.michell.monitor.net.parsePulse
+import computing.michell.monitor.net.promptConversation
 import computing.michell.monitor.net.text
 import computing.michell.monitor.ui.model.ApprovalNotice
 import computing.michell.monitor.ui.model.ConversationChoice
@@ -36,6 +39,7 @@ import computing.michell.monitor.ui.model.ConversationRecord
 import computing.michell.monitor.ui.model.MonitorUi
 import computing.michell.monitor.ui.model.OfflineBanner
 import computing.michell.monitor.ui.model.PendingPromptMark
+import computing.michell.monitor.ui.model.PromptDelivery
 import computing.michell.monitor.ui.model.StoredPlan
 import computing.michell.monitor.ui.model.PhaseWaiting
 import computing.michell.monitor.ui.model.PlanChoice
@@ -49,6 +53,9 @@ import computing.michell.monitor.ui.model.emptyView
 import computing.michell.monitor.ui.model.formatActivityClock
 import computing.michell.monitor.ui.model.ideLinkLive
 import computing.michell.monitor.ui.model.idleActivity
+import computing.michell.monitor.ui.model.formatPlanRunElapsed
+import computing.michell.monitor.ui.model.planRunElapsedMs
+import computing.michell.monitor.ui.model.stripPlanRunSuffix
 
 /** True while the pulse says the host is in a run. The screen ticks this locally. */
 fun screenClockRunning(ui: MonitorUi): Boolean {
@@ -66,18 +73,29 @@ fun screenActivity(ui: MonitorUi, phase: LinkPhase, nowMs: Long, pending: Boolea
     if (pending) return PhaseWaiting
     return idleActivity(ui.view.statusText)
   }
-  val activity = ui.view.phase.trim().ifEmpty { ui.view.statusText.trim() }
+  val activity = stripPlanRunSuffix(ui.view.phase).ifEmpty { stripPlanRunSuffix(ui.view.statusText) }
   if (activity.isEmpty()) return ""
   return activity + activityClock(ui.activityStartedMs, nowMs)
 }
 
-fun monitorLinkOf(state: LinkState, paired: Boolean): MonitorLink {
+internal fun planTabActivity(ui: MonitorUi, nowMs: Long): String {
+  if (!ui.planRunning && !ui.view.planRunning) return ""
+  if (ui.planRunElapsedMs < 0L) return "Running..."
+  val elapsed = ui.planRunElapsedMs + (nowMs - ui.planRunSampleMs).coerceAtLeast(0L)
+  return "Running... ${formatPlanRunElapsed(elapsed)}"
+}
+
+fun monitorLinkOf(state: LinkState, paired: Boolean, savedPairing: Boolean = false): MonitorLink {
   return when (state) {
     is LinkState.Connected -> MonitorLink.Connected
     is LinkState.Retrying -> MonitorLink.Retrying
-    LinkState.Unpaired -> MonitorLink.Unpaired
+    LinkState.Unpaired -> if (paired || savedPairing) MonitorLink.Disconnected else MonitorLink.Unpaired
     LinkState.PinMismatch -> MonitorLink.PinChanged
-    LinkState.Stopped -> if (paired) MonitorLink.Stopped else MonitorLink.Unpaired
+    LinkState.Stopped -> when {
+      paired -> MonitorLink.Stopped
+      savedPairing -> MonitorLink.Disconnected
+      else -> MonitorLink.Unpaired
+    }
   }
 }
 
@@ -101,6 +119,32 @@ fun linkFailureOf(kind: MonitorLink): String {
   }
 }
 
+/** Pulse fields paint at once. Rows belong only to that path, and a close shows nothing. */
+data class PlanTabDisplay(
+  val path: String,
+  val title: String,
+  val running: Boolean,
+  val item: String,
+  val rows: List<computing.michell.monitor.ui.model.PlanRow>,
+  val selected: Int,
+  val body: String
+)
+
+fun planTabDisplay(
+  path: String,
+  title: String,
+  running: Boolean,
+  item: String,
+  rows: List<computing.michell.monitor.ui.model.PlanRow>,
+  previousSelected: Int,
+  body: String
+): PlanTabDisplay {
+  if (path.isEmpty()) return PlanTabDisplay("", "", false, "", emptyList(), -1, "")
+  val matched = rows.indexOfFirst { row -> row.title == item || row.index.toString() == item }
+  val selected = if (matched >= 0) matched else previousSelected
+  return PlanTabDisplay(path, title, running, item, rows, selected, body)
+}
+
 /**
  * Build the screen from the cache and one pulse. [seenAtMs] is the phone time
  * when that pulse arrived. [nowMs] is not read: a later clock does not clear busy.
@@ -114,80 +158,126 @@ fun projectMonitor(
   previous: MonitorUi = MonitorUi(),
   @Suppress("UNUSED_PARAMETER") nowMs: Long = seenAtMs,
   reviewedId: String = "",
-  approvalDetail: String = ""
+  approvalDetail: String = "",
+  assistantEndpoint: String = "",
+  capabilities: Set<String> = emptySet(),
+  savedPairing: Boolean = false
 ): MonitorUi {
-  val kind = monitorLinkOf(link, paired)
+  val kind = monitorLinkOf(link, paired, savedPairing)
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
-  val conversations = dao.conversations()
+  val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
+  val currentId = pulse?.conversationId ?: conversations.firstOrNull { it.current }?.id.orEmpty()
   val conversation = conversations.firstOrNull { it.id == conversationId }
-  val turns = if (conversationId.isEmpty()) emptyList() else dao.turns(conversationId)
-  val liveId = pulse?.liveTurnId
-  val images = dao.images()
-  val host = conversation?.host.orEmpty()
-  val plans = dao.plans().filter { row -> host.isEmpty() || row.host == host }
-  val planPath = pulse?.planPath?.ifEmpty { null } ?: plans.firstOrNull()?.path.orEmpty()
-  val plan = plans.firstOrNull { it.path == planPath } ?: plans.firstOrNull()
-  val planRows = planRowsOf(plan?.rowsJson.orEmpty())
-  val planItem = root?.field("plan")?.text("item").orEmpty()
-  val matchedPlan = planRows.indexOfFirst { row -> row.title == planItem || row.index.toString() == planItem }
-  val selectedPlan = if (matchedPlan >= 0) matchedPlan else previous.selectedPlan
+  val turns = when {
+    conversationId.isEmpty() -> emptyList()
+    assistantEndpoint.isNotEmpty() -> dao.turnsForAssistant(assistantEndpoint, conversationId)
+    else -> dao.turns(conversationId)
+  }
+  val liveId = pulse?.liveTurnId?.takeIf { pulse.conversationId == conversationId }
+  val host = conversation?.host ?: assistantEndpoint
+  val images = if (conversationId.isEmpty() || host.isEmpty()) emptyList()
+    else dao.imagesForConversation(host, conversationId)
+  val fallbackPlans = if (host.isEmpty()) dao.plans().filter { it.path != TaskCachePath } else emptyList()
+  val planChoices = if (host.isEmpty()) fallbackPlans.map { PlanChoice(it.path, it.title.ifEmpty { it.path }) }
+    else dao.planChoicesForAssistant(host, TaskCachePath).map { PlanChoice(it.path, it.title.ifEmpty { it.path }) }
+  val pulsePath = if (pulse == null) planChoices.firstOrNull()?.path.orEmpty() else pulse.planPath
+  val plan = when {
+    pulsePath.isEmpty() -> null
+    host.isEmpty() -> fallbackPlans.firstOrNull { it.path == pulsePath }
+    else -> dao.plan(host, pulsePath)
+  }
+  val planItem = if (pulsePath.isEmpty()) "" else root?.field("plan")?.text("item").orEmpty()
+  val shown = planTabDisplay(
+    pulsePath,
+    plan?.title.orEmpty(),
+    if (pulsePath.isEmpty()) false else status.planRunning || root?.field("plan")?.bool("running") == true,
+    planItem,
+    planRowsOf(plan?.rowsJson.orEmpty()),
+    if (pulsePath.isNotEmpty() && pulsePath == previous.planPath) previous.selectedPlan else -1,
+    if (pulsePath.isEmpty()) "" else plan?.documentText.orEmpty()
+  )
   val storedTurns = turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) }
   val live = liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images)
-  val queued = queuedPrompts(dao.outbox())
-  val continuing = previous.pendingPrompts.isNotEmpty() || previous.pendingPrompt.isNotEmpty()
-  val baseline = queueBaseline(queued.isNotEmpty(), continuing, previous.promptBaseline, live, storedTurns)
-  val seenCommands = turns.map { it.clientCommandId }.filter { it.isNotEmpty() }.toSet()
-  val marks = pendingPromptMarks(queued, seenCommands, storedTurns, live, baseline)
-  val waiting = waitingPromptBanner(marks.size)
+  val outbox = if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint)
+  val displayedTurns = (storedTurns + listOfNotNull(live)).associateBy { it.id }
+  val turnsByCommand = turns.filter { it.clientCommandId.isNotEmpty() }.associateBy { it.clientCommandId }
+  val latestTurnTime = turns.maxOfOrNull { it.createdAt } ?: 0L
+  val currentOutbox = outbox.filter { row ->
+    (row.type == "send" || row.type == "run_task") && (row.host == host || host.isEmpty()) &&
+      (promptConversation(row).ifEmpty { currentId } == conversationId ||
+        row.commandId in turnsByCommand || acceptedTurnId(row.argsJson) in displayedTurns)
+  }
+  val latestPromptId = currentOutbox.lastOrNull { it.type == "send" }?.commandId
+  val marks = currentOutbox.mapNotNull { row ->
+    val acceptedId = acceptedTurnId(row.argsJson)
+    val turn = displayedTurns[turnsByCommand[row.commandId]?.id ?: acceptedId]
+    val mark = outboxPrompt(row, acceptedId.isNotEmpty() && acceptedId == liveId,
+      row.type == "send" && row.commandId == latestPromptId && row.createdAt >= latestTurnTime)
+      ?: return@mapNotNull null
+    if (turn != null && promptShown(MonitorUi(live = turn), mark.text)) {
+      dao.deleteOutbox(row.commandId)
+      null
+    } else mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
+  }
+  val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
   val notice = approvalNotice(pulseJson, approvalDetail)
   val hostEpoch = pulse?.epoch ?: previous.hostEpoch
   val hostGeneration = if (hostEpoch.isNotEmpty() && hostEpoch != previous.hostEpoch) previous.hostGeneration + 1 else previous.hostGeneration
-  val runningPlan = status.planRunning || root?.field("plan")?.bool("running") == true
+  // The host appends the cumulative time after the per-task activity.
+  val planRunning = status.planRunning || shown.running
+  val planElapsed = if (planRunning) {
+    planRunElapsedMs(status.statusText).takeIf { it >= 0L } ?: planRunElapsedMs(status.activity)
+  } else -1L
+  val keepPlanSample = planRunning && hostEpoch == previous.hostEpoch && pulsePath == previous.planPath &&
+    (previous.planRunning || previous.view.planRunning)
   val offline = paired && (kind == MonitorLink.Stopped || kind == MonitorLink.Retrying)
   val projected = previous.copy(
-    view = wireView(status, plan, planPath),
+    view = wireView(status, plan, shown.path),
     turns = storedTurns,
     live = live,
     history = emptyMap(),
-    planPath = plan?.path ?: planPath,
-    planTitle = plan?.title.orEmpty(),
-    planRunning = runningPlan,
-    planRows = planRows,
-    selectedPlan = selectedPlan,
-    planChoices = plans.map { row -> PlanChoice(row.path, row.title.ifEmpty { row.path }) },
+    planPath = shown.path,
+    planTitle = shown.title,
+    planRunning = shown.running,
+    planItem = shown.item,
+    planRows = shown.rows,
+    selectedPlan = shown.selected,
+    planChoices = planChoices,
     conversationChoices = conversations.map { row ->
-      ConversationChoice(row.id, row.title, row.id == conversationId || row.current)
+      ConversationChoice(row.id, row.title, row.id == currentId)
     },
-    conversationCurrent = conversationId,
+    conversationCurrent = currentId,
     approval = notice,
     approvalOpen = notice != null,
-    banner = waiting.ifEmpty { if (kind == MonitorLink.Connected) status.errorText else "" },
+    banner = if (kind == MonitorLink.Connected) status.errorText else "",
     disconnected = kind != MonitorLink.Connected,
-    imageReasons = images.filter { it.localPath.isEmpty() }.associate { it.id to "missing" },
     reachedLive = kind == MonitorLink.Connected,
-    pendingPrompt = marks.firstOrNull()?.text.orEmpty(),
-    pendingKind = if (marks.isEmpty()) "" else "user",
-    pendingCommandId = marks.firstOrNull()?.id.orEmpty(),
+    pendingPrompt = waiting?.text.orEmpty(),
+    pendingKind = if (waiting == null) "" else "user",
+    pendingCommandId = waiting?.id.orEmpty(),
     pendingPrompts = marks,
     pendingEpoch = if (marks.map { it.id } == previous.pendingPrompts.map { it.id }) previous.pendingEpoch else previous.pendingEpoch + 1,
-    promptBaseline = if (marks.isEmpty()) emptySet() else baseline,
+    promptBaseline = emptySet(),
     activityStartedMs = activityStartMs(status.activitySince, status.serverTime, seenAtMs),
+    planRunElapsedMs = if (planElapsed >= 0L) planElapsed else if (keepPlanSample) previous.planRunElapsedMs else -1L,
+    planRunSampleMs = if (planElapsed >= 0L) seenAtMs else if (keepPlanSample) previous.planRunSampleMs else -1L,
     statusBusy = status.present && status.busy,
     sendWhileOffline = offline,
     reconnectable = kind == MonitorLink.Connected || kind == MonitorLink.Retrying,
     linkBanner = linkBannerOf(kind),
-    planBody = plan?.documentText.orEmpty(),
-    planRevision = plan?.etag.orEmpty(),
+    planBody = shown.body,
+    planRevision = if (shown.path.isEmpty()) "" else plan?.etag.orEmpty(),
     conversationId = conversationId,
     conversationTitle = conversation?.title ?: pulse?.conversationTitle.orEmpty(),
     hostEpoch = hostEpoch,
     hostCursor = pulse?.rev ?: previous.hostCursor,
     hostGeneration = hostGeneration,
     generation = previous.generation + 1,
-    linkKind = kind
+    linkKind = kind,
+    capabilities = if (capabilities.isEmpty()) previous.capabilities else capabilities
   )
   val storedPlan = StoredPlan(projected.planPath, projected.planTitle, projected.planRows, projected.selectedPlan, projected.planBody)
   return withCachedPlan(projected, storedPlan)
@@ -198,7 +288,7 @@ fun projectMonitor(
  * The chip says Offline. Send stays available only when a paired link can queue.
  */
 fun openCachedConversation(dao: MonitorDao, row: ConversationRecord, previous: MonitorUi = MonitorUi()): MonitorUi {
-  val seeded = projectMonitor(dao, "", LinkState.Stopped, row.updatedAt, false, previous, reviewedId = row.id)
+  val seeded = projectMonitor(dao, "", LinkState.Stopped, row.updatedAt, false, previous, reviewedId = row.id, assistantEndpoint = row.host)
   val document = offlineDocument(seeded).copy(planBody = seeded.planBody)
   val browsed = applyOfflineCache(previous, document, false)
   return withCachedPlan(
@@ -384,7 +474,7 @@ private fun blockFor(item: ItemRow, images: List<ImageRow>): WireBlock {
     body = item.body,
     running = running,
     ok = !failed,
-    durationMs = 0,
+    durationMs = item.durationMs,
     images = attached
   )
 }
@@ -397,7 +487,7 @@ private fun wireImage(row: ImageRow): WireImage {
     width = 0,
     height = 0,
     displayPath = row.localPath,
-    missing = row.localPath.isEmpty()
+    missing = false
   )
 }
 
@@ -424,6 +514,20 @@ private fun planRowsOf(json: String): List<PlanRow> {
       actionable = row.bool("actionable")
     )
   }
+}
+
+/** A control is offered only when its command type is in the hello capabilities. An empty set has not been read yet. */
+fun commandWired(capabilities: Set<String>, command: String, ready: Boolean): Boolean {
+  if (capabilities.isNotEmpty() && command !in capabilities) return false
+  return ready
+}
+
+/** The first matching answer is delivered. A mismatched id does not change the active request. */
+fun approvalDelivery(activeId: String, deliveredId: String, toolId: String, decision: String): String? {
+  if (toolId.isEmpty() || activeId.isEmpty() || toolId != activeId) return null
+  if (deliveredId == toolId) return null
+  if (decision != "allow" && decision != "deny") return null
+  return decision
 }
 
 /** Pulse id opens the sheet. GET /v4/approval fills the summary and whether the phone may answer. */
@@ -454,18 +558,25 @@ private fun shownConversationId(
 ): String {
   val reviewed = reviewedId.takeIf { id -> id.isNotEmpty() && conversations.any { it.id == id } }
   if (reviewed != null && kind != MonitorLink.Connected) return reviewed
+  if (kind == MonitorLink.Connected && pulseId != null) return pulseId
   val live = pulseId?.takeIf { it.isNotEmpty() }
   if (live != null) return live
   return conversations.firstOrNull { it.current }?.id ?: conversations.firstOrNull()?.id ?: reviewed.orEmpty()
 }
 
-private fun queuedPrompts(rows: List<OutboxRow>): List<PendingPromptMark> {
-  return rows.mapNotNull { row ->
-    if (row.type != "send" && row.type != "run_task") return@mapNotNull null
-    if (row.state != OutboxPending && row.state != OutboxSending && row.state != OutboxSent) return@mapNotNull null
-    val parsed = parseJson(row.argsJson)
-    val text = parsed?.text("text").orEmpty().ifEmpty { parsed?.text("note").orEmpty() }
-    if (text.isEmpty()) return@mapNotNull null
-    PendingPromptMark(row.commandId, text, row.state == OutboxPending)
+private fun outboxPrompt(row: OutboxRow, running: Boolean, latest: Boolean): PendingPromptMark? {
+  val delivery = when (row.state) {
+    OutboxPending -> PromptDelivery.Queued
+    OutboxSending -> if (row.lastError.isEmpty()) PromptDelivery.Sending else PromptDelivery.AwaitingConfirmation
+    OutboxSent -> if (running) PromptDelivery.Running else PromptDelivery.Received
+    OutboxFailed -> PromptDelivery.Failed
+    else -> return null
   }
+  val parsed = parseJson(row.argsJson)
+  val text = parsed?.text("text").orEmpty().ifEmpty { parsed?.text("note").orEmpty() }
+  if (text.isEmpty()) return null
+  val editable = row.state == OutboxPending && row.lastError != "unsaved_edits"
+  return PendingPromptMark(row.commandId, text, editable, editable || row.state == OutboxFailed,
+    delivery, row.lastError.takeIf { row.state == OutboxFailed }.orEmpty(),
+    latest && row.state == OutboxFailed)
 }

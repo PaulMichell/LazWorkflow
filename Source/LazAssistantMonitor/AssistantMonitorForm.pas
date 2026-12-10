@@ -5,11 +5,9 @@ Unit AssistantMonitorForm;
   Static layout. The listener outlives the dialog. The phone connects to the
   shown endpoint, which is the default-route address rather than a virtual
   adapter such as WSL. The certificate fingerprint is the SHA-256 of that host
-  certificate, grouped in pairs. Pairing codes are single-use and expire after
-  two minutes. Require pairing code, on by default, can be turned off so any
-  phone that reaches the endpoint pairs without one. The pairing store reads the
-  saved choice on the next attempt. Start and Stop open and close the HTTPS
-  listener. Catalogue 3 frame counters are not shown.
+  certificate, grouped in pairs. Pairing codes are optional and off by default.
+  While one client holds the link, another pair is refused. The session token
+  is not stored. Start and Stop open and close the HTTPS listener.
   LCL has no adapter list. Adapter enumeration lives in AssistantMonitorSettings.
 
   LoadFields sets FieldsLoading while it fills the controls. Setting
@@ -31,8 +29,6 @@ Type
     ActionList: TActionList;
     EnableAction: TAction;
     DisableAction: TAction;
-    RevokeAction: TAction;
-    RevokeAllAction: TAction;
     BindGroup: TGroupBox;
     AddressLabel: TLabel;
     AddressEdit: TComboBox;
@@ -44,13 +40,10 @@ Type
     ButtonStrip: TPanel;
     EnableButton: TButton;
     DisableButton: TButton;
-    RevokeButton: TButton;
-    RevokeAllButton: TButton;
     CloseButton: TButton;
     EndpointLabel: TLabel;
     FingerprintLabel: TLabel;
     StatusMemo: TMemo;
-    ClientList: TListBox;
     StatusTimer: TTimer;
     PairCodeEdit: TEdit;
     PairButton: TButton;
@@ -60,29 +53,22 @@ Type
     Procedure FormClose(Sender: TObject; Var CloseAction: TCloseAction);
     Procedure EnableActionExecute(Sender: TObject);
     Procedure DisableActionExecute(Sender: TObject);
-    Procedure RevokeActionExecute(Sender: TObject);
-    Procedure RevokeAllActionExecute(Sender: TObject);
     Procedure RemoteApprovalCheckClick(Sender: TObject);
     Procedure RequirePairCodeCheckClick(Sender: TObject);
     Procedure StatusTimerTimer(Sender: TObject);
-    Procedure ClientListClick(Sender: TObject);
     Procedure BindAllCheckClick(Sender: TObject);
 
     Procedure PairActionExecute(Sender: TObject);
   Private
-    ClientIds: TStringList;
-    ClientsRevision: LongInt;
-    ClientsLoaded: Boolean;
     { True while LoadFields fills the controls. Control events do not save then. }
     FieldsLoading: Boolean;
     Procedure LoadFields;
     Procedure FillAddressChoices;
     Function EndpointCaption: String;
-    Procedure SaveFields(Listening: Boolean);
+    { WriteEnabled false keeps the stored enabled flag. Closing the dialog must not
+      clear it merely because the listener is stopped. }
+    Procedure SaveFields(WriteEnabled, NewEnabled: Boolean);
     Procedure RefreshState;
-    Procedure RefreshClients;
-    Procedure ShowBindFailure(Const Address: String; Port: Integer; Const ErrorText: String);
-    Function SelectedClientId: String;
   Public
     Destructor Destroy; Override;
   End;
@@ -151,8 +137,10 @@ Var
   Line, Address: String;
   Port: Integer;
 Begin
-  Port := PortEdit.Value;
-  If BindAllCheck.Checked Then
+  If Not ListenerRunning Then
+    Exit('Listener stopped. Choose an endpoint, then Enable.');
+  Port := MonitorHttpsPort;
+  If MonitorHttpsAddress = MonitorBindAllAddress Then
     Begin
       Found := AddressEdit.Items;
       Line := '';
@@ -169,10 +157,8 @@ Begin
         Line := 'no LAN address found';
       Result := 'Phone endpoints  ' + Line + '. Emulator  127.0.0.1:' + IntToStr(Port);
     End
-  Else If Trim(AddressEdit.Text) = '' Then
-    Result := 'Choose an endpoint, then Enable.'
   Else
-    Result := 'Phone endpoint  ' + Trim(AddressEdit.Text) + ':' + IntToStr(Port);
+    Result := 'Monitor endpoint  ' + MonitorHttpsAddress + ':' + IntToStr(Port);
 End;
 
 Procedure TAssistantMonitorForm.LoadFields;
@@ -202,14 +188,17 @@ Begin
   End;
 End;
 
-Procedure TAssistantMonitorForm.SaveFields(Listening: Boolean);
+Procedure TAssistantMonitorForm.SaveFields(WriteEnabled, NewEnabled: Boolean);
 Var
   Settings: TMonitorSettings;
   ErrorText: String;
 Begin
   If Not LoadMonitorSettings(Settings, ErrorText) Then
     Settings := DefaultMonitorSettings;
-  Settings.Enabled := Listening;
+  If WriteEnabled Then
+    Settings.Enabled := NewEnabled
+  Else If ListenerRunning Then
+    Settings.Enabled := True;
   Settings.Port := PortEdit.Value;
   Settings.BindAddress := Trim(AddressEdit.Text);
   Settings.BindAll := BindAllCheck.Checked;
@@ -220,70 +209,10 @@ Begin
   ApplyMonitorRemoteApproval(Settings.RemoteApproval);
 End;
 
-Procedure TAssistantMonitorForm.ShowBindFailure(Const Address: String; Port: Integer; Const ErrorText: String);
-Begin
-  MessageDlg('Could not bind ' + Address + ' port ' + IntToStr(Port) + '.' + LineEnding + ErrorText,
-    mtError, [mbOK], 0);
-End;
-
-Function TAssistantMonitorForm.SelectedClientId: String;
-Begin
-  Result := '';
-  If (ClientList.ItemIndex >= 0) And (ClientList.ItemIndex < ClientIds.Count) Then
-    Result := ClientIds[ClientList.ItemIndex];
-End;
-
-Procedure TAssistantMonitorForm.RefreshClients;
-Var
-  Settings: TMonitorSettings;
-  ErrorText, Line, Selected: String;
-  I, Keep, Revision, PreviousTop: Integer;
-  Ids, Names: TStringList;
-Begin
-  Revision := MonitorSettingsRevision;
-  If ClientsLoaded And (ClientsRevision = Revision) Then
-    Exit;
-  ClientsRevision := Revision;
-  ClientsLoaded := True;
-  If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit;
-  Ids := TStringList.Create;
-  Names := TStringList.Create;
-  Try
-    For I := 0 To High(Settings.Clients) Do
-      Begin
-        Ids.Add(Settings.Clients[I].Id);
-        Line := Settings.Clients[I].Name;
-        If Line = '' Then
-          Line := Settings.Clients[I].Id;
-        Names.Add(Line);
-      End;
-    If (ClientIds.Text = Ids.Text) And (ClientList.Items.Text = Names.Text) Then
-      Exit;
-    Selected := SelectedClientId;
-    PreviousTop := ClientList.TopIndex;
-    ClientList.Items.BeginUpdate;
-    Try
-      ClientIds.Assign(Ids);
-      ClientList.Items.Assign(Names);
-      Keep := ClientIds.IndexOf(Selected);
-      ClientList.ItemIndex := Keep;
-      If ClientList.Count > 0 Then
-        ClientList.TopIndex := PreviousTop;
-    Finally
-      ClientList.Items.EndUpdate;
-    End;
-  Finally
-    Names.Free;
-    Ids.Free;
-  End;
-End;
-
 Procedure TAssistantMonitorForm.RefreshState;
 Var
-  Status, NoteError, Fingerprint, FingerprintError: String;
+  Status, Fingerprint, FingerprintError: String;
   Running: Boolean;
-  NoteSettings: TMonitorSettings;
 Begin
   Running := ListenerRunning;
   EnableAction.Enabled := Not Running;
@@ -295,8 +224,6 @@ Begin
     PairCodeEdit.Text := MonitorPairCodeText
   Else
     PairCodeEdit.Text := 'Generate a pairing code, then enter it on the phone. Codes expire after two minutes.';
-  RevokeAction.Enabled := SelectedClientId <> '';
-  RevokeAllAction.Enabled := ClientIds.Count > 0;
   AddressEdit.Enabled := Not Running;
   PortEdit.Enabled := Not Running;
   BindAllCheck.Enabled := Not Running;
@@ -310,42 +237,41 @@ Begin
   If Running Then
     Status := 'Listener listening' + LineEnding + 'Bound ' + MonitorHttpsAddress + ' port ' + IntToStr(MonitorHttpsPort)
   Else
-    Status := 'Listener stopped';
-  If Not LoadMonitorSettings(NoteSettings, NoteError) Then
-    Status := Status + LineEnding + NoteError
-  Else If NoteSettings.LegacyNote Then
-    Status := Status + LineEnding + MonitorLegacyPairingNote;
+    Begin
+      Status := 'Listener stopped';
+      If AssistantMonitorStartError <> '' Then
+        Status := Status + LineEnding + AssistantMonitorStartError;
+    End;
   StatusMemo.Text := Status;
 End;
 
 Procedure TAssistantMonitorForm.FormCreate(Sender: TObject);
-Var
-  ErrorText: String;
 Begin
-  ClientIds := TStringList.Create;
-  SettleLegacyMonitorPairings(ErrorText);
   LoadFields;
-  RefreshClients;
   RefreshState;
 End;
 
 Procedure TAssistantMonitorForm.FormShow(Sender: TObject);
+Var
+  Settings: TMonitorSettings;
+  ErrorText: String;
 Begin
   FillAddressChoices;
-  ClientsLoaded := False;
-  RefreshClients;
+  { Enabled is the user's intent. A rebuild that could not bind still retries here. }
+  If Not ListenerRunning Then
+    If LoadMonitorSettings(Settings, ErrorText) And Settings.Enabled Then
+      StartAssistantMonitorListener(ErrorText);
   RefreshState;
 End;
 
 Procedure TAssistantMonitorForm.FormClose(Sender: TObject; Var CloseAction: TCloseAction);
 Begin
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   CloseAction := caHide;
 End;
 
 Destructor TAssistantMonitorForm.Destroy;
 Begin
-  FreeAndNil(ClientIds);
   Inherited Destroy;
 End;
 
@@ -355,13 +281,14 @@ Var
 Begin
   If ListenerRunning Then
     Exit;
-  SaveFields(False);
+  { Store enabled before start. A failed bind must still be retried after the IDE restarts. }
+  SaveFields(True, True);
   If Not StartAssistantMonitorListener(ErrorText) Then
     Begin
-      ShowBindFailure(Trim(AddressEdit.Text), PortEdit.Value, ErrorText);
+      MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
+      RefreshState;
       Exit;
     End;
-  SaveFields(True);
   RefreshState;
 End;
 
@@ -374,7 +301,7 @@ Begin
   StatusTimer.Enabled := False;
   Try
     StopAssistantMonitorListener;
-    SaveFields(False);
+    SaveFields(True, False);
     WorkflowLogger.Info('AssistantMonitor', 'listen disabled');
   Finally
     RefreshState;
@@ -382,38 +309,12 @@ Begin
   End;
 End;
 
-Procedure TAssistantMonitorForm.RevokeActionExecute(Sender: TObject);
-Var
-  ClientId, ErrorText: String;
-Begin
-  ClientId := SelectedClientId;
-  If ClientId = '' Then
-    Exit;
-  If Not RevokeMonitorPairedClient(ClientId, ErrorText) Then
-    Begin
-      StatusMemo.Text := ErrorText;
-      Exit;
-    End;
-  RefreshClients;
-  RefreshState;
-End;
-
-Procedure TAssistantMonitorForm.RevokeAllActionExecute(Sender: TObject);
-Var
-  ErrorText: String;
-Begin
-  If Not RevokeAllMonitorPairedClients(ErrorText) Then
-    StatusMemo.Text := ErrorText;
-  RefreshClients;
-  RefreshState;
-End;
-
 Procedure TAssistantMonitorForm.RemoteApprovalCheckClick(Sender: TObject);
 Begin
   { LoadFields setting Checked fires this. The loaded value is not a user change. }
   If FieldsLoading Then
     Exit;
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   RefreshState;
 End;
 
@@ -422,17 +323,11 @@ Begin
   { LoadFields setting Checked fires this. The loaded value is not a user change. }
   If FieldsLoading Then
     Exit;
-  SaveFields(ListenerRunning);
+  SaveFields(False, False);
   RefreshState;
 End;
 
 Procedure TAssistantMonitorForm.StatusTimerTimer(Sender: TObject);
-Begin
-  RefreshClients;
-  RefreshState;
-End;
-
-Procedure TAssistantMonitorForm.ClientListClick(Sender: TObject);
 Begin
   RefreshState;
 End;

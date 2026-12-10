@@ -1,7 +1,8 @@
 package computing.michell.monitor.data
 
 /* Cache queries. Replace is by primary key. Lists come back in display order.
-   Retention runs in one transaction so a dropped conversation's images are
+   The configured-assistant queries return one endpoint. Retention runs in one
+   transaction for that endpoint only, so a dropped conversation's images are
    gone before the byte budget is applied. (c) 2026 Michell Computing.
 
    Sync updates an existing host or conversation with UPDATE. INSERT OR REPLACE
@@ -13,6 +14,8 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import kotlinx.coroutines.flow.Flow
+
+data class PlanChoiceRow(val path: String, val title: String)
 
 @Dao
 abstract class MonitorDao {
@@ -34,17 +37,20 @@ abstract class MonitorDao {
   @Query("SELECT * FROM conversation ORDER BY updatedAt, id")
   abstract fun conversations(): List<ConversationRow>
 
+  @Query("SELECT * FROM conversation WHERE host = :endpoint ORDER BY updatedAt, id")
+  abstract fun conversationsForAssistant(endpoint: String): List<ConversationRow>
+
   @Query("SELECT * FROM conversation ORDER BY updatedAt, id")
   abstract fun observeConversations(): Flow<List<ConversationRow>>
 
-  @Query("SELECT * FROM conversation WHERE id = :id")
-  abstract fun conversation(id: String): ConversationRow?
+  @Query("SELECT * FROM conversation WHERE host = :endpoint AND id = :id")
+  abstract fun conversation(endpoint: String, id: String): ConversationRow?
 
-  @Query("UPDATE conversation SET title = :title, etag = :etag, turnCount = :turnCount, current = :current, updatedAt = :updatedAt WHERE id = :id")
-  abstract fun updateConversation(id: String, title: String, etag: String, turnCount: Int, current: Boolean, updatedAt: Long)
+  @Query("UPDATE conversation SET title = :title, etag = :etag, turnCount = :turnCount WHERE host = :endpoint AND id = :id")
+  abstract fun updateConversation(endpoint: String, id: String, title: String, etag: String, turnCount: Int)
 
-  @Query("UPDATE conversation SET current = 0 WHERE host = :host AND id != :id")
-  abstract fun clearCurrentExcept(host: String, id: String)
+  @Query("UPDATE conversation SET current = (id = :id) WHERE host = :host AND current != (id = :id)")
+  abstract fun selectCurrentConversation(host: String, id: String)
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   abstract fun replaceTurn(row: TurnRow)
@@ -52,14 +58,23 @@ abstract class MonitorDao {
   @Query("SELECT * FROM turn WHERE conversationId = :conversationId ORDER BY turnIndex, id")
   abstract fun turns(conversationId: String): List<TurnRow>
 
+  @Query("SELECT * FROM turn WHERE host = :endpoint AND conversationId = :conversationId ORDER BY turnIndex, id")
+  abstract fun turnsForAssistant(endpoint: String, conversationId: String): List<TurnRow>
+
+  @Query("SELECT * FROM turn WHERE host = :endpoint ORDER BY createdAt, id")
+  abstract fun turnsForHost(endpoint: String): List<TurnRow>
+
   @Query("SELECT * FROM turn ORDER BY turnIndex, id")
   abstract fun observeTurns(): Flow<List<TurnRow>>
+
+  @Query("SELECT COUNT(*) FROM turn WHERE host = :endpoint AND conversationId = :conversationId AND outcome != :excludedOutcome")
+  abstract fun countStoredTurns(endpoint: String, conversationId: String, excludedOutcome: String): Int
 
   @Query("SELECT * FROM turn WHERE id = :id")
   abstract fun turn(id: String): TurnRow?
 
-  @Query("UPDATE turn SET turnIndex = :index, etag = :etag, prompt = :prompt, mode = :mode, createdAt = :createdAt, outcome = :outcome, duration = :duration, errorText = :errorText, clientCommandId = :clientCommandId WHERE id = :id")
-  abstract fun updateTurn(id: String, index: Int, etag: String, prompt: String, mode: String, createdAt: Long, outcome: String, duration: Int, errorText: String, clientCommandId: String)
+  @Query("UPDATE turn SET conversationId = :conversationId, turnIndex = :index, etag = :etag, prompt = :prompt, mode = :mode, createdAt = :createdAt, outcome = :outcome, duration = :duration, errorText = :errorText, clientCommandId = :clientCommandId WHERE id = :id")
+  abstract fun updateTurn(id: String, conversationId: String, index: Int, etag: String, prompt: String, mode: String, createdAt: Long, outcome: String, duration: Int, errorText: String, clientCommandId: String)
 
   @Query("DELETE FROM turn WHERE id = :id")
   abstract fun deleteTurn(id: String)
@@ -88,6 +103,15 @@ abstract class MonitorDao {
   @Query("SELECT * FROM image WHERE id = :id")
   abstract fun image(id: String): ImageRow?
 
+  @Query("SELECT * FROM image WHERE id IN (:ids)")
+  abstract fun imagesById(ids: List<String>): List<ImageRow>
+
+  @Query("SELECT * FROM image WHERE itemId = :itemId")
+  abstract fun imagesForItem(itemId: String): List<ImageRow>
+
+  @Query("SELECT image.* FROM image INNER JOIN turn ON turn.id = image.turnId WHERE turn.host = :endpoint AND turn.conversationId = :conversationId")
+  abstract fun imagesForConversation(endpoint: String, conversationId: String): List<ImageRow>
+
   @Query("SELECT * FROM image ORDER BY name, id")
   abstract fun imagesByName(): List<ImageRow>
 
@@ -97,11 +121,20 @@ abstract class MonitorDao {
   @Query("SELECT * FROM image ORDER BY modifiedAt, id")
   abstract fun images(): List<ImageRow>
 
+  @Query("SELECT image.id AS id, image.turnId AS turnId, image.itemId AS itemId, image.name AS name, image.size AS size, image.localPath AS localPath, image.modifiedAt AS modifiedAt FROM image INNER JOIN turn ON turn.id = image.turnId WHERE turn.host = :endpoint ORDER BY image.modifiedAt, image.id")
+  abstract fun imagesForAssistant(endpoint: String): List<ImageRow>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   abstract fun replacePlan(row: PlanCacheRow)
 
   @Query("SELECT * FROM plan ORDER BY path, host")
   abstract fun plans(): List<PlanCacheRow>
+
+  @Query("SELECT * FROM plan WHERE host = :endpoint ORDER BY path")
+  abstract fun plansForAssistant(endpoint: String): List<PlanCacheRow>
+
+  @Query("SELECT path, title FROM plan WHERE host = :endpoint AND path != :excludedPath ORDER BY path")
+  abstract fun planChoicesForAssistant(endpoint: String, excludedPath: String): List<PlanChoiceRow>
 
   @Query("SELECT * FROM plan ORDER BY path, host")
   abstract fun observePlans(): Flow<List<PlanCacheRow>>
@@ -115,6 +148,9 @@ abstract class MonitorDao {
   @Query("SELECT * FROM outbox ORDER BY createdAt, commandId")
   abstract fun outbox(): List<OutboxRow>
 
+  @Query("SELECT * FROM outbox WHERE host = :endpoint ORDER BY createdAt, commandId")
+  abstract fun outboxForAssistant(endpoint: String): List<OutboxRow>
+
   @Query("SELECT * FROM outbox ORDER BY createdAt, commandId")
   abstract fun observeOutbox(): Flow<List<OutboxRow>>
 
@@ -124,21 +160,25 @@ abstract class MonitorDao {
   @Query("DELETE FROM outbox WHERE commandId = :id")
   abstract fun deleteOutbox(id: String)
 
-  @Query("DELETE FROM conversation WHERE id IN (:ids)")
-  abstract fun deleteConversations(ids: List<String>)
+  @Query("DELETE FROM conversation WHERE host = :endpoint AND id IN (:ids)")
+  abstract fun deleteConversations(endpoint: String, ids: List<String>)
 
   @Query("DELETE FROM image WHERE id IN (:ids)")
   abstract fun deleteImages(ids: List<String>)
 
   @Transaction
-  open fun retain(limits: RetentionLimits): RetentionRemoval {
-    val droppedConversations = conversationsToDrop(conversations(), limits.conversationCap)
-    val conversationIds = droppedConversations.map { it.id }
-    if (conversationIds.isNotEmpty()) deleteConversations(conversationIds)
-    val droppedImages = imagesToDrop(images(), limits.imageBudgetBytes)
+  open fun retain(endpoint: String, limits: RetentionLimits): RetentionRemoval {
+    val droppedConversations = conversationsToDrop(conversationsForAssistant(endpoint), limits.conversationCap, endpoint)
+    val conversationIds = droppedConversations.map { it.id }.toSet()
+    val conversationImages = if (conversationIds.isEmpty()) emptyList() else images().filter { image ->
+      val owner = turn(image.turnId)
+      owner != null && owner.host == endpoint && owner.conversationId in conversationIds
+    }
+    if (conversationIds.isNotEmpty()) deleteConversations(endpoint, conversationIds.toList())
+    val droppedImages = imagesToDrop(imagesForAssistant(endpoint), limits.imageBudgetBytes)
     val imageIds = droppedImages.map { it.id }
     if (imageIds.isNotEmpty()) deleteImages(imageIds)
-    return RetentionRemoval(droppedConversations, droppedImages)
+    return RetentionRemoval(droppedConversations, conversationImages + droppedImages)
   }
 
   @Transaction

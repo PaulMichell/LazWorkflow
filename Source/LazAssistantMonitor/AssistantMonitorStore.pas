@@ -3,7 +3,9 @@ Unit AssistantMonitorStore;
 { Thread-safe reader for monitor conversation files (c) 2026 Michell Computing.
 
   Reads conversation.jsonl and conversation-*.jsonl with a shared lock so the IDE
-  can append while a phone reads. Parsed turns are cached by content etag.
+  can append while a phone reads. Each read keeps the project directory it
+  started with. Parsed turns are cached by content etag and are not freed while
+  another read is still serialising them. An incomplete line is skipped.
   Archived conversations are read from their archive files and are not loaded
   into the form. A live turn is served from the published snapshot. }
 
@@ -23,30 +25,42 @@ Const
 
 Procedure SetMonitorStoreRoot(Const Root: String);
 Function MonitorAssistantDirectory: String;
+Function FindMonitorArchiveId(Const ConversationId: String; Out ArchiveId: String): Boolean;
 Function ServeMonitorRead(Const Path, Uri, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
 
 Implementation
 
 Uses
   Classes, SyncObjs, LazFileUtils, fpjson, jsonparser, AssistantPlanDocument, AssistantProjectPaths,
-  AssistantConversation, AssistantMonitorSnapshot;
+  AssistantConversation, AssistantMonitorSnapshot, AssistantMonitorCodec;
 
 Type
+  TStoredImage = Record
+    Id, Name: String;
+  End;
+
   TStoredItem = Record
-    Id, Kind, State: String;
+    Id, Kind, State, Title, ToolName: String;
     Revision: QWord;
+    DurationMs: Integer;
     Body: AnsiString;
+    Images: Array Of TStoredImage;
   End;
 
   TCachedTurn = Class
-    ETag, Id, Mode, Prompt, Thinking, Response, CreatedAt, ErrorText: String;
+    ETag, Id, Mode, Prompt, Thinking, Response, CreatedAt, ErrorText, ClientCommandId: String;
     Items: Array Of TStoredItem;
+    Users: Integer;
+    Detached: Boolean;
   End;
 
 Var
   StoreLock: TRTLCriticalSection;
   StoreRoot: String;
   TurnCache: TList;
+
+ThreadVar
+  RequestDirectory: String;
 
 Function HashText(Const Text: AnsiString): String;
 Var
@@ -110,14 +124,30 @@ Begin
     End;
 End;
 
-Function StoreDirectory: String;
+Function CapturedDirectory: String;
+Var
+  Root: String;
 Begin
-  If StoreRoot <> '' Then
-    Result := IncludeTrailingPathDelimiter(StoreRoot) + AssistantStoreFolderName + PathDelim
+  EnterCriticalSection(StoreLock);
+  Try
+    Root := StoreRoot;
+  Finally
+    LeaveCriticalSection(StoreLock);
+  End;
+  If Root <> '' Then
+    Result := IncludeTrailingPathDelimiter(Root) + AssistantStoreFolderName + PathDelim
   Else If Assigned(ProjectAssistantConversation) And (ProjectAssistantConversation.ProjectRoot <> '') Then
     Result := ProjectAssistantConversation.AssistantDirectory
   Else
     Result := '';
+End;
+
+Function StoreDirectory: String;
+Begin
+  If RequestDirectory <> '' Then
+    Result := RequestDirectory
+  Else
+    Result := CapturedDirectory;
 End;
 
 Function ReadSharedText(Const Path: String; Out Text: AnsiString): Boolean;
@@ -156,6 +186,35 @@ Begin
     Dec(Result);
 End;
 
+Function JsonLineComplete(Const Line: String): Boolean;
+Var
+  Data: TJSONData;
+Begin
+  Result := False;
+  If Line = '' Then
+    Exit;
+  Data := Nil;
+  Try
+    Data := GetJSON(Line);
+    Result := Data Is TJSONObject;
+  Except
+    Result := False;
+  End;
+  Data.Free;
+End;
+
+Procedure DropIncompleteLines(Lines: TStringList);
+Var
+  Index: Integer;
+Begin
+  Index := 0;
+  While Index < Lines.Count Do
+    If Not JsonLineComplete(Lines[Index]) Then
+      Lines.Delete(Index)
+    Else
+      Inc(Index);
+End;
+
 Procedure SplitLines(Const Text: AnsiString; Lines: TStringList);
 Var
   StartAt, Index: Integer;
@@ -181,6 +240,7 @@ Begin
       If Trim(Line) <> '' Then
         Lines.Add(Line);
     End;
+  DropIncompleteLines(Lines);
 End;
 
 Function ItemStateOf(Obj: TJSONObject): String;
@@ -194,6 +254,75 @@ Begin
     Result := 'failed'
   Else
     Result := 'done';
+End;
+
+Procedure ReadItemImages(Obj: TJSONObject; Var Item: TStoredItem);
+Var
+  Data: TJSONData;
+  Arr: TJSONArray;
+  ImageObj: TJSONObject;
+  Index, Count: Integer;
+Begin
+  SetLength(Item.Images, 0);
+  Data := Obj.Find('images');
+  If Not (Data Is TJSONArray) Then
+    Exit;
+  Arr := TJSONArray(Data);
+  SetLength(Item.Images, Arr.Count);
+  Count := 0;
+  For Index := 0 To Arr.Count - 1 Do
+    If Arr.Items[Index] Is TJSONObject Then
+      Begin
+        ImageObj := TJSONObject(Arr.Items[Index]);
+        Item.Images[Count].Id := ImageObj.Get('id', '');
+        Item.Images[Count].Name := ImageObj.Get('name', '');
+        If Item.Images[Count].Id <> '' Then
+          Inc(Count);
+      End;
+  SetLength(Item.Images, Count);
+End;
+
+Procedure FillItem(Var Item: TStoredItem; Obj: TJSONObject);
+Begin
+  Item.Id := Obj.Get('id', '');
+  Item.Kind := Obj.Get('kind', '');
+  Item.State := ItemStateOf(Obj);
+  Item.Title := Obj.Get('title', '');
+  Item.ToolName := Obj.Get('tool_name', '');
+  If Item.ToolName = '' Then
+    Item.ToolName := Obj.Get('tool', '');
+  Item.Revision := QWord(Obj.Get('rev', 0));
+  If Obj.Get('revision', 0) <> 0 Then
+    Item.Revision := QWord(Obj.Get('revision', 0));
+  Item.DurationMs := Obj.Get('duration_ms', 0);
+  Item.Body := Obj.Get('body', '');
+  ReadItemImages(Obj, Item);
+End;
+
+Function HasItemKind(Turn: TCachedTurn; Const Kind: String): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := False;
+  For Index := 0 To High(Turn.Items) Do
+    If SameText(Turn.Items[Index].Kind, Kind) Then
+      Exit(True);
+End;
+
+Procedure AppendTextItem(Turn: TCachedTurn; Const Kind, Text: String);
+Var
+  Count: Integer;
+Begin
+  If Trim(Text) = '' Then
+    Exit;
+  If HasItemKind(Turn, Kind) Then
+    Exit;
+  Count := Length(Turn.Items);
+  SetLength(Turn.Items, Count + 1);
+  Turn.Items[Count].Id := Turn.Id + '#' + Kind;
+  Turn.Items[Count].Kind := Kind;
+  Turn.Items[Count].State := 'done';
+  Turn.Items[Count].Body := Text;
 End;
 
 Procedure ParseItems(Turn: TCachedTurn; Const TraceJson: String);
@@ -218,13 +347,7 @@ Begin
       If Arr.Items[Index] Is TJSONObject Then
         Begin
           Obj := TJSONObject(Arr.Items[Index]);
-          Turn.Items[Count].Id := Obj.Get('id', '');
-          Turn.Items[Count].Kind := Obj.Get('kind', '');
-          Turn.Items[Count].State := ItemStateOf(Obj);
-          Turn.Items[Count].Revision := QWord(Obj.Get('rev', 0));
-          If Obj.Get('revision', 0) <> 0 Then
-            Turn.Items[Count].Revision := QWord(Obj.Get('revision', 0));
-          Turn.Items[Count].Body := Obj.Get('body', '');
+          FillItem(Turn.Items[Count], Obj);
           If Turn.Items[Count].Id <> '' Then
             Inc(Count);
         End;
@@ -253,10 +376,18 @@ Begin
         Result.Prompt := Obj.Get('prompt', '');
         Result.Thinking := Obj.Get('thinking', '');
         Result.Response := Obj.Get('response', '');
+        If Result.Response = '' Then
+          Result.Response := Obj.Get('answer', '');
         Result.CreatedAt := Obj.Get('created_at', '');
         Result.ErrorText := Obj.Get('error', '');
+        Result.ClientCommandId := Obj.Get('client_command_id', '');
         If Assigned(Obj.Find('trace')) Then
-          ParseItems(Result, Obj.Find('trace').AsJSON);
+          ParseItems(Result, Obj.Find('trace').AsJSON)
+        Else If Obj.Find('items') Is TJSONArray Then
+          ParseItems(Result, Obj.Find('items').AsJSON);
+        { Older lines keep the answer on the turn, not in a trace item. }
+        AppendTextItem(Result, 'thinking', Result.Thinking);
+        AppendTextItem(Result, 'answer', Result.Response);
       End;
   Except
     Result.Id := '';
@@ -278,22 +409,44 @@ Begin
       End;
 End;
 
-Function CachedTurnForLine(Const Line: String): TCachedTurn;
+Procedure ReleaseTurn(Turn: TCachedTurn);
+Begin
+  If Not Assigned(Turn) Then
+    Exit;
+  EnterCriticalSection(StoreLock);
+  Try
+    If Turn.Users > 0 Then
+      Dec(Turn.Users);
+    If (Turn.Users = 0) And Turn.Detached Then
+      Turn.Free;
+  Finally
+    LeaveCriticalSection(StoreLock);
+  End;
+End;
+
+Function AcquireTurn(Const Line: String): TCachedTurn;
 Var
   ETag: String;
+  Oldest: TCachedTurn;
 Begin
   ETag := HashText(Line);
   EnterCriticalSection(StoreLock);
   Try
     Result := CacheFind(ETag);
-    If Assigned(Result) Then
-      Exit;
-    Result := ParseTurn(Line, ETag);
-    TurnCache.Insert(0, Result);
+    If Not Assigned(Result) Then
+      Begin
+        Result := ParseTurn(Line, ETag);
+        TurnCache.Insert(0, Result);
+      End;
+    Inc(Result.Users);
     While TurnCache.Count > MonitorTurnCacheLimit Do
       Begin
-        TCachedTurn(TurnCache[TurnCache.Count - 1]).Free;
+        Oldest := TCachedTurn(TurnCache[TurnCache.Count - 1]);
         TurnCache.Delete(TurnCache.Count - 1);
+        If Oldest.Users = 0 Then
+          Oldest.Free
+        Else
+          Oldest.Detached := True;
       End;
   Finally
     LeaveCriticalSection(StoreLock);
@@ -314,13 +467,31 @@ End;
 Procedure AddItemJson(Arr: TJSONArray; Const Item: TStoredItem; WithBody: Boolean);
 Var
   Obj: TJSONObject;
+  Images: TJSONArray;
+  ImageObj: TJSONObject;
+  Index: Integer;
 Begin
   Obj := TJSONObject.Create;
   Obj.Add('id', Item.Id);
   Obj.Add('kind', Item.Kind);
   Obj.Add('state', Item.State);
+  Obj.Add('title', Item.Title);
+  Obj.Add('tool_name', Item.ToolName);
   Obj.Add('rev', Item.Revision);
+  Obj.Add('duration_ms', Item.DurationMs);
   Obj.Add('bytes', Length(Item.Body));
+  If Length(Item.Images) > 0 Then
+    Begin
+      Images := TJSONArray.Create;
+      For Index := 0 To High(Item.Images) Do
+        Begin
+          ImageObj := TJSONObject.Create;
+          ImageObj.Add('id', Item.Images[Index].Id);
+          ImageObj.Add('name', Item.Images[Index].Name);
+          Images.Add(ImageObj);
+        End;
+      Obj.Add('images', Images);
+    End;
   If WithBody Then
     Obj.Add('body', String(Item.Body));
   Arr.Add(Obj);
@@ -337,6 +508,7 @@ Begin
   Result.Add('live', False);
   Result.Add('mode', Turn.Mode);
   Result.Add('prompt', Turn.Prompt);
+  Result.Add('client_command_id', Turn.ClientCommandId);
   Result.Add('created_at', Turn.CreatedAt);
   Result.Add('error', Turn.ErrorText);
   Items := TJSONArray.Create;
@@ -418,7 +590,7 @@ Begin
     Result := '';
 End;
 
-Function FindConversationFile(Const ConversationId: String; Out JsonlPath, ETag: String): Boolean;
+Function FindConversationFile(Const ConversationId: String; Out JsonlPath, ETag: String; ReadValidator: Boolean = True): Boolean;
 Var
   Dir: String;
   Names: TStringList;
@@ -436,7 +608,7 @@ Begin
       If SameText(ReadIdentityId(IdentityFor(Dir, Names[Index])), ConversationId) Then
         Begin
           JsonlPath := Dir + Names[Index];
-          If ReadSharedText(JsonlPath, Text) Then
+          If ReadValidator And ReadSharedText(JsonlPath, Text) Then
             ETag := HashText(Text);
           Result := True;
           Exit;
@@ -444,6 +616,22 @@ Begin
   Finally
     Names.Free;
   End;
+End;
+
+Function FindMonitorArchiveId(Const ConversationId: String; Out ArchiveId: String): Boolean;
+Const
+  ArchivePrefix = 'conversation-';
+Var
+  JsonlPath, ETag, Stem: String;
+Begin
+  ArchiveId := '';
+  If Not MonitorConversationIdIsValid(ConversationId) Or
+    Not FindConversationFile(ConversationId, JsonlPath, ETag, False) Then
+    Exit(False);
+  Stem := ChangeFileExt(ExtractFileName(JsonlPath), '');
+  If SameText(Copy(Stem, 1, Length(ArchivePrefix)), ArchivePrefix) Then
+    ArchiveId := Copy(Stem, Length(ArchivePrefix) + 1, MaxInt);
+  Result := (ArchiveId <> '') Or SameText(Stem, 'conversation');
 End;
 
 Function LoadTurns(Const JsonlPath: String; Lines: TStringList): String;
@@ -467,7 +655,7 @@ Var
   Obj: TJSONObject;
   Data: TJSONData;
   Text: AnsiString;
-  Id, Title, Created, Joined: String;
+  Id, Title, Created: String;
 Begin
   Result := True;
   Dir := StoreDirectory;
@@ -476,24 +664,7 @@ Begin
   Arr := TJSONArray.Create;
   Try
     ListConversationFiles(Names);
-    Joined := '';
-    For Index := 0 To Names.Count - 1 Do
-      Begin
-        Id := ReadIdentityId(IdentityFor(Dir, Names[Index]));
-        If Id = '' Then
-          Continue;
-        If Not ReadSharedText(Dir + Names[Index], Text) Then
-          Continue;
-        Joined := Joined + HashText(Text) + #10;
-      End;
-    ETag := HashText(Joined);
-    If (IfNoneMatch <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
-      Begin
-        Status := 304;
-        Body := '';
-        Exit;
-      End;
-    For Index := 0 To Names.Count - 1 Do
+     For Index := 0 To Names.Count - 1 Do
       Begin
         Id := ReadIdentityId(IdentityFor(Dir, Names[Index]));
         If Id = '' Then
@@ -525,8 +696,15 @@ Begin
         Obj.Add('current', SameText(Names[Index], 'conversation.jsonl'));
         Arr.Add(Obj);
       End;
-    Status := 200;
     Body := Arr.AsJSON;
+    ETag := HashText(Body);
+    If (IfNoneMatch <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
+      Begin
+        Status := 304;
+        Body := '';
+      End
+    Else
+      Status := 200;
   Finally
     Arr.Free;
     Lines.Free;
@@ -576,15 +754,19 @@ Begin
       Root.Add('from', FromIndex);
       For Index := FromIndex To Lines.Count - 1 Do
         Begin
-          Cached := CachedTurnForLine(Lines[Index]);
-          If (Turns.Count > 0) And (Used + TurnBytes(Cached) > Limit) Then
-            Begin
-              NextIndex := Index;
-              Break;
-            End;
-          Inc(Used, TurnBytes(Cached));
-          Turns.Add(TurnJson(Cached, True));
-          NextIndex := Index + 1;
+          Cached := AcquireTurn(Lines[Index]);
+          Try
+            If (Turns.Count > 0) And (Used + TurnBytes(Cached) > Limit) Then
+              Begin
+                NextIndex := Index;
+                Break;
+              End;
+            Inc(Used, TurnBytes(Cached));
+            Turns.Add(TurnJson(Cached, True));
+            NextIndex := Index + 1;
+          Finally
+            ReleaseTurn(Cached);
+          End;
         End;
       Root.Add('turns', Turns);
       If NextIndex >= Lines.Count Then
@@ -624,20 +806,44 @@ Begin
         SplitLines(Text, Lines);
         For LineIndex := 0 To Lines.Count - 1 Do
           Begin
-            Cached := CachedTurnForLine(Lines[LineIndex]);
-            If Cached.Id = TurnId Then
-              Begin
-                Line := Lines[LineIndex];
-                ETag := Cached.ETag;
-                Result := True;
-                Exit;
-              End;
+            Cached := AcquireTurn(Lines[LineIndex]);
+            Try
+              If Cached.Id = TurnId Then
+                Begin
+                  Line := Lines[LineIndex];
+                  ETag := Cached.ETag;
+                  Result := True;
+                  Exit;
+                End;
+            Finally
+              ReleaseTurn(Cached);
+            End;
           End;
       End;
   Finally
     Lines.Free;
     Names.Free;
   End;
+End;
+
+Procedure CopySnapshotItem(Const Source: TMonitorSnapshotItem; Var Item: TStoredItem);
+Var
+  Index: Integer;
+Begin
+  Item.Id := String(Source.Id);
+  Item.Kind := String(Source.Kind);
+  Item.State := String(Source.State);
+  Item.Title := String(Source.Title);
+  Item.ToolName := String(Source.ToolName);
+  Item.Revision := Source.Revision;
+  Item.DurationMs := Source.DurationMs;
+  Item.Body := Source.Body;
+  SetLength(Item.Images, Length(Source.Images));
+  For Index := 0 To High(Source.Images) Do
+    Begin
+      Item.Images[Index].Id := String(Source.Images[Index].Id);
+      Item.Images[Index].Name := String(Source.Images[Index].Name);
+    End;
 End;
 
 Function LiveTurnJson(Const TurnId: String; WithBodies: Boolean; Out Found: Boolean): TJSONObject;
@@ -660,14 +866,13 @@ Begin
     Result.Add('id', String(Snap.LiveTurnId));
     Result.Add('live', True);
     Result.Add('mode', String(Snap.Mode));
+    Result.Add('prompt', String(Snap.Prompt));
+    Result.Add('client_command_id', String(Snap.ClientCommandId));
     Items := TJSONArray.Create;
+    Item := Default(TStoredItem);
     For Index := 0 To High(Snap.Items) Do
       Begin
-        Item.Id := Snap.Items[Index].Id;
-        Item.Kind := Snap.Items[Index].Kind;
-        Item.State := Snap.Items[Index].State;
-        Item.Revision := Snap.Items[Index].Revision;
-        Item.Body := Snap.Items[Index].Body;
+        CopySnapshotItem(Snap.Items[Index], Item);
         AddItemJson(Items, Item, WithBodies);
       End;
     Result.Add('items', Items);
@@ -681,6 +886,7 @@ Function ServeOneTurn(Const TurnId: String; WithBodies: Boolean; Const IfNoneMat
 Var
   Line: String;
   Live, Obj: TJSONObject;
+  Cached: TCachedTurn;
   Found: Boolean;
 Begin
   Result := True;
@@ -705,7 +911,12 @@ Begin
       Body := '';
       Exit;
     End;
-  Obj := TurnJson(CachedTurnForLine(Line), WithBodies);
+  Cached := AcquireTurn(Line);
+  Try
+    Obj := TurnJson(Cached, WithBodies);
+  Finally
+    ReleaseTurn(Cached);
+  End;
   Try
     Status := 200;
     Body := Obj.AsJSON;
@@ -734,11 +945,7 @@ Begin
           For ItemIndex := 0 To High(Snap.Items) Do
             If Snap.Items[ItemIndex].Id = ItemId Then
               Begin
-                Item.Id := Snap.Items[ItemIndex].Id;
-                Item.Kind := Snap.Items[ItemIndex].Kind;
-                Item.State := Snap.Items[ItemIndex].State;
-                Item.Revision := Snap.Items[ItemIndex].Revision;
-                Item.Body := Snap.Items[ItemIndex].Body;
+                CopySnapshotItem(Snap.Items[ItemIndex], Item);
                 Found := True;
                 Exit;
               End;
@@ -758,14 +965,18 @@ Begin
         SplitLines(Text, Lines);
         For LineIndex := 0 To Lines.Count - 1 Do
           Begin
-            Cached := CachedTurnForLine(Lines[LineIndex]);
-            For ItemIndex := 0 To High(Cached.Items) Do
-              If Cached.Items[ItemIndex].Id = ItemId Then
-                Begin
-                  Item := Cached.Items[ItemIndex];
-                  Found := True;
-                  Exit;
-                End;
+            Cached := AcquireTurn(Lines[LineIndex]);
+            Try
+              For ItemIndex := 0 To High(Cached.Items) Do
+                If Cached.Items[ItemIndex].Id = ItemId Then
+                  Begin
+                    Item := Cached.Items[ItemIndex];
+                    Found := True;
+                    Exit;
+                  End;
+            Finally
+              ReleaseTurn(Cached);
+            End;
           End;
       End;
   Finally
@@ -835,15 +1046,80 @@ Begin
     Result := Copy(Path, Length(Prefix) + 1, Length(Path) - Length(Prefix) - Length(Suffix));
 End;
 
+Function ServePlanRoute(Const Path, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
+Var
+  Snap: TMonitorSnapshot;
+  Rows, Items: String;
+Begin
+  Result := False;
+  Status := 404;
+  ETag := '';
+  Body := '';
+  Snap := PublishedMonitorSnapshot;
+  If Not Assigned(Snap) Then
+    Exit;
+  Try
+    If SameText(Path, '/v4/plan/document') Then
+      Begin
+        Body := String(Snap.PlanDocument);
+        If Body = '' Then
+          Exit;
+        Status := 200;
+        ETag := String(Snap.PlanEtag);
+        Exit(True);
+      End;
+    If SameText(Path, '/v4/plans') Then
+      Begin
+        Items := String(Snap.PlansJson);
+        If Items = '' Then
+          Items := '[]';
+        Status := 200;
+        Body := MonitorChoiceListJson('plans', Items);
+        Exit(True);
+      End;
+    If SameText(Path, '/v4/tasks') Then
+      Begin
+        Items := String(Snap.TasksJson);
+        If Items = '' Then
+          Items := '[]';
+        Status := 200;
+        Body := MonitorChoiceListJson('tasks', Items);
+        Exit(True);
+      End;
+    ETag := String(Snap.PlanEtag);
+    If (IfNoneMatch <> '') And (ETag <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
+      Begin
+        Status := 304;
+        Body := '';
+        Exit(True);
+      End;
+    If Snap.PlanPath = '' Then
+      Exit;
+    Rows := String(Snap.PlanRowsJson);
+    If Rows = '' Then
+      Rows := '[]';
+    Status := 200;
+    Body := MonitorPlanJson(String(Snap.PlanPath), String(Snap.PlanTitle), ETag, Snap.PlanItemRunning, Rows);
+    Result := True;
+  Finally
+    Snap.Release;
+  End;
+End;
+
 Function ServeMonitorRead(Const Path, Uri, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
 Var
   Id: String;
   FromIndex, MaxBytes, FromByte: Integer;
   Bodies: Boolean;
 Begin
+  RequestDirectory := CapturedDirectory;
+  Try
   Status := 404;
   ETag := '';
   Body := '';
+  If SameText(Path, '/v4/plan') Or SameText(Path, '/v4/plan/document') Or SameText(Path, '/v4/plans') Or
+    SameText(Path, '/v4/tasks') Then
+    Exit(ServePlanRoute(Path, IfNoneMatch, Status, ETag, Body));
   If SameText(Path, '/v4/conversations') Then
     Exit(ServeConversations(IfNoneMatch, Status, ETag, Body));
   Id := PathId(Path, '/v4/conversations/', '/turns');
@@ -866,6 +1142,9 @@ Begin
       Exit(ServeItem(Id, FromByte, QueryValue(Uri, 'check'), Status, ETag, Body));
     End;
   Result := False;
+  Finally
+    RequestDirectory := '';
+  End;
 End;
 
 Function MonitorAssistantDirectory: String;

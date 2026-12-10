@@ -34,8 +34,10 @@ Type
     Function BuildCommunication: String;
     Function BuildFormatting: String;
     Function BuildModeOverlay(Mode: TAssistantMode; Const ActivePlanRel: String; OfferSubagents: Boolean): String;
-    Function AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String): String;
-    Function BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings): String;
+    { BodyBudget is the most body text to attach, in bytes; 0 attaches every tagged body. A body over the budget is
+      named instead, with a call to load it through read_skill. }
+    Function AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String; BodyBudget: Integer = 0): String;
+    Function BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings; BodyBudget: Integer = 0): String;
     Function BuildProjectRules(Const ProjectRoot: String): String;
     Function BuildUserInfo(Const ProjectRoot: String): String;
     Function AttachSkillBody(Const SkillName, ProjectRoot, Reason: String): String;
@@ -44,8 +46,10 @@ Type
   Public
     Constructor Create;
     Destructor Destroy; Override;
+    { SkillBodyBudget limits the tagged skill bodies attached outside Chat (see AttachTaggedSkills). Chat has no
+      read_skill, so its tagged bodies are always attached. }
     Function BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot, ActivePlanRel: String;
-      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True): String;
+      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True; SkillBodyBudget: Integer = 0): String;
     Procedure ClearTurnTodos;
     Function TodoCount: Integer;
     Function TodoItem(Index: Integer): TAssistantTodoItem;
@@ -70,8 +74,8 @@ Function ClaudeHarnessPrompt(Mode: TAssistantMode): String;
 Implementation
 
 Uses
-  LazFileUtils, fpjson, jsonparser, WorkflowLog, LazIDEIntf, SrcEditorIntf, LCLVersion, AssistantPlan,
-  AssistantConnections, AssistantConfig, AssistantTools;
+  LazFileUtils, fpjson, jsonparser, WorkflowLog, LCLVersion, AssistantPlan,
+  AssistantConnections, AssistantConfig, AssistantTools, AssistantCapabilities;
 
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
 Var
@@ -115,7 +119,9 @@ Begin
       Root := ProjectAssistantConversation.ProjectRoot;
     PlanRel := GetActivePlanRelativePath;
     If Assigned(WorkflowAssistantHarness) Then
-      Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, False, False);
+      { The budget is the backend's own (AssistantClaudeBackend): a larger tagged body is loaded with read_skill. }
+      Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, False, False,
+        AssistantSkillBodyBudget('claude'));
   Finally
     Names.Free;
   End;
@@ -181,9 +187,13 @@ Begin
     'Never create probe files just to test permissions. Attempt only the real authorized operation; if the required tool is absent or denied, ' +
     'identify it and the affected operation without extending that limitation to unrelated tools.' + LineEnding +
     'Use `grep` / `search_in_project` before a stack of `read_file` calls. Page large files with start_line/end_line.' + LineEnding +
+    'Do not read a tool''s source to learn its schema. The offered schema is the contract. Call the tool. ' +
+    'Do not repeat a grep or read_file whose result is already in the history. ' +
+    'If the remaining work is a Git commit, call run_git; do not open AssistantGit.pas.' + LineEnding +
     '`replace_in_file` needs an exact unique old_text match. Prefer small surgical hunks.' + LineEnding +
     '`run_compile` is a cancellable lazbuild. It does not run the IDE Messages build, because that build cannot be stopped.' + LineEnding +
-    'Use `read_skill` to load a catalogued SKILL.md. Use `todo_write` for the current Build turn''s short checklist.' + LineEnding;
+    'Use `read_skill` to load a catalogued SKILL.md that is not already attached. ' +
+    'Use `todo_write` for the current Build turn''s short checklist.' + LineEnding;
   If OfferSubagents Then
     Result := Result +
       'Use `spawn_subagent` for parallel explore or Pascal review lenses (depth 1, at most 3 live at once; extras wait). ' +
@@ -241,8 +251,8 @@ Begin
         'Images use `write_image`. Other documents (.html, .txt, .svg, and the same family) use `write_file` / `replace_in_file`.' + LineEnding +
         'Do not use the assistant plan format, the plan identity line, or Status lines.' + LineEnding +
         'Do not call `set_active_plan`. Do not edit source (.pas/.lfm). Do not write the active plan.' + LineEnding +
-        'Current document: **' + GetDocumentRelativePath + '**. ' +
-        'If that is empty, the turn directive names a new Documents/Report file.' + LineEnding +
+        'The current document path is named in this turn''s directive, not in these instructions. ' +
+        'If that path is empty, the directive names a new Documents/Report file.' + LineEnding +
         'Chat is a short summary. The Markdown file is the source of truth when you produce or revise a document.';
     amPlan:
       Result := Result +
@@ -312,10 +322,11 @@ Begin
     '----- end skill: ' + SkillName + ' -----';
 End;
 
-Function TAssistantHarness.AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String): String;
+Function TAssistantHarness.AttachTaggedSkills(SkillNames: TStrings; Const ProjectRoot: String;
+  BodyBudget: Integer): String;
 Var
   Bodies, Seen, Names: TStringList;
-  I: Integer;
+  I, Used: Integer;
   Name, Body: String;
 Begin
   Result := '';
@@ -330,6 +341,7 @@ Begin
     Names.AddStrings(SkillNames);
     { Leave a user-level BEHAVE copy on disk. Do not attach it beside the replacement. }
     OmitRetiredBehaviourGuide(Names);
+    Used := 0;
     For I := 0 To Names.Count - 1 Do
       Begin
         Name := Trim(Names[I]);
@@ -338,8 +350,19 @@ Begin
         Seen.Add(Name);
         Body := AttachSkillBody(Name, ProjectRoot,
           'Tagged for this mode. Follow it when the work matches this skill.');
-        If Body <> '' Then
-          Bodies.Add(Body);
+        If Body = '' Then
+          Continue;
+        If (BodyBudget > 0) And (Used + Length(Body) > BodyBudget) Then
+          Begin
+            { Named, not dropped: the model still knows the skill applies and loads it before that work. }
+            Bodies.Add('----- skill not attached: ' + Name + ' -----' + LineEnding +
+              'Tagged for this mode. Its body (' + IntToStr((Length(Body) + 1023) Div 1024) +
+              ' KB) is not attached, to keep this prompt small. Before work this skill covers, call `read_skill` ' +
+              'with name "' + Name + '" and follow it.');
+            Continue;
+          End;
+        Inc(Used, Length(Body));
+        Bodies.Add(Body);
       End;
     Result := Trim(Bodies.Text);
   Finally
@@ -349,7 +372,8 @@ Begin
   End;
 End;
 
-Function TAssistantHarness.BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings): String;
+Function TAssistantHarness.BuildSkillsSection(Const ProjectRoot: String; SkillNames: TStrings;
+  BodyBudget: Integer): String;
 Var
   Bodies: TStringList;
   Tagged: String;
@@ -357,9 +381,10 @@ Begin
   Bodies := TStringList.Create;
   Try
     Bodies.Add('<skills>');
-    Bodies.Add('Catalog (name + description + when-to-use). Load a body with `read_skill` when you need it.');
+    Bodies.Add('Catalog (name + description + when-to-use). A body already attached in this section is loaded; ' +
+      'do not call `read_skill` for that name. Load any other catalogued body with `read_skill` when you need it.');
     Bodies.Add(SkillCatalogText);
-    Tagged := AttachTaggedSkills(SkillNames, ProjectRoot);
+    Tagged := AttachTaggedSkills(SkillNames, ProjectRoot, BodyBudget);
     If Tagged <> '' Then
       Bodies.Add(Tagged);
     Bodies.Add('</skills>');
@@ -408,19 +433,19 @@ End;
 
 Function TAssistantHarness.BuildUserInfo(Const ProjectRoot: String): String;
 Var
-  OSName, ActiveFile, Ver: String;
+  OSName, Ver: String;
 Begin
+  { Active editor, cursor and buffer text are turn-specific. They stay on the current user
+    message, not in this prefix, so an editor switch does not invalidate a warm cache. }
   OSName := {$I %FPCTARGETOS%};
-  ActiveFile := '(none)';
   Ver := 'FPC ' + {$I %FPCVERSION%} + '; LCL ' + lcl_version;
-  If Assigned(SourceEditorManagerIntf) And Assigned(SourceEditorManagerIntf.ActiveEditor) Then
-    ActiveFile := SourceEditorManagerIntf.ActiveEditor.FileName;
   Result :=
     '<user_info>' + LineEnding +
     'OS: ' + OSName + LineEnding +
     'Project root: ' + Trim(ProjectRoot) + LineEnding +
-    'Active file: ' + ActiveFile + LineEnding +
     'Compiler: ' + Ver + LineEnding +
+    'Live editor state is not part of these instructions. When IDE context is enabled, it is attached ' +
+    'only on the current turn.' + LineEnding +
     '</user_info>';
 End;
 
@@ -446,7 +471,7 @@ Begin
 End;
 
 Function TAssistantHarness.BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot,
-  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean): String;
+  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean; SkillBodyBudget: Integer): String;
 Var
   Parts, Names: TStringList;
   Tagged: String;
@@ -492,7 +517,7 @@ Begin
         Parts.Add(AssistantImageOutputPromptSection)
       Else If Not ActiveProfileImageOutput Then
         Parts.Add(AssistantCannotWriteImagesLine);
-      Parts.Add(BuildSkillsSection(ProjectRoot, Names));
+      Parts.Add(BuildSkillsSection(ProjectRoot, Names, SkillBodyBudget));
       Parts.Add(BuildProjectRules(ProjectRoot));
       Parts.Add(BuildUserInfo(ProjectRoot));
       Result := Trim(Parts.Text);

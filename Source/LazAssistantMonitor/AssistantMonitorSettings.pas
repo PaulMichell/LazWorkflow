@@ -2,8 +2,8 @@ Unit AssistantMonitorSettings;
 
 { The only writer of the monitor settings section (c) 2026 Michell Computing.
 
-  Certificate paths are derived, not stored. Client tokens are monitor session
-  tokens. The pair code is not a field. }
+  Certificate paths are derived, not stored. The live session token is not stored.
+  The pair code is not a field. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -20,44 +20,24 @@ Const
   MonitorBindAllAddress = '0.0.0.0';
 
 Type
-  TMonitorClientRecord = Record
-    Id: String;
-    Name: String;
-    { SHA-256 hex of the session token. The token itself is not stored. }
-    TokenHash: String;
-    Fingerprint: String;
-    PairedAt: String;
-  End;
-  TMonitorClientArray = Array Of TMonitorClientRecord;
-
   TMonitorSettings = Record
     Enabled: Boolean;
     Port: Integer;
     BindAddress: String;
     BindAll: Boolean;
     RemoteApproval: Boolean;
-    { False lets any peer that reaches the listener pair without a code. A missing key loads as True. }
+    { False lets any peer that reaches the listener pair without a code. A missing key loads as False. }
     RequirePairCode: Boolean;
     { 32 lowercase hex. Stable across certificate renewal. Empty until ensured. }
     HostId: String;
-    { Set when catalogue 3 pairings were dropped. The dialog shows it once. }
-    LegacyNote: Boolean;
-    Clients: TMonitorClientArray;
   End;
 
 Function DefaultMonitorSettings: TMonitorSettings;
 Function LoadMonitorSettings(Out Settings: TMonitorSettings; Out ErrorText: String): Boolean;
-/// Removes the client from an in-memory list; persistence remains the caller's responsibility.
-Procedure RevokeMonitorClient(Var Clients: TMonitorClientArray; Const ClientId: String); Overload;
-/// Revokes a stored client when no session is running.
-Function RevokeMonitorClient(Const ClientId: String; Out ErrorText: String): Boolean; Overload;
 Function MonitorSettingsRevision: LongInt;
 Function SaveMonitorSettings(Const Settings: TMonitorSettings; Out ErrorText: String): Boolean;
 { Mints host_id once and keeps it in the monitor settings. }
 Function EnsureMonitorHostId(Out HostId, ErrorText: String): Boolean;
-{ Drops catalogue 3 clients that stored a token instead of a hash, and keeps the dialog note. }
-Function SettleLegacyMonitorPairings(Out ErrorText: String): Boolean;
-Function MonitorLegacyPairingNote: String;
 Function MonitorCertificateFile: String;
 Function MonitorKeyFile: String;
 { bind_all true returns 0.0.0.0. Otherwise one IPv4 address is required.
@@ -102,36 +82,10 @@ End;
 
 Var
   SettingsRevision: LongInt = 0;
-  LegacyPairingsDropped: Boolean = False;
 
 Function MonitorSettingsRevision: LongInt;
 Begin
   Result := InterlockedCompareExchange(SettingsRevision, 0, 0);
-End;
-
-Procedure RevokeMonitorClient(Var Clients: TMonitorClientArray; Const ClientId: String);
-Var
-  I, Kept: Integer;
-Begin
-  Kept := 0;
-  For I := 0 To High(Clients) Do
-    If Clients[I].Id <> ClientId Then
-      Begin
-        Clients[Kept] := Clients[I];
-        Inc(Kept);
-      End;
-  SetLength(Clients, Kept);
-End;
-
-Function RevokeMonitorClient(Const ClientId: String; Out ErrorText: String): Boolean;
-Var
-  Settings: TMonitorSettings;
-Begin
-  Result := LoadMonitorSettings(Settings, ErrorText);
-  If Not Result Then
-    Exit;
-  RevokeMonitorClient(Settings.Clients, ClientId);
-  Result := SaveMonitorSettings(Settings, ErrorText);
 End;
 
 Function IsIPv4Address(Const Text: String): Boolean;
@@ -175,62 +129,8 @@ Begin
   Result.BindAddress := '';
   Result.BindAll := False;
   Result.RemoteApproval := False;
-  Result.RequirePairCode := True;
+  Result.RequirePairCode := False;
   Result.HostId := '';
-  Result.LegacyNote := False;
-  SetLength(Result.Clients, 0);
-End;
-
-Function ReadClients(Node: TJSONData; Out Clients: TMonitorClientArray; Out ErrorText: String): Boolean;
-Var
-  Arr: TJSONArray;
-  Item: TJSONObject;
-  I, Kept: Integer;
-Begin
-  Result := False;
-  ErrorText := '';
-  Clients := Nil;
-  SetLength(Clients, 0);
-  If Not Assigned(Node) Then
-    Begin
-      Result := True;
-      Exit;
-    End;
-  If Not (Node Is TJSONArray) Then
-    Begin
-      ErrorText := 'Monitor clients must be an array.';
-      Exit;
-    End;
-  Arr := TJSONArray(Node);
-  SetLength(Clients, Arr.Count);
-  Kept := 0;
-  For I := 0 To Arr.Count - 1 Do
-    Begin
-      If Not (Arr[I] Is TJSONObject) Then
-        Begin
-          ErrorText := 'A monitor client must be an object.';
-          Exit;
-        End;
-      Item := TJSONObject(Arr[I]);
-      Clients[Kept].Id := Item.Get('id', '');
-      Clients[Kept].Name := Item.Get('name', '');
-      Clients[Kept].TokenHash := Item.Get('token_hash', '');
-      If (Clients[Kept].TokenHash = '') And (Item.Get('token', '') <> '') Then
-        Begin
-          LegacyPairingsDropped := True;
-          Continue;
-        End;
-      Clients[Kept].Fingerprint := Item.Get('fingerprint', '');
-      Clients[Kept].PairedAt := Item.Get('paired_at', '');
-      If Clients[Kept].Id = '' Then
-        Begin
-          ErrorText := 'A monitor client needs an id.';
-          Exit;
-        End;
-      Inc(Kept);
-    End;
-  SetLength(Clients, Kept);
-  Result := True;
 End;
 
 Function LoadMonitorSettings(Out Settings: TMonitorSettings; Out ErrorText: String): Boolean;
@@ -294,8 +194,7 @@ Begin
         ErrorText := 'Monitor require pair code must be a boolean.';
         Exit;
       End;
-    Settings.RequirePairCode := Section.Get('require_pair_code', True);
-    Settings.LegacyNote := Section.Get('legacy_note', False);
+    Settings.RequirePairCode := Section.Get('require_pair_code', False);
     If Assigned(Section.Find('host_id')) And (Section.Find('host_id').JSONType <> jtString) Then
       Begin
         ErrorText := 'Monitor host id must be a string.';
@@ -307,10 +206,6 @@ Begin
         ErrorText := 'Monitor host id is not valid.';
         Exit;
       End;
-    If Not ReadClients(Section.Find('clients'), Settings.Clients, ErrorText) Then
-      Exit;
-    If LegacyPairingsDropped Then
-      Settings.LegacyNote := True;
     Result := True;
   Finally
     Section.Free;
@@ -371,9 +266,7 @@ End;
 
 Function SaveMonitorSettings(Const Settings: TMonitorSettings; Out ErrorText: String): Boolean;
 Var
-  Section, Client: TJSONObject;
-  Clients: TJSONArray;
-  I: Integer;
+  Section: TJSONObject;
   KeptHostId: String;
 Begin
   Result := False;
@@ -386,49 +279,17 @@ Begin
     Section.Add('bind_all', Settings.BindAll);
     Section.Add('remote_approval', Settings.RemoteApproval);
     Section.Add('require_pair_code', Settings.RequirePairCode);
-    Section.Add('legacy_note', Settings.LegacyNote);
     KeptHostId := Settings.HostId;
     If Not MonitorHostIdIsValid(KeptHostId) Then
       KeptHostId := StoredHostId;
     If MonitorHostIdIsValid(KeptHostId) Then
       Section.Add('host_id', KeptHostId);
-    Clients := TJSONArray.Create;
-    Section.Add('clients', Clients);
-    For I := 0 To High(Settings.Clients) Do
-      Begin
-        Client := TJSONObject.Create;
-        Client.Add('id', Settings.Clients[I].Id);
-        Client.Add('name', Settings.Clients[I].Name);
-        Client.Add('token_hash', Settings.Clients[I].TokenHash);
-        Client.Add('fingerprint', Settings.Clients[I].Fingerprint);
-        Client.Add('paired_at', Settings.Clients[I].PairedAt);
-        Clients.Add(Client);
-      End;
     Result := WriteWorkflowSection(MonitorSettingsSection, Section, ErrorText);
     If Result Then
       InterlockedIncrement(SettingsRevision);
   Finally
     Section.Free;
   End;
-End;
-
-Function MonitorLegacyPairingNote: String;
-Begin
-  Result := 'Old pairings were cleared. Pair the phone again.';
-End;
-
-Function SettleLegacyMonitorPairings(Out ErrorText: String): Boolean;
-Var
-  Settings: TMonitorSettings;
-Begin
-  LegacyPairingsDropped := False;
-  Result := LoadMonitorSettings(Settings, ErrorText);
-  If Not Result Then
-    Exit;
-  If Not LegacyPairingsDropped Then
-    Exit;
-  Settings.LegacyNote := True;
-  Result := SaveMonitorSettings(Settings, ErrorText);
 End;
 
 Function EnsureMonitorHostId(Out HostId, ErrorText: String): Boolean;

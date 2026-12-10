@@ -55,8 +55,11 @@ Begin
   Info.Support := ChatGPTCapabilitySet;
   Info.ShowsEffort := True;
   Info.ReadyKind := erRuntimeAndModel;
-  { Each turn is an ephemeral thread. Earlier turns arrive as a bounded recap. }
+  { A compatible turn reuses the live thread and does not resend history. A replacement
+    thread still uses the bounded recap and the prior-image fallback. }
   Info.Continuity := acoRecapOnly;
+  Info.PromptDelivery := apdDeveloperInstructions;
+  Info.SkillBodyBudgetBytes := 0;
   RegisterAssistantBackend(Info);
   RegisterConnectionConfig('codex', @ApplyCodexConfig, @CollectCodexConfig);
 End;

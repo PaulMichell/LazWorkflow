@@ -72,7 +72,7 @@ Begin
   Result.WriteNote := '';
   Result.ReadSource := '';
   Result.SaveTool := '';
-  Result.CommandMaxSeconds := 3600;
+  Result.CommandMaxSeconds := 600;
 End;
 
 { One list, built once. Native callers pass an explicit name list; order there is the list, not this sequence. }
@@ -127,7 +127,7 @@ Begin
         Spec.Name := 'read_file';
         Spec.Description := 'Read a text file under the active Lazarus project. Uses the open editor buffer when the file is open, ' +
           'otherwise disk. Page with start_line plus end_line or limit. If end_line is smaller than start_line it is a line count. ' +
-          'After truncation continue from the suggested line.';
+          'After truncation continue from the suggested line. revision returns a retained earlier read, not the file as it is now.';
         Spec.BrokerDescription := '{ReadSource}Page with start_line plus end_line or limit. A call with only path returns the text and ' +
           'a revision token for a later edit. include_text false returns path, revision and line_count.';
         Spec.Schema := '{"type":"object","properties":{' +
@@ -137,7 +137,9 @@ Begin
           '"end_line":{"type":"integer","description":"1-based last line, or a line count if smaller than start_line"},' +
           '"limit":{"type":"integer","description":"Max lines from start_line (preferred when paging by count)"},' +
           '"max_chars":{"type":"integer","description":"Optional max characters to return from the selected range"},' +
-          '"include_text":{"type":"boolean","description":"When false, return path, revision and line_count only"}},"required":["path"]}';
+          '"include_text":{"type":"boolean","description":"When false, return path, revision and line_count only"},' +
+          '"revision":{"type":"string","description":"Revision from an earlier read_file. Returns that retained text, not the current file."}},' +
+          '"required":["path"]}';
         Spec.Modes := [amInspect, amDocument, amPlan, amBuild];
         Spec.Role := brBase;
         Spec.IdeThread := True;
@@ -476,7 +478,7 @@ Begin
           '"program":{"type":"string","description":"Program name on PATH, or a path. Example: instantfpc."},' +
           '"arguments":{"type":"array","items":{"type":"string"},"description":"Arguments passed directly, not through a shell."},' +
           '"working_directory":{"type":"string","description":"Optional. Defaults to the project directory and must stay inside it."},' +
-          '"timeout_seconds":{"type":"integer","minimum":1,"maximum":{CommandMax},"description":"1 to {CommandMax}. Default 600."}},"required":["program"]}';
+          '"timeout_seconds":{"type":"integer","description":"1 to 3600. Default 600."}},"required":["program"]}';
         Spec.Modes := [amBuild];
         Spec.Role := brCommand;
   AddBuiltTool(Spec);

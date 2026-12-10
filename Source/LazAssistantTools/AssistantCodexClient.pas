@@ -54,6 +54,8 @@ Type
     ImageHome, FImageError: String;
     FGeneratedImage: TAssistantGeneratedImage;
     FThreadId, FTurnId, FContent, FThinking, FError, FModels, FRateLimits: String;
+    FTurnStartRejected: Boolean;
+    FContextCompacted: Boolean;
     FToolIsolationChecked: Boolean;
     FContextUsage: TCodexContextUsage;
     FModelItems: String;
@@ -101,6 +103,8 @@ Type
     Function Steer(Const Text, ProjectRoot, AttachmentsJson: String): Boolean; Overload;
     Function SteerInput(Const InputJson: String): Boolean;
     Procedure Interrupt;
+    { Drops the previous notification so the next turn does not publish it as its own usage. }
+    Procedure ClearReportedUsage;
     { May be called from the UI to force connection shutdown on next Pump.
       A non-empty Reason replaces the generic cancel text, for a timeout. }
     Procedure CancelConnection(Const Reason: String = '');
@@ -109,6 +113,7 @@ Type
     { Image refs from read_image are the same store refs. They ride in contentItems when the frame can hold them. }
     Function CompleteTool(Const CallId, Text, ProjectRoot, AttachmentsJson: String; Success: Boolean): Boolean; Overload;
     Property ContextUsage: TCodexContextUsage Read FContextUsage;
+    Property ContextCompacted: Boolean Read FContextCompacted;
     Property Compatibility: TCodexCompatibility Read FCompatibility;
     Property ToolIsolationChecked: Boolean Read FToolIsolationChecked;
     Property State: TCodexRunState Read FState;
@@ -124,6 +129,8 @@ Type
     Property RateLimitsJson: String Read FRateLimits;
     Property ThreadId: String Read FThreadId;
     Property TurnId: String Read FTurnId;
+    { True only when turn/start returned an error before any turn id existed. }
+    Property TurnStartRejected: Boolean Read FTurnStartRejected;
   End;
 
 Implementation
@@ -586,6 +593,8 @@ Begin
       Fail(ImageError);
       Exit;
     End;
+  FTurnStartRejected := False;
+  FContextCompacted := False;
   Result := Request('turn/start', CodexTurnBody(FThreadId, '', InputJson, Effort, True, FCompatibility.Support[ccSummary] = csSupported));
   If Result Then
     Begin
@@ -672,6 +681,11 @@ Begin
       End;
     End;
   Result := Request('turn/steer', CodexTurnBody(FThreadId, FTurnId, InputJson, '', False));
+End;
+
+Procedure TAssistantCodexClient.ClearReportedUsage;
+Begin
+  FContextUsage := EmptyCodexContextUsage;
 End;
 
 Procedure TAssistantCodexClient.Interrupt;
@@ -943,7 +957,9 @@ Begin
         If (FThreadId = '') Or (Params.Get('threadId', '') <> FThreadId) Then Exit;
         If Method = 'thread/tokenUsage/updated' Then
           Begin
-            { Thread-scoped and sometimes delivered after turn/completed. }
+            { These are snapshots. A repeated notification replaces the sample.
+              The last counters describe the latest request and total counters cover the thread. }
+            If (Params.Get('turnId', '') <> '') And (Params.Get('turnId', '') <> FTurnId) Then Exit;
             Value := Params.Find('tokenUsage');
             If Value Is TJSONObject Then ParseCodexContextUsage(Value, FContextUsage);
             Exit;
@@ -955,6 +971,11 @@ Begin
             If FTurnId <> '' Then FState := crsRunning;
           End;
         If Not (FState In [crsStartingTurn, crsRunning, crsCancelling]) Then Exit;
+        If Method = 'thread/compacted' Then
+          Begin
+            If (FTurnId <> '') And (Params.Get('turnId', FTurnId) = FTurnId) Then FContextCompacted := True;
+            Exit;
+          End;
         If Method = 'turn/completed' Then
           Begin
             Value := Params.Find('turn');
@@ -1017,6 +1038,8 @@ Begin
                             PendingImageItem := '';
                           End;
                       End
+                    Else If (Value Is TJSONObject) And (TJSONObject(Value).Get('type', '') = 'contextCompaction') Then
+                      FContextCompacted := True
                     Else If (Value Is TJSONObject) And (TJSONObject(Value).Get('type', '') = 'reasoning') Then
                       Begin
                         Parts := TJSONObject(Value).Find('summary');
@@ -1052,6 +1075,8 @@ Begin
         Value := Root.FindPath('error.message');
         Status := '';
         If Assigned(Value) And (Value.JSONType = jtString) Then Status := Value.AsString;
+        If (FPendingMethod = 'turn/start') And (FTurnId = '') Then
+          FTurnStartRejected := True;
         Fail(CodexRequestError(FPendingMethod, N, Status));
         Exit;
       End;

@@ -53,6 +53,10 @@ Function AssistantCommandStatusJSON(Const Value: TBuildJobSnapshot): String;
 Function ResolveFolderPackages(Const Folder, PackagePath: String; Packages: TStrings; Out ErrorText: String): Boolean;
 Function StartAssistantFolderBuild(Const Executable, Folder: String; Packages: TStrings; Const Inputs: TBuildInputs;
   TimeoutMs: Cardinal = 600000; Const IDEProfile: String = ''; Const WidgetSet: String = ''): IAssistantBuildJob;
+/// True for a file the compiler or lazbuild reads: Pascal sources and includes, form and resource files, and package
+/// and project files. Notes, plans, logs and anything under .assistant or .git are not, so an open tab of one never
+/// holds a build back.
+Function IsCompilerInputFile(Const Path: String): Boolean;
 
 Implementation
 
@@ -140,6 +144,24 @@ Begin
     LeaveCriticalSection(Lock);
   End;
 End;
+Function IsCompilerInputFile(Const Path: String): Boolean;
+Const
+  Extensions: Array[0..15] Of String = ('.pas', '.pp', '.p', '.lpr', '.dpr', '.inc', '.lfm', '.dfm', '.lrs', '.lrj',
+    '.lpk', '.lpi', '.res', '.rc', '.lpg', '.xfm');
+Var
+  Normal, Extension: String;
+  I: Integer;
+Begin
+  Result := False;
+  Normal := '/' + LowerCase(StringReplace(Path, '\', '/', [rfReplaceAll]));
+  If (Pos('/.assistant/', Normal) > 0) Or (Pos('/.git/', Normal) > 0) Then
+    Exit;
+  Extension := LowerCase(ExtractFileExt(Path));
+  For I := Low(Extensions) To High(Extensions) Do
+    If Extension = Extensions[I] Then
+      Exit(True);
+End;
+
 Function ReadBuildInput(Const Path: String; Out Text, ErrorText: String): Boolean;
 Var
   Stream: TFileStream;
@@ -353,7 +375,7 @@ Var
   Deadline, LastPublish: QWord;
   I, N, Budget: Integer;
   Buf: Array[0..8191] Of Char;
-  Part: String;
+  Part, StartError: String;
   Procedure Publish;
   Begin
     EnterCriticalSection(FState.Lock);
@@ -388,8 +410,9 @@ Begin
   LastPublish := 0;
   Try
     Try
-      {$IFNDEF LINUX}
-      Raise Exception.Create('Asynchronous build pilot currently supports Linux only.');
+      { Windows runs it too: TerminateSession ends the whole tree there, and arguments are quoted for its runtime. }
+      {$IF NOT DEFINED(LINUX) AND NOT DEFINED(WINDOWS)}
+      Raise Exception.Create('Asynchronous build pilot currently supports Linux and Windows only.');
       {$ENDIF}
       Value.Manifest := '[';
       For I := 0 To High(FInputs) Do
@@ -404,11 +427,19 @@ Begin
       P := TProcess.Create(Nil);
       P.Executable := FExecutable;
       P.CurrentDirectory := FDirectory;
-      P.Parameters.Assign(FArguments);
       P.Options := [poUsePipes, poStderrToOutPut];
+      {$IFDEF WINDOWS}
+      { No console window for each compile or command. }
+      P.Options := P.Options + [poNoConsole];
+      {$ENDIF}
+      { A quote or trailing backslash in an argument must reach the program unchanged on Windows. }
+      If Not AssignProcessArguments(P, FArguments, StartError) Then
+        Raise Exception.Create(StartError);
       If Not StartInOwnSession(P) Then
         Raise Exception.Create('Unable to start the build in its own session.');
       PreferBackgroundPriority(P);
+      { The 1 KB default stalls a chatty compiler until the next poll. }
+      P.PipeBufferSize := 1048576;
       P.Execute;
       Value.ProcessStarted := True;
       Publish;

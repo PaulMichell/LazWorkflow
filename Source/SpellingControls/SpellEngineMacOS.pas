@@ -1,12 +1,25 @@
 Unit SpellEngineMacOS;
 
-{$mode objfpc}{$H+}{$modeswitch objectivec1}
+{ macOS NSSpellChecker backend (c) 2026 Michell Computing.
+
+  Darwin implements the checker. Other hosts compile this unit so the package
+  can list it without a Cocoa requirement. }
+
+{$IFDEF FPC}
+  {$MODE ObjFPC}
+  {$LONGSTRINGS ON}
+{$ENDIF}
+
+{$IFDEF DARWIN}
+{$MODESWITCH OBJECTIVEC1}
+{$ENDIF}
 
 Interface
 
 Uses
-  Classes, SysUtils, CocoaAll, SpellEngine;
+  Classes, SysUtils{$IFDEF DARWIN}, SpellEngine, CocoaAll{$ENDIF};
 
+{$IFDEF DARWIN}
 Type
   TMacSpellEngine = Class(TSpellEngine)
   Private
@@ -23,14 +36,18 @@ Type
   End;
 
 Procedure ListMacSpellLanguages(List: TStrings);
+{$ENDIF}
 
 Implementation
 
+{$IFDEF DARWIN}
 Procedure ListMacSpellLanguages(List: TStrings);
 Var
   Languages: NSArray;
   Index: PtrInt;
 Begin
+  If Not Assigned(List) Then
+    Exit;
   Languages := NSSpellChecker.sharedSpellChecker.availableLanguages;
   For Index := 0 To PtrInt(Languages.count) - 1 Do
     List.Add(NSString(Languages.objectAtIndex(Index)).UTF8String);
@@ -71,11 +88,13 @@ Begin
         If (FResolvedLanguage = '') And (Pos('_', Requested) > 0) Then
           Begin
             Index := Languages.IndexOf(Copy(Requested, 1, Pos('_', Requested) - 1));
-            If Index >= 0 Then FResolvedLanguage := Languages[Index];
+            If Index >= 0 Then
+              FResolvedLanguage := Languages[Index];
           End;
       End;
     Result := IsReady;
-    If Not Result Then FLastError := 'macOS spelling language unavailable: ' + FLanguage;
+    If Not Result Then
+      FLastError := 'macOS spelling language unavailable: ' + FLanguage;
   Finally
     Languages.Free;
     Pool.drain;
@@ -96,9 +115,12 @@ Function TMacSpellEngine.CheckWord(Const WordText: String): Boolean;
 Var
   Misspelled: NSRange;
 Begin
-  If (WordText = '') Or Not IsReady Then Exit(True);
+  Result := True;
+  If (WordText = '') Or Not IsReady Then
+    Exit;
   Misspelled := NSSpellChecker.sharedSpellChecker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
-    NSString(NSString.stringWithUTF8String(PChar(WordText))), 0, NSString(NSString.stringWithUTF8String(PChar(FResolvedLanguage))), False, 0, Nil);
+    NSString(NSString.stringWithUTF8String(PChar(WordText))), 0,
+    NSString(NSString.stringWithUTF8String(PChar(FResolvedLanguage))), False, 0, Nil);
   Result := Misspelled.length = 0;
 End;
 
@@ -109,12 +131,14 @@ Var
   Count, Index: PtrInt;
 Begin
   Result := Nil;
-  If (WordText = '') Or (MaxCount <= 0) Or Not IsReady Then Exit;
+  If (WordText = '') Or (MaxCount <= 0) Or Not IsReady Then
+    Exit;
   WordString := NSString(NSString.stringWithUTF8String(PChar(WordText)));
   Suggestions := NSSpellChecker.sharedSpellChecker.guessesForWordRange_inString_language_inSpellDocumentWithTag(
     NSMakeRange(0, WordString.length), WordString, NSString(NSString.stringWithUTF8String(PChar(FResolvedLanguage))), 0);
   Count := Suggestions.count;
-  If Count > MaxCount Then Count := MaxCount;
+  If Count > MaxCount Then
+    Count := MaxCount;
   SetLength(Result, Count);
   For Index := 0 To Count - 1 Do
     Result[Index] := NSString(Suggestions.objectAtIndex(Index)).UTF8String;
@@ -131,5 +155,8 @@ Begin
 End;
 
 Initialization
-  RegisterSpellEngineKind(sekMacOS, Nil);
+
+RegisterSpellEngineKind(sekMacOS, Nil);
+{$ENDIF}
+
 End.

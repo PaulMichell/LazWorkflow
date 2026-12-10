@@ -137,6 +137,8 @@ End;
 
 Function BuildIDEContextBlock: String;
 Begin
+  { Attach this block to the current turn only. Do not copy it into the system prefix.
+    A later request keeps the earlier message, including this snapshot, in its original order. }
   Result :=
     '----- begin IDE context -----' + LineEnding +
     'The following is live context from the Lazarus IDE. Prefer it when answering about the code or project.' + LineEnding +

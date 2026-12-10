@@ -18,9 +18,7 @@ internal sealed class JsonValue {
 internal fun parseJson(text: String): JsonValue? {
   return try {
     val parser = JsonParser(text)
-    val value = parser.parseValue()
-    parser.skipSpace()
-    value
+    parser.parseDocument()
   } catch (error: Exception) {
     null
   }
@@ -115,7 +113,14 @@ internal fun rawJsonField(json: String, key: String): String {
 private class JsonParser(private val text: String) {
   private var index = 0
 
-  fun parseValue(): JsonValue {
+  fun parseDocument(): JsonValue {
+    val value = parseValue()
+    skipSpace()
+    require(index == text.length)
+    return value
+  }
+
+  private fun parseValue(): JsonValue {
     skipSpace()
     if (index >= text.length) throw IllegalArgumentException("empty")
     return when (text[index]) {

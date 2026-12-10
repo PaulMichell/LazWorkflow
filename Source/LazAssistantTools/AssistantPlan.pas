@@ -118,6 +118,8 @@ Function WriteMarkdownFile(Const RelativeOrAbsolute, Content: String;
 Function ReplaceInMarkdownFile(Const RelativeOrAbsolute, OldText, NewText: String;
   ReplaceAll: Boolean; Out Resolved: String; Out ErrorText: String;
   Out ReplaceCount: Integer): Boolean;
+/// True only when the saved file is the active plan. That reload is the notice.
+Function PlanSaveReloadsActiveTab(Const SavedFile, ActiveResolved: String): Boolean;
 
 Function PlanSectionStatusToStr(Status: TPlanSectionStatus): String;
 Function StrToPlanSectionStatus(Const StatusText: String): TPlanSectionStatus;
@@ -980,6 +982,12 @@ Begin
   If Not ReadFileBytes(Path, Raw) Then
     Exit;
   Result := DetectFileEol(Raw);
+End;
+
+Function PlanSaveReloadsActiveTab(Const SavedFile, ActiveResolved: String): Boolean;
+Begin
+  Result := (Trim(SavedFile) <> '') And (Trim(ActiveResolved) <> '') And
+    SameFileName(ExpandFileName(SavedFile), ExpandFileName(ActiveResolved));
 End;
 
 Function WriteMarkdownFile(Const RelativeOrAbsolute, Content: String;

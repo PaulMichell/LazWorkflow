@@ -2,6 +2,8 @@ package computing.michell.monitor.ui.model
 
 /* Screen state the kept pages render (c) 2026 Michell Computing. */
 
+data class ApprovalSubmission(val toolId: String, val sending: Boolean = true, val failure: String? = null)
+
 data class MonitorUi(
   val view: WireView = emptyView(),
   val turns: List<WireTurn> = emptyList(),
@@ -11,6 +13,7 @@ data class MonitorUi(
   val planPath: String = "",
   val planTitle: String = "",
   val planRunning: Boolean = false,
+  val planItem: String = "",
   val planRows: List<PlanRow> = emptyList(),
   val selectedPlan: Int = -1,
   val planChoices: List<PlanChoice> = emptyList(),
@@ -22,6 +25,7 @@ data class MonitorUi(
   val capabilities: Set<String> = emptySet(),
   val approval: ApprovalNotice? = null,
   val approvalOpen: Boolean = false,
+  val approvalSubmission: ApprovalSubmission? = null,
   val saveQuestion: String = "",
   val banner: String = "",
   val draft: String = "",
@@ -66,6 +70,7 @@ data class MonitorUi(
   val undeliveredPrompt: String = "",
   val reviewingOffline: Boolean = false,
   val statusBusy: Boolean = false,
+  val stopPending: Boolean = false,
   val openBehind: Boolean = false,
   val pairedElsewhere: Boolean = false,
   val sendWhileOffline: Boolean = false,
@@ -94,4 +99,22 @@ fun shellUi(): MonitorUi {
 }
 
 /** One prompt waiting in the outbox, or already sent and not yet on screen. */
-data class PendingPromptMark(val id: String, val text: String, val editable: Boolean = false)
+data class PendingPromptMark(
+  val id: String,
+  val text: String,
+  val editable: Boolean = false,
+  val dismissable: Boolean = false,
+  val delivery: PromptDelivery = PromptDelivery.Queued,
+  val error: String = "",
+  val retryable: Boolean = false,
+  val showStatus: Boolean = true
+)
+
+enum class PromptDelivery(val caption: String) {
+  Queued("Queued"),
+  Sending("Sending"),
+  AwaitingConfirmation("Awaiting confirmation"),
+  Received("Received · waiting for sync"),
+  Running("Running"),
+  Failed("Failed")
+}

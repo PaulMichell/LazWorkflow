@@ -231,6 +231,9 @@ fun PlanScreen(
           PlanHeading(ui.planTitle, ui.planPath)
         }
       }
+      if (ui.planItem.isNotEmpty() && ui.planRows.none { it.title == ui.planItem || it.index.toString() == ui.planItem }) {
+        item { Text(ui.planItem) }
+      }
       items(ui.planRows) { row ->
         PlanRowLine(row.title, row.status, row.actionable, row.level, row.index == ui.selectedPlan, {
           onSelect(row.index)
@@ -243,13 +246,18 @@ fun PlanScreen(
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(
         onClick = { if (running) onStop() else onRun() },
-        enabled = planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy)
-      ) { Text(planRunCaption(running)) }
+        enabled = commandWired(
+          ui.capabilities, if (running) "stop_plan" else "run_plan",
+          !ui.stopPending && planRunEnabled(loaded, online, running, ui.view.sending || ui.view.busy)
+        )
+      ) { Text(if (running && ui.stopPending) "Stopping…" else planRunCaption(running)) }
       // New does not need a loaded plan. It is how the first plan is created.
-      Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
-      Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Open") }
-      Button(onClick = onClose, enabled = planHostButtonEnabled(loaded, online, running)) { Text("Close") }
-      Button(onClick = onWork, enabled = planWorkEnabled(loaded, online, running, ui.selectedPlan)) { Text("Work") }
+      if ("new_plan" in ui.capabilities)
+        Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
+      Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Preview") }
+      if ("close_plan" in ui.capabilities)
+        Button(onClick = onClose, enabled = planHostButtonEnabled(loaded, online, running)) { Text("Close") }
+      Button(onClick = onWork, enabled = commandWired(ui.capabilities, "work_on_plan", planWorkEnabled(loaded, online, running, ui.selectedPlan))) { Text("Work") }
     }
     if (planFetchVisible(ui.planTotal, ui.planReceived, ui.planIncomplete)) {
       PlanFetchCard(ui.planReceived, ui.planTotal, ui.planIncomplete, onCancelFetch, onContinueFetch)

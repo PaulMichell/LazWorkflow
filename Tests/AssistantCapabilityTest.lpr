@@ -16,8 +16,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend, AssistantClaudeBackend,
-  AssistantCompatibleBackend;
+  Interfaces, SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
+  AssistantClaudeBackend, AssistantCompatibleBackend;
 
 Var
   FailCount: Integer;
@@ -64,8 +64,11 @@ Begin
     End
   Else If BackendId = 'claude' Then
     Begin
+      Result[acHarnessPrompt] := asNative;
+      Result[acSkillsAndAgents] := asNative;
       Result[acTodoWrite] := asNative;
       Result[acImageInput] := asNative;
+      Result[acSteer] := asNative;
       Result[acRevisionEdits] := asNative;
       Result[acAsyncWork] := asNative;
       Result[acEffortControl] := asNative;
@@ -152,13 +155,32 @@ Begin
   Check('no selection sentence', AssistantTurnUnavailableSentence('') = 'Not available with this connection.');
   Check('openai-compatible still draws', AssistantCapabilityDelivered('openai-compatible', acImageOutput));
   Check('openai-compatible cannot steer', Not AssistantCanSteer('openai-compatible'));
-  Check('claude cannot steer', Not AssistantCanSteer('claude'));
+  Check('claude can steer its kept program', AssistantCanSteer('claude'));
+  Check('claude takes its harness prompt from a file, never the command line',
+    AssistantPromptDelivery('claude') = apdPromptFile);
+  Check('chatgpt takes developer instructions', AssistantPromptDelivery('codex') = apdDeveloperInstructions);
+  Check('grok takes a system message', AssistantPromptDelivery('grok') = apdSystemMessage);
+  Check('an unknown backend takes a system message', AssistantPromptDelivery('none') = apdSystemMessage);
   Check('grok can steer', AssistantCanSteer('grok'));
   Check('codex can steer', AssistantCanSteer('codex'));
   Check('claude steer sentence', AssistantCapabilitySentence('claude', acSteer) =
     'Not available with this connection (Claude).');
   Check('claude effort is sent', AssistantCapabilityDelivered('claude', acEffortControl));
   Check('claude effort is not shown', Not AssistantShowsEffort('claude'));
+  Check('grok exports local history', AssistantTurnContinuity('grok').ExportHistory And
+    (Not AssistantTurnContinuity('grok').KeepRuntime));
+  Check('codex keeps a runtime handle', AssistantTurnContinuity('codex').KeepRuntime And
+    AssistantTurnContinuity('codex').RecoverWithRecap And AssistantTurnContinuity('codex').ReattachImages);
+  Check('claude keeps a session and does not reattach pictures', AssistantTurnContinuity('claude').KeepRuntime And
+    (Not AssistantTurnContinuity('claude').ReattachImages) And (Not AssistantTurnContinuity('claude').ExportHistory));
+  Check('a matching session is reused', AssistantContinuityReusesRuntime('claude', True));
+  Check('message history does not reuse a runtime flag', Not AssistantContinuityReusesRuntime('grok', True));
+  Check('a lost claude session recovers once', AssistantRecoverLostRuntime('claude', True, True, False));
+  Check('a tool-using turn is not replayed', Not AssistantRecoverLostRuntime('claude', False, True, False));
+  Check('a second recovery is refused', Not AssistantRecoverLostRuntime('claude', True, True, True));
+  Check('the live turn stays owned', AssistantLiveTurnOwned('conn', 'conn', 'C:\Work', 'C:\Work', True));
+  Check('a connection change drops ownership', Not AssistantLiveTurnOwned('conn', 'other', '', '', True));
+  Check('an identity change drops ownership', Not AssistantLiveTurnOwned('', '', '', '', False));
   CheckMissing('');
   CheckMissing('Grok');
   Check('unsupported sentence names the connection',

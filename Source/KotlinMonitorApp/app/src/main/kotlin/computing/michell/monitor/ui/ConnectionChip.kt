@@ -24,6 +24,7 @@ const val ChipBusy = "Busy"
 const val ChipCatchingUp = "Catching up"
 const val ChipReconnecting = "Reconnecting"
 const val ChipConnecting = "Connecting"
+const val ChipDisconnected = "Disconnected"
 const val ChipUnpaired = "Unpaired"
 const val ChipPinChanged = "Pin changed"
 const val PairedElsewhereLabel = "Paired elsewhere"
@@ -51,6 +52,7 @@ fun monitorChip(link: MonitorLink, busy: Boolean): ConnectionChip {
     MonitorLink.Connected -> if (busy) ChipBusy else ChipLive
     MonitorLink.Retrying -> ChipReconnecting
     MonitorLink.Stopped -> ChipOffline
+    MonitorLink.Disconnected -> ChipDisconnected
     MonitorLink.Unpaired -> ChipUnpaired
     MonitorLink.PinChanged -> ChipPinChanged
   }

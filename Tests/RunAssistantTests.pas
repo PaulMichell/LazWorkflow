@@ -53,7 +53,7 @@ Const
     'AssistantTasksTest', 'AssistantMonitorAbsent', 'AssistantMonitorCommandIdTest', 'AssistantMonitorSnapshotTest',
     'AssistantMonitorPulseTest', 'AssistantMonitorStoreTest', 'AssistantMonitorImageTest',
     'AssistantMonitorCommandsTest', 'AssistantMonitorPairTest', 'AssistantMonitorFormLoadTest',
-    'AssistantMonitorFixtureTest', 'AssistantMonitorChaosTest');
+    'AssistantMonitorFixtureTest', 'AssistantMonitorListenTest');
   GuiTestNames: Array[0..18] Of String = (
     'PluginFormLifetimeTest', 'SpellMemoInputTest', 'AssistantSubagentsTest', 'AssistantHarnessTest',
     'AssistantEditorEditsTest', 'AssistantBuildWorkspaceTest', 'AssistantBuildDependenciesTest',
@@ -138,6 +138,11 @@ End;
 Function RepoFile(Const Relative: String): String;
 Begin
   Result := IncludeTrailingPathDelimiter(Repo) + StringReplace(Relative, '/', PathDelim, [rfReplaceAll]);
+End;
+
+Function PackageFile(Const Name: String): String;
+Begin
+  Result := RepoFile('Packages/' + Name + '.lpk');
 End;
 
 Function PathIsAbsolute(Const Name: String): Boolean;
@@ -500,8 +505,9 @@ End;
 
 Procedure AddUnitFlags(Command: TStrings; UnitDirs: TStrings);
 Const
-  SourceNames: Array[0..5] Of String = (
-    'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'Tools', 'LazAssistantMonitor');
+  SourceNames: Array[0..6] Of String = (
+    'SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'Tools',
+    'LazAssistantMonitor');
 Var
   I: Integer;
 Begin
@@ -962,7 +968,7 @@ End;
 Procedure RunMonitorPackage;
 Var
   Lazbuild, ConfigDir, PackageOut, Opt: String;
-  Links: Array[0..3] Of String;
+  Links: Array[0..4] Of String;
   I: Integer;
 Begin
   Lazbuild := IncludeTrailingPathDelimiter(LazarusRoot) + 'lazbuild';
@@ -977,14 +983,15 @@ Begin
     FailUsage('Monitor package build must not use /home/paul/.lazarus.');
   ForceDirectories(ConfigDir);
   ForceDirectories(PackageOut);
-  Links[0] := 'LazWorkflowCommon';
-  Links[1] := 'LazStyledText';
-  Links[2] := 'LazAssistantTools';
-  Links[3] := 'LazAssistantMonitor';
+  Links[0] := 'SpellingControls';
+  Links[1] := 'LazWorkflowCommon';
+  Links[2] := 'LazStyledText';
+  Links[3] := 'LazAssistantTools';
+  Links[4] := 'LazAssistantMonitor';
   For I := 0 To High(Links) Do
     If Not RunArgs(Links[I] + '-monitor-link',
       [Lazbuild, '--pcp=' + ConfigDir, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--add-package-link',
-      RepoFile('Packages/' + Links[I] + '.lpk')], 120) Then
+      PackageFile(Links[I])], 120) Then
       Exit;
   Opt := '-FU' + ExcludeTrailingPathDelimiter(PackageOut) + ' -FE' + ExcludeTrailingPathDelimiter(PackageOut) + BuildFlagsText;
   RunArgs('LazAssistantMonitor-lazbuild',
@@ -994,36 +1001,39 @@ End;
 
 Function RunIndependent(UnitDirs: TStrings): Boolean;
 Begin
-  Result := Restricted('common-package', ['LazWorkflowCommon'], RepoFile('Packages/LazWorkflowCommon.pas'), False, 180, UnitDirs);
+  Result := Restricted('common-package', ['SpellingControls', 'LazWorkflowCommon'],
+    RepoFile('Packages/LazWorkflowCommon.pas'), False, 180, UnitDirs);
   Result := Restricted('styled-package', ['LazStyledText'], RepoFile('Packages/LazStyledText.pas'), False, 180, UnitDirs) And Result;
-  Result := Restricted('repository-package', ['LazRepositoryTools', 'LazWorkflowCommon'],
+  Result := Restricted('repository-package', ['SpellingControls', 'LazRepositoryTools', 'LazWorkflowCommon'],
     RepoFile('Packages/LazRepositoryTools.pas'), False, 300, UnitDirs) And Result;
   { Assistant package stub only. The monitor package is a later, separate lazbuild. }
-  Result := Restricted('assistant-package', ['LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+  Result := Restricted('assistant-package', ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Packages/LazAssistantTools.pas'), False, 300, UnitDirs) And Result;
   RunMonitorPackage;
-  Result := Restricted('AssistantMonitorAbsent', ['LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'Tools'],
+  Result := Restricted('AssistantMonitorAbsent',
+    ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'Tools'],
     RepoFile('Tests/AssistantMonitorAbsent.lpr'), True, 240, UnitDirs) And Result;
-  Result := Restricted('RepositoryOnlyInstall', ['LazRepositoryTools', 'LazWorkflowCommon'],
+  Result := Restricted('RepositoryOnlyInstall', ['SpellingControls', 'LazRepositoryTools', 'LazWorkflowCommon'],
     RepoFile('Tests/RepositoryOnlyInstall.lpr'), True, 240, UnitDirs) And Result;
-  Result := Restricted('AssistantOnlyInstall', ['LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+  Result := Restricted('AssistantOnlyInstall', ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Tests/AssistantOnlyInstall.lpr'), True, 240, UnitDirs) And Result;
   Result := Restricted('IndependentInstallTest',
-    ['LazRepositoryTools', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+    ['SpellingControls', 'LazRepositoryTools', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Tests/IndependentInstallTest.lpr'), True, 240, UnitDirs) And Result;
 End;
 
 Procedure RunPackageCheck;
 Var
   Lazbuild, Pcp: String;
-  Names: Array[0..2] Of String;
+  Names: Array[0..3] Of String;
   Command: TStringList;
   I: Integer;
   Linked: Boolean;
 Begin
-  Names[0] := 'LazWorkflowCommon';
-  Names[1] := 'LazStyledText';
-  Names[2] := 'LazAssistantTools';
+  Names[0] := 'SpellingControls';
+  Names[1] := 'LazWorkflowCommon';
+  Names[2] := 'LazStyledText';
+  Names[3] := 'LazAssistantTools';
   Lazbuild := IncludeTrailingPathDelimiter(LazarusRoot) + 'lazbuild';
   {$IFDEF WINDOWS}
   If Not FileExists(Lazbuild) And FileExists(Lazbuild + '.exe') Then
@@ -1035,13 +1045,13 @@ Begin
   For I := 0 To High(Names) Do
     Linked := RunArgs(Names[I] + '-package-link',
       [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--add-package-link',
-      RepoFile('Packages/' + Names[I] + '.lpk')], 90) And Linked;
+      PackageFile(Names[I])], 90) And Linked;
   If Not Linked Then
     Exit;
   For I := 0 To High(Names) Do
     If Not RunArgs(Names[I] + '-lazbuild-package',
       [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--skip-dependencies', '--build-all',
-      RepoFile('Packages/' + Names[I] + '.lpk')], 90) Then
+      PackageFile(Names[I])], 90) Then
       Break;
 End;
 

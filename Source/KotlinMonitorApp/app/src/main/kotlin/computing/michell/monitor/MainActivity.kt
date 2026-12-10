@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -148,6 +150,10 @@ private fun MonitorShell(model: MonitorViewModel) {
   val address by model.pairAddress.collectAsState()
   val port by model.pairPort.collectAsState()
   val pairCode by model.pairCode.collectAsState()
+  val pairPin by model.pairPin.collectAsState()
+  val pairingActive by model.pairingActive.collectAsState()
+  val pairingFeedback by model.pairingFeedback.collectAsState()
+  val pairingCertificate by model.pairingCertificate.collectAsState()
   val conversationCap by model.conversationCapText.collectAsState()
   val imageBudget by model.imageBudgetText.collectAsState()
   val showSettings = ui.settingsOpen
@@ -156,10 +162,32 @@ private fun MonitorShell(model: MonitorViewModel) {
   val holdNotice by model.holdNotice.collectAsState()
   // A missing window or a rejected sign-in is a toast. It is not a status chip.
   // A refused screen-off hold is a separate toast, not an authentication failure.
-  LaunchedEffect(statusNoticeText, holdNotice) {
-    val text = if (holdNotice.isNotEmpty()) holdNotice else statusNoticeText
-    if (text.isEmpty()) return@LaunchedEffect
-    Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+  LaunchedEffect(statusNoticeText) {
+    if (statusNoticeText.isNotEmpty()) Toast.makeText(context, statusNoticeText, Toast.LENGTH_LONG).show()
+  }
+  LaunchedEffect(holdNotice) {
+    if (holdNotice.isNotEmpty()) {
+      Toast.makeText(context, holdNotice, Toast.LENGTH_LONG).show()
+      model.holdNotice.compareAndSet(holdNotice, "")
+    }
+  }
+  val offerNewPrompt by model.offerNewPrompt.collectAsState()
+  if (offerNewPrompt) {
+    AlertDialog(
+      onDismissRequest = { model.answerNewPrompt(false) },
+      title = { Text("Queued message can no longer be edited") },
+      text = { Text("Send this draft as a new message?") },
+      confirmButton = {
+        TextButton(onClick = { model.answerNewPrompt(true) }) {
+          Text("Send as new")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { model.answerNewPrompt(false) }) {
+          Text("Keep draft")
+        }
+      }
+    )
   }
   val cacheListOpen by model.cacheListOpen.collectAsState()
   val stored by model.storedBoard.collectAsState()
@@ -229,11 +257,12 @@ private fun MonitorShell(model: MonitorViewModel) {
     if (showSettings) {
       Box(modifier) {
         SettingsScreen(
-          address, port, pairCode, ui.banner, link.phase, ui.disconnected, ui.showThinking, ui.showTools,
+          address, port, pairCode, pairPin, ui.banner, link.phase, ui.disconnected, ui.showThinking, ui.showTools,
           conversationCap, imageBudget, true,
-          { model.pairAddress.value = it },
-          { model.pairPort.value = it },
-          { model.pairCode.value = it },
+          model::changePairAddress,
+          model::changePairPort,
+          model::changePairCode,
+          model::changePairPin,
           model::connectFromPair,
           model::setShowThinking,
           model::setShowTools,
@@ -250,7 +279,12 @@ private fun MonitorShell(model: MonitorViewModel) {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             clipboard?.setPrimaryClip(ClipData.newPlainText("Monitor diagnostics", text))
             Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
-          }
+          },
+          pairingActive = pairingActive,
+          pairingFeedback = pairingFeedback,
+          pairingCertificate = pairingCertificate,
+          onCancelPairing = model::cancelPairing,
+          onConfirmCertificate = model::confirmPairCertificate
         )
       }
     } else {
@@ -264,7 +298,7 @@ private fun MonitorShell(model: MonitorViewModel) {
             ) {
               AppMenu(
                 ui, shownFlyout, { menuFlyout = it }, dismissDrawer,
-                model::setMode, model::selectPlanPath, model::selectConversation, model::selectTask, model::insertTask
+                model::setMode, model::selectPlanPath, model::selectConversation
               )
             }
           },
@@ -365,14 +399,14 @@ private fun MonitorShell(model: MonitorViewModel) {
                 )
               }
             }
-            // Below the pager, so Conversation and Plan both keep the same status line.
             HorizontalDivider()
             ActivityStatus(
               ui,
               link.phase,
               dictation.listening,
               dictation.statusMessage,
-              Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+              planTab = tabForPage(pagerState.currentPage) == AppTab.Plan,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
           }
         }
@@ -385,7 +419,7 @@ private fun MonitorShell(model: MonitorViewModel) {
     CachedListDialog(cacheRows, model::openCachedRow, model::pinCached, model::deleteCached, model::closeCachedList)
   }
   if (!showSettings && ui.approvalOpen && notice != null) {
-    ApprovalSheet(notice, model::allowApproval, model::denyApproval, model::dismissApproval)
+    ApprovalSheet(notice, ui.approvalSubmission, model::allowApproval, model::denyApproval, model::dismissApproval)
   }
   if (ui.saveQuestion.isNotEmpty()) {
     SaveQuestionDialog(onYes = { model.answerSaveQuestion(true) }, onNo = { model.answerSaveQuestion(false) })

@@ -25,7 +25,15 @@ const val MalformedPinMessage = "The certificate pin is not 64 hex characters."
 private const val HexDigits = "0123456789abcdef"
 
 /** The UI names a pin failure by this code. Other failures return null. */
-fun namedPinError(error: Throwable): String? {
+fun namedPinError(error: Throwable): String? = when (pinError(error)) {
+  is PinMismatchException -> PinMismatchName
+  is PinMalformedException -> MalformedPinName
+  else -> null
+}
+
+internal fun mismatchFingerprint(error: Throwable): String? = (pinError(error) as? PinMismatchException)?.presented
+
+private fun pinError(error: Throwable): CertificateException? {
   val seen = HashSet<Throwable>()
   val pending = ArrayDeque<Throwable>()
   pending.add(error)
@@ -33,8 +41,7 @@ fun namedPinError(error: Throwable): String? {
     val current = pending.removeFirst()
     if (!seen.add(current)) continue
     when (current) {
-      is PinMismatchException -> return PinMismatchName
-      is PinMalformedException -> return MalformedPinName
+      is PinMismatchException, is PinMalformedException -> return current as CertificateException
     }
     current.cause?.let(pending::add)
     current.suppressed.forEach(pending::add)
@@ -89,7 +96,10 @@ class ArmedPins {
  * is handshaking, not from a value cached when the client was built.
  */
 @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
-internal class EndpointTrust(private val armed: ArmedPins) : X509ExtendedTrustManager() {
+internal class EndpointTrust(
+  private val armed: ArmedPins,
+  private val presentedPin: ((String) -> Unit)? = null
+) : X509ExtendedTrustManager() {
   override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
     throw CertificateException("Client certificates are not used.")
   }
@@ -119,10 +129,12 @@ internal class EndpointTrust(private val armed: ArmedPins) : X509ExtendedTrustMa
   private fun checkLeaf(chain: Array<out X509Certificate>?, socket: java.net.Socket?) {
     val leaf = chain?.firstOrNull() ?: throw CertificateException("No server certificate.")
     val pin = armed.of(socket) ?: throw CertificateException("No pin was armed for this socket.")
+    if (pin.isEmpty() && presentedPin == null) return
+    val presented = sha256Hex(leaf.encoded)
+    presentedPin?.invoke(presented)
     if (pin.isEmpty()) return
     val expected = normalizeFingerprint(pin)
     if (expected.length != 64) throw PinMalformedException(pin)
-    val presented = sha256Hex(leaf.encoded)
     if (presented != expected) throw PinMismatchException(presented)
   }
 }

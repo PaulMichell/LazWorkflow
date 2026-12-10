@@ -282,8 +282,41 @@ Begin
   Check('flat is array', (Length(Responses) > 0) And (Responses[1] = '['));
 End;
 
+Procedure TestSharedTurnBoundary;
+Var
+  Events: TAssistantEventArray;
+  Usage: TAssistantTurnUsage;
+  InputTokens, OutputTokens, ReasoningTokens: Integer;
+  HasReasoning: Boolean;
+Begin
+  SetLength(Events, 3);
+  Events[0] := MakeAssistantEvent(aekToolStarted, apTools, '', 'read_file', 'call_1');
+  Events[1] := MakeAssistantEvent(aekToolCompleted, apTools, 'ok', 'read_file', 'call_1');
+  Events[2] := MakeAssistantEvent(aekTurnEnded, apStreaming, 'done', '', '');
+  Check('tool completion follows its start', AssistantEventOrderPreserved(Events));
+  Events[0] := MakeAssistantEvent(aekToolCompleted, apTools, 'ok', 'read_file', 'call_9');
+  Check('a completion before its start is rejected', Not AssistantEventOrderPreserved(Events));
+  Check('a finish after cancel is late', AssistantFinishIsLate(False));
+  Check('a finish while sending is owned', Not AssistantFinishIsLate(True));
+  Usage := Default(TAssistantTurnUsage);
+  Usage.Reported := True;
+  Usage.HasInput := True;
+  Usage.HasOutput := True;
+  Usage.HasReasoning := True;
+  Usage.InputTokens := 21;
+  Usage.OutputTokens := 8;
+  Usage.ReasoningTokens := 3;
+  Check('snapshot usage publishes for every runtime',
+    AssistantUsageFromSnapshot(Usage, InputTokens, OutputTokens, ReasoningTokens, HasReasoning) And
+    (InputTokens = 21) And (OutputTokens = 8) And (ReasoningTokens = 3) And HasReasoning);
+  Usage := Default(TAssistantTurnUsage);
+  Check('an empty snapshot publishes nothing',
+    Not AssistantUsageFromSnapshot(Usage, InputTokens, OutputTokens, ReasoningTokens, HasReasoning));
+End;
+
 Begin
   FailCount := 0;
+  TestSharedTurnBoundary;
   TestSteerBuffer;
   TestSteerEnvelope;
   TestEventJson;

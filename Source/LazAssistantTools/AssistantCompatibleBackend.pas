@@ -60,6 +60,8 @@ Begin
   Info.ReadyKind := erNone;
   { Not a turn engine. Message history is the unused default, not a session id. }
   Info.Continuity := acoMessageHistory;
+  Info.PromptDelivery := apdSystemMessage;
+  Info.SkillBodyBudgetBytes := 0;
   RegisterAssistantBackend(Info);
   RegisterConnectionConfig('openai-compatible', @ApplyCompatibleConfig, @CollectCompatibleConfig);
 End;

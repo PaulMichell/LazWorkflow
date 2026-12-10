@@ -12,15 +12,16 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, FileUtil, LazFileUtils, AssistantSampler, AssistantCompatibleClient, AssistantClaudeClient, AssistantClaudeStream,
-  AssistantConnections, AssistantAccountUsage, AssistantCodexUsage, AssistantUsage;
+  Interfaces, Classes, SysUtils, FileUtil, LazFileUtils, AssistantSampler, AssistantCompatibleClient, AssistantClaudeClient, AssistantClaudeStream,
+  AssistantConnections, AssistantAccountUsage, AssistantCodexUsage, AssistantUsage, AssistantEvents;
 
 Const
   PromptText = 'please summarise the secret prompt body ALPHA-PROMPT';
   GrokFixture =
     'data: {"type":"response.completed","response":{"id":"resp_test","status":"completed","output":[' +
     '{"type":"message","id":"msg_test","role":"assistant","content":[{"type":"output_text","text":"The answer."}]}],' +
-    '"usage":{"input_tokens":10,"output_tokens":8,"output_tokens_details":{"reasoning_tokens":5}}}}' + LineEnding +
+    '"usage":{"input_tokens":10,"output_tokens":8,"input_tokens_details":{"cached_tokens":0},' +
+    '"output_tokens_details":{"reasoning_tokens":5}}}}' + LineEnding +
     LineEnding +
     'data: [DONE]' + LineEnding;
   OpenRouterBody = '{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}],' +
@@ -69,7 +70,8 @@ Var
   Parser: TAssistantSseParser;
   Completion: TCompatibleCompletion;
   Turn: TClaudeTurnResult;
-  Item: TAssistantUsageRecord;
+  Item, Reloaded: TAssistantUsageRecord;
+  Totals: TAssistantTurnUsage;
   Lines: TStringList;
 Begin
   Root := MakeTempRoot;
@@ -78,14 +80,31 @@ Begin
   Try
     Parser.Feed(GrokFixture);
     Check('grok fixture reported usage', Parser.UsageReported And (Parser.InputTokens = 10) And (Parser.OutputTokens = 8));
-    Item := ReportedUsageRecord('grok-1', 'grok', 'grok-4', Parser.InputTokens, Parser.OutputTokens,
-      Parser.HasReasoning, Parser.ReasoningTokens, False, 0, '');
+    Totals := Default(TAssistantTurnUsage);
+    AccumulateAssistantRequestUsage(Totals, Parser.Usage);
+    Parser.Reset;
+    Parser.Feed(GrokFixture);
+    AccumulateAssistantRequestUsage(Totals, Parser.Usage);
+    Check('two request samples sum input and output', (Totals.Requests = 2) And (Totals.InputTokens = 20) And
+      (Totals.OutputTokens = 16) And Totals.HasInput And Totals.HasOutput);
+    Check('zero cache survives aggregation', Totals.HasCached And (Totals.CachedInputTokens = 0) And
+      (Totals.UncachedInputTokens = 20));
+    Item := ReportedUsageRecord('grok-1', 'grok', 'grok-4', Totals.InputTokens, Totals.OutputTokens,
+      Totals.HasReasoning, Totals.ReasoningTokens, False, 0, '');
+    Item.AttemptUsage := Totals;
     Check('grok usage line appended', AppendUsageRecord(Root, Item, ErrorText));
     Path := UsageFilePath(Root);
     Body := FileText(Path);
     Lines.Text := Body;
-    Check('grok appends one reported line', (Lines.Count = 1) And (Pos('"state":"reported"', Lines[0]) > 0));
+    Check('grok appends one reported line', (Lines.Count = 1) And LatestUsageRecord(Root, 'grok-1', Reloaded) And
+      (Reloaded.State = UsageStateReported));
     Check('grok line has no cost', Pos('"cost"', Lines[0]) = 0);
+    Check('grok zero cache and request count survive reload', LatestUsageRecord(Root, 'grok-1', Reloaded) And
+      Reloaded.AttemptUsage.HasCached And (Reloaded.AttemptUsage.CachedInputTokens = 0) And
+      (Reloaded.AttemptUsage.Requests = 2));
+    AccumulateAssistantRequestUsage(Totals, Default(TAssistantTurnUsage));
+    Check('missing attempt makes prior totals partial', Totals.Partial And (Totals.Requests = 3) And
+      (Totals.InputTokens = 20) And Not Totals.HasInput And Not Totals.HasCached);
 
     Check('openrouter fixture parses', ParseCompatibleCompletion(OpenRouterBody, Completion, ErrorText) And Completion.HasCost);
     Item := ReportedUsageRecord('or-1', 'openai-compatible', 'openai/gpt-4.1', Completion.PromptTokens,
@@ -93,7 +112,8 @@ Begin
     Check('openrouter usage line appended', AppendUsageRecord(Root, Item, ErrorText));
     Body := FileText(Path);
     Lines.Text := Body;
-    Check('openrouter appends the cost', (Lines.Count = 2) And (Pos('"cost"', Lines[1]) > 0) And (Pos('0.5', Lines[1]) > 0));
+    Check('openrouter appends the cost', (Lines.Count = 2) And LatestUsageRecord(Root, 'or-1', Reloaded) And
+      Reloaded.HasCost And (Reloaded.Cost = 0.5));
 
     Check('claude fixture parses', ParseClaudeTurnResult(ClaudeNoUsage, Turn, ErrorText));
     Check('claude fixture is unavailable', Turn.UsageState = ClaudeUsageUnavailable);
@@ -101,7 +121,8 @@ Begin
     Check('claude usage line appended', AppendUsageRecord(Root, Item, ErrorText));
     Body := FileText(Path);
     Lines.Text := Body;
-    Check('claude appends unavailable', (Lines.Count = 3) And (Pos('"state":"unavailable"', Lines[2]) > 0));
+    Check('claude appends unavailable', (Lines.Count = 3) And LatestUsageRecord(Root, 'claude-1', Reloaded) And
+      (Reloaded.State = UsageStateUnavailable));
     Check('usage file has none of the prompt text', Pos(PromptText, Body) = 0);
     Check('usage file has none of the answer text', (Pos('The answer.', Body) = 0) And
       (Pos('fixture answer', Body) = 0) And (Pos('plain answer', Body) = 0));

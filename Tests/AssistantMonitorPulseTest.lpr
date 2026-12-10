@@ -1,6 +1,6 @@
 Program AssistantMonitorPulseTest;
 
-{ Pulse long poll: wake on publish, honour interval, time out, and epoch change.
+{ Pulse long poll: one session waiter, one delivery, and a Stop transition.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -13,7 +13,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorSnapshot,
-  AssistantMonitorPulse;
+  AssistantMonitorCommands, AssistantMonitorPulse;
 
 Var
   FailCount: Integer;
@@ -307,11 +307,222 @@ Begin
   ResetMonitorPulseClients;
 End;
 
+Procedure TestStopPendingDoesNotStorm;
+Var
+  Source: TFakeSource;
+  First, Again: TPulseThread;
+  Rev: Int64;
+  Started: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'stop';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  SetMonitorCommandStopPending(False);
+  Rev := Publish(Source, 'stop', 0);
+  First := TPulseThread.Create(True);
+  First.FreeOnTerminate := False;
+  First.Token := 'stop-flag';
+  First.Epoch := 'epoch-a';
+  First.AfterRev := Rev;
+  First.IntervalMs := 1000;
+  First.Start;
+  WaitUntil('stop-flag', 1);
+  Started := GetTickCount64;
+  SetMonitorCommandStopPending(True);
+  While (First.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('stop transition answered within 50 ms', (First.FinishedTick <> 0) And (First.FinishedTick <= Started + 50));
+  First.WaitFor;
+  Rev := RevOf(First.Body);
+  First.Free;
+  Again := TPulseThread.Create(True);
+  Again.FreeOnTerminate := False;
+  Again.Token := 'stop-flag';
+  Again.Epoch := 'epoch-a';
+  Again.AfterRev := Rev;
+  Again.IntervalMs := 1000;
+  Again.Start;
+  WaitUntil('stop-flag', 1);
+  Started := GetTickCount64;
+  While (Again.FinishedTick = 0) And (GetTickCount64 - Started < 300) Do
+    CheckSynchronize(20);
+  Check('sustained stop does not answer at once', Again.FinishedTick = 0);
+  SetMonitorPulseEpoch('epoch-b');
+  Again.WaitFor;
+  Again.Free;
+  SetMonitorCommandStopPending(False);
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
+Function ReasonOf(Const Body: String): String;
+Var
+  Data: TJSONData;
+Begin
+  Result := '';
+  If Body = '' Then
+    Exit;
+  Data := GetJSON(Body);
+  Try
+    If Data Is TJSONObject Then
+      Result := TJSONObject(Data).Get('reason', '');
+  Finally
+    Data.Free;
+  End;
+End;
+
+Procedure TestOneChangeDeliveredOnce;
+Var
+  Source: TFakeSource;
+  Pulse, Again: TPulseThread;
+  Rev: Int64;
+  NoticedTick: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'once';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  Rev := Publish(Source, 'once', 0);
+  Pulse := TPulseThread.Create(True);
+  Pulse.FreeOnTerminate := False;
+  Pulse.Token := 'once';
+  Pulse.Epoch := 'epoch-a';
+  Pulse.AfterRev := Rev;
+  Pulse.IntervalMs := 1000;
+  Pulse.Start;
+  WaitUntil('once', 1);
+  Rev := Publish(Source, 'once-next', Rev);
+  NoticedTick := GetTickCount64;
+  While (Pulse.FinishedTick = 0) And (GetTickCount64 - NoticedTick < 50) Do
+    CheckSynchronize(1);
+  Check('one change is delivered within 50 ms', (Pulse.FinishedTick <> 0) And (Pulse.FinishedTick <= NoticedTick + 50));
+  Pulse.WaitFor;
+  Check('one change is delivered once', (RevOf(Pulse.Body) = Rev) And (Pulse.Status = 200));
+  Pulse.Free;
+  Again := TPulseThread.Create(True);
+  Again.FreeOnTerminate := False;
+  Again.Token := 'once';
+  Again.Epoch := 'epoch-a';
+  Again.AfterRev := Rev;
+  Again.IntervalMs := 1000;
+  Again.Start;
+  WaitUntil('once', 1);
+  NoticedTick := GetTickCount64;
+  While (Again.FinishedTick = 0) And (GetTickCount64 - NoticedTick < 300) Do
+    CheckSynchronize(20);
+  Check('the same change does not answer the next poll', Again.FinishedTick = 0);
+  SetMonitorPulseEpoch('epoch-b');
+  Again.WaitFor;
+  Again.Free;
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
+Procedure TestSecondWaitReplacesFirst;
+Var
+  Source: TFakeSource;
+  First, Second: TPulseThread;
+  Rev, Delivered: Int64;
+  Started: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'replace';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  Rev := Publish(Source, 'replace', 0);
+  First := TPulseThread.Create(True);
+  First.FreeOnTerminate := False;
+  First.Token := 'replace';
+  First.Epoch := 'epoch-a';
+  First.AfterRev := Rev;
+  First.IntervalMs := 10000;
+  Second := TPulseThread.Create(True);
+  Second.FreeOnTerminate := False;
+  Second.Token := 'replace';
+  Second.Epoch := 'epoch-a';
+  Second.AfterRev := Rev;
+  Second.IntervalMs := 10000;
+  First.Start;
+  WaitUntil('replace', 1);
+  Started := GetTickCount64;
+  Second.Start;
+  While (First.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('second wait replaces the first within 50 ms', (First.FinishedTick <> 0) And (First.FinishedTick <= Started + 50));
+  First.WaitFor;
+  Check('replaced wait is not a new change', RevOf(First.Body) = Rev);
+  Check('one wait stays held', (MonitorPulseWaiting('replace') = 1) And (Second.FinishedTick = 0));
+  Delivered := Publish(Source, 'replace-next', Rev);
+  Started := GetTickCount64;
+  While (Second.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('the replacement receives the change once', (Second.FinishedTick <> 0) And (Second.FinishedTick <= Started + 50) And
+    (RevOf(Second.Body) = Delivered));
+  Second.WaitFor;
+  First.Free;
+  Second.Free;
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
+Procedure TestThirdPhoneIsNotAnswered;
+Var
+  Source: TFakeSource;
+  Held, Other: TPulseThread;
+  Rev: Int64;
+  Started: QWord;
+Begin
+  Source := TFakeSource.Create;
+  Source.Text := 'other';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  Rev := Publish(Source, 'other', 0);
+  Held := TPulseThread.Create(True);
+  Held.FreeOnTerminate := False;
+  Held.Token := 'session';
+  Held.Epoch := 'epoch-a';
+  Held.AfterRev := Rev;
+  Held.IntervalMs := 10000;
+  Other := TPulseThread.Create(True);
+  Other.FreeOnTerminate := False;
+  Other.Token := 'other-phone';
+  Other.Epoch := 'epoch-a';
+  Other.AfterRev := Rev;
+  Other.IntervalMs := 10000;
+  Held.Start;
+  WaitUntil('session', 1);
+  Started := GetTickCount64;
+  Other.Start;
+  While (Other.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('a third phone is not held', (Other.FinishedTick <> 0) And (Other.FinishedTick <= Started + 50) And
+    (MonitorPulseWaiting('other-phone') = 0));
+  Other.WaitFor;
+  Check('a third phone is not answered with a pulse', (Other.Status = 409) And (ReasonOf(Other.Body) = 'occupied'));
+  Check('the session wait stays held', (MonitorPulseWaiting('session') = 1) And (Held.FinishedTick = 0));
+  Rev := Publish(Source, 'other-next', Rev);
+  Started := GetTickCount64;
+  While (Held.FinishedTick = 0) And (GetTickCount64 - Started < 50) Do
+    CheckSynchronize(1);
+  Check('the change is delivered to the session only', (Held.FinishedTick <> 0) And (RevOf(Held.Body) = Rev) And
+    (ReasonOf(Other.Body) = 'occupied'));
+  Held.WaitFor;
+  Held.Free;
+  Other.Free;
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
 Begin
   FailCount := 0;
   TestHeldRequestWakes;
   TestEpochAtOnce;
   TestInterval;
+  TestStopPendingDoesNotStorm;
+  TestOneChangeDeliveredOnce;
+  TestSecondWaitReplacesFirst;
+  TestThirdPhoneIsNotAnswered;
   TestQuietTimeout;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPulseTest passed')

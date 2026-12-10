@@ -6,13 +6,11 @@ package computing.michell.monitor.net
    lane, so Stop is not stuck behind a picture. Visible ids run first. An id
    that scrolls away is cancelled. A missing picture keeps the host's reason
    and is not asked for again until that turn's etag changes. Bytes land in
-   app storage under the image id, and the image table records the path.
-   Decoding stays off the caller thread and inside BitmapBounds. */
+   app storage under the image id, and the image table records the path. */
 
-import android.graphics.BitmapFactory
 import computing.michell.monitor.data.ImageRow
+import computing.michell.monitor.data.MonitorDao
 import computing.michell.monitor.data.MonitorDatabase
-import computing.michell.monitor.ui.bitmapBoundsPlan
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -23,12 +21,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 const val ImageDownloadSlots = 2
+private const val MaxImageDownloadBytes = 1024L * 1024
 
 class ImageLoader(
   private val database: MonitorDatabase,
   val images: OkHttpClient,
   private val baseUrl: HttpUrl,
   private val storage: File,
+  private val assistantKey: String = "",
   private val token: String = "",
   private val clock: () -> Long = { System.currentTimeMillis() }
 ) : AutoCloseable {
@@ -40,6 +40,7 @@ class ImageLoader(
   private val pending = LinkedHashMap<String, ImageRequest>()
   private val order = ArrayList<String>()
   private val inflight = HashMap<String, Call>()
+  private val working = HashSet<String>()
   private val reasons = HashMap<String, String>()
   private val missingEtag = HashMap<String, String>()
   private var closed = false
@@ -60,16 +61,17 @@ class ImageLoader(
   /** Visible images, first on screen first. Replaces the previous visible set. */
   fun load(requests: List<ImageRequest>) {
     lock.withLock {
+      if (closed) return
       val ids = requests.map { it.id }
       val keep = ids.toSet()
       val gone = inflight.keys.filter { it !in keep }
-      for (id in gone) inflight.remove(id)?.cancel()
+      for (id in gone) inflight[id]?.cancel()
       pending.keys.retainAll(keep)
       order.clear()
       for (request in requests) {
         if (request.id.isEmpty() || request.id in order) continue
         order += request.id
-        if (request.id in inflight || request.id in pending) continue
+        if (request.id in pending || (request.id in working && inflight[request.id]?.isCanceled() != true)) continue
         if (!needsFetch(request)) continue
         pending[request.id] = request
       }
@@ -107,13 +109,14 @@ class ImageLoader(
     while (true) {
       val request = lock.withLock {
         if (closed) return
-        val next = order.firstOrNull { it in pending }?.let { pending.remove(it) }
+        val next = order.firstOrNull { it in pending && it !in working }?.let { pending.remove(it) }
         if (next == null) {
           if (busy == 0 && inflight.isEmpty()) idle.signalAll()
           ready.await()
           null
         } else {
           busy += 1
+          working += next.id
           next
         }
       } ?: continue
@@ -125,6 +128,8 @@ class ImageLoader(
         lock.withLock {
           busy -= 1
           inflight.remove(request.id)
+          working.remove(request.id)
+          ready.signalAll()
           idle.signalAll()
         }
       }
@@ -154,10 +159,17 @@ class ImageLoader(
         return
       }
       if (response.code !in 200..299) return
-      val bytes = response.body?.bytes() ?: return
-      val file = File(storage, safeImageFile(request.id))
+      val body = response.body ?: return
+      val source = body.source()
+      if (body.contentLength() > MaxImageDownloadBytes || source.request(MaxImageDownloadBytes + 1)) {
+        recordMissing(request, "That image is larger than 1 MiB.")
+        return
+      }
+      if (call.isCanceled()) return
+      val bytes = source.readByteArray()
+      val file = cachedImageFile(storage, assistantKey, request.id)
+      file.parentFile?.mkdirs()
       file.writeBytes(bytes)
-      decodeOffCaller(file)
       recordFile(request, file, bytes.size.toLong())
     }
   }
@@ -165,9 +177,9 @@ class ImageLoader(
   private fun needsFetch(request: ImageRequest): Boolean {
     val failedAt = lock.withLock { missingEtag[request.id] }
     if (failedAt != null && failedAt == request.turnEtag) return false
-    val row = readImage(request.id) ?: return true
-    if (row.localPath.isEmpty()) return failedAt == null
-    return !File(row.localPath).isFile
+    val row = readImage(request.id)
+    if (row != null && row.localPath.isNotEmpty() && File(row.localPath).isFile) return false
+    return true
   }
 
   private fun recordMissing(request: ImageRequest, reason: String) {
@@ -224,18 +236,27 @@ private fun safeImageFile(id: String): String {
   return cleaned.ifEmpty { "image" }
 }
 
-/** Bounds are checked before the pixel buffer is allocated. Failures stay off the caller. */
-private fun decodeOffCaller(file: File) {
-  try {
-    val bounds = BitmapFactory.Options()
-    bounds.inJustDecodeBounds = true
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    val plan = bitmapBoundsPlan(bounds.outWidth, bounds.outHeight)
-    if (!plan.allocate) return
-    val pixels = BitmapFactory.Options()
-    pixels.inSampleSize = plan.sampleSize
-    BitmapFactory.decodeFile(file.absolutePath, pixels)
-  } catch (error: Throwable) {
-    // A desktop unit test has no bitmap decoder. The file is already in storage.
-  }
+private fun safeAssistantKey(key: String): String {
+  val cleaned = key.filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
+  return cleaned.ifEmpty { "assistant" }
 }
+
+/** The file for this image id under the assistant key. Display reads it and does not open a socket. */
+fun cachedImageFile(storage: File, assistantKey: String, imageId: String): File {
+  return File(File(storage, safeAssistantKey(assistantKey)), safeImageFile(imageId))
+}
+
+/** True when the cached file can be shown with the link down. */
+fun cachedImageDisplaysOffline(file: File): Boolean = file.isFile
+
+/** Deletes the turn and the image files stored for it. */
+fun deleteCachedTurn(dao: MonitorDao, turnId: String) {
+  if (turnId.isEmpty()) return
+  for (image in dao.images()) {
+    if (image.turnId != turnId || image.localPath.isEmpty()) continue
+    File(image.localPath).delete()
+  }
+  dao.deleteTurn(turnId)
+}
+
+

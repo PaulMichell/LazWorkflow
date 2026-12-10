@@ -13,7 +13,7 @@ Unit AssistantSampler;
 Interface
 
 Uses
-  Classes, SysUtils, AssistantProtocol;
+  Classes, SysUtils, AssistantProtocol, AssistantEvents;
 
 Type
   TSamplerTextItem = Record
@@ -39,6 +39,7 @@ Type
     FReasoningTokens: Integer;
     FUsageReported: Boolean;
     FHasReasoning: Boolean;
+    FUsage: TAssistantTurnUsage;
     FFailed: Boolean;
     FIncomplete: Boolean;
     FCompleted: Boolean;
@@ -64,6 +65,7 @@ Type
     Procedure Reset;
     { Append raw SSE bytes; may emit zero or more events. }
     Procedure Feed(Const Chunk: String);
+    Procedure ReadErrorUsage(Const Body: String; WireKind: TSamplerWireKind);
     Function EventCount: Integer;
     Function GetEvent(Index: Integer): TSamplerEvent;
     Property Wire: TSamplerWireKind Read FWire;
@@ -76,6 +78,7 @@ Type
     Property InputTokens: Integer Read FInputTokens;
     Property OutputTokens: Integer Read FOutputTokens;
     Property ReasoningTokens: Integer Read FReasoningTokens;
+    Property Usage: TAssistantTurnUsage Read FUsage;
     Property UsageReported: Boolean Read FUsageReported;
     Property HasReasoning: Boolean Read FHasReasoning;
     Property Completed: Boolean Read FCompleted;
@@ -147,6 +150,7 @@ Begin
   FInputTokens := 0;
   FOutputTokens := 0;
   FReasoningTokens := 0;
+  FUsage := Default(TAssistantTurnUsage);
   FUsageReported := False;
   FHasReasoning := False;
   FFailed := False;
@@ -394,6 +398,8 @@ Begin
     End;
   If (EventType = 'response.failed') Or (EventType = 'response.error') Then
     Begin
+      ApplyUsage(Root);
+      ApplyUsage(Root.FindPath('response'));
       FFailed := True;
       FErrorText := JsonStringField(Root, 'message');
       If FErrorText = '' Then
@@ -634,7 +640,7 @@ End;
 
 Procedure TAssistantSseParser.HarvestCompletedOutput(ResponseObj: TObject);
 Var
-  Root, Item, Part, UsageObj, Details: TJSONObject;
+  Root, Item, Part: TJSONObject;
   Arr, Summary, ContentArr: TJSONArray;
   I, J, ToolIndex: Integer;
   ItemType, SummaryText, MessageText, FinalThinking, FinalContent: String;
@@ -711,41 +717,87 @@ Begin
     End;
   If HasMessage Then FContent := FinalContent;
   If FinalThinking <> '' Then FThinking := FinalThinking;
-  UsageObj := Root.FindPath('usage') As TJSONObject;
-  If Assigned(UsageObj) Then
-    Begin
-      FUsageReported := True;
-      FInputTokens := JsonIntField(UsageObj, 'input_tokens');
-      FOutputTokens := JsonIntField(UsageObj, 'output_tokens');
-      Details := UsageObj.FindPath('output_tokens_details') As TJSONObject;
-      FHasReasoning := Assigned(Details);
-      If FHasReasoning Then
-        FReasoningTokens := JsonIntField(Details, 'reasoning_tokens');
-    End;
+  ApplyUsage(Root);
+End;
+
+Procedure TAssistantSseParser.ReadErrorUsage(Const Body: String; WireKind: TSamplerWireKind);
+Var
+  Data: TJSONData;
+Begin
+  If Copy(TrimLeft(Body), 1, 1) <> '{' Then Exit;
+  Try
+    Data := GetJSON(Body);
+  Except
+    { The diagnostic prefix may contain only part of the error body. }
+    Exit;
+  End;
+  Try
+    If Not FWireKnown Then FWire := WireKind;
+    ApplyUsage(Data);
+    If Data Is TJSONObject Then ApplyUsage(TJSONObject(Data).Find('response'));
+  Finally
+    Data.Free;
+  End;
 End;
 
 Procedure TAssistantSseParser.ApplyUsage(ResponseObj: TObject);
 Var
-  Root, UsageObj, Details: TJSONObject;
+  UsageObj: TJSONData;
+
+  Procedure ReadCounter(Const Path: String; Var Count: Int64; Var Present: Boolean);
+  Var
+    Node: TJSONData;
+    Value: Int64;
+  Begin
+    Node := UsageObj.FindPath(Path);
+    If Assigned(Node) And (Node.JSONType = jtNumber) And TryStrToInt64(Node.AsJSON, Value) And (Value >= 0) Then
+      Begin
+        Count := Value;
+        Present := True;
+      End;
+  End;
+
 Begin
   If Not (ResponseObj Is TJSONObject) Then
     Exit;
-  Root := TJSONObject(ResponseObj);
-  UsageObj := Root.FindPath('usage') As TJSONObject;
-  If Not Assigned(UsageObj) Then
+  UsageObj := TJSONObject(ResponseObj).Find('usage');
+  If Not (UsageObj Is TJSONObject) Then
     Exit;
-  FUsageReported := True;
-  FInputTokens := JsonIntField(UsageObj, 'input_tokens');
-  FOutputTokens := JsonIntField(UsageObj, 'output_tokens');
-  Details := UsageObj.FindPath('output_tokens_details') As TJSONObject;
-  FHasReasoning := Assigned(Details);
-  If FHasReasoning Then
-    FReasoningTokens := JsonIntField(Details, 'reasoning_tokens');
+  If FWire = swkResponses Then
+    Begin
+      ReadCounter('input_tokens', FUsage.InputTokens, FUsage.HasInput);
+      ReadCounter('output_tokens', FUsage.OutputTokens, FUsage.HasOutput);
+      ReadCounter('input_tokens_details.cached_tokens', FUsage.CachedInputTokens, FUsage.HasCached);
+      ReadCounter('output_tokens_details.reasoning_tokens', FUsage.ReasoningTokens, FUsage.HasReasoning);
+    End
+  Else
+    Begin
+      ReadCounter('prompt_tokens', FUsage.InputTokens, FUsage.HasInput);
+      ReadCounter('completion_tokens', FUsage.OutputTokens, FUsage.HasOutput);
+      If Not FUsage.HasInput Then ReadCounter('input_tokens', FUsage.InputTokens, FUsage.HasInput);
+      If Not FUsage.HasOutput Then ReadCounter('output_tokens', FUsage.OutputTokens, FUsage.HasOutput);
+      ReadCounter('prompt_tokens_details.cached_tokens', FUsage.CachedInputTokens, FUsage.HasCached);
+      ReadCounter('completion_tokens_details.reasoning_tokens', FUsage.ReasoningTokens, FUsage.HasReasoning);
+    End;
+  ReadCounter('total_tokens', FUsage.TotalTokens, FUsage.HasTotal);
+  FUsage.Reported := FUsage.HasInput Or FUsage.HasOutput Or FUsage.HasCached Or FUsage.HasReasoning Or FUsage.HasTotal;
+  FUsage.Partial := Not (FUsage.HasInput And FUsage.HasOutput);
+  { Both Grok protocols include cached input in the reported input count. }
+  FUsage.HasUncached := FUsage.HasInput And FUsage.HasCached And (FUsage.CachedInputTokens <= FUsage.InputTokens);
+  If FUsage.HasUncached Then
+    FUsage.UncachedInputTokens := FUsage.InputTokens - FUsage.CachedInputTokens
+  Else
+    FUsage.UncachedInputTokens := 0;
+  FUsageReported := FUsage.Reported;
+  FInputTokens := FUsage.InputTokens;
+  FOutputTokens := FUsage.OutputTokens;
+  FReasoningTokens := FUsage.ReasoningTokens;
+  FHasReasoning := FUsage.HasReasoning;
 End;
 
 Procedure TAssistantSseParser.ParseChatCompletionsChunk(Obj: TObject);
 Var
-  Root, Choice, Delta, MessageObj, Func, ToolItem, UsageObj: TJSONObject;
+  Root, Choice, Delta, MessageObj, Func, ToolItem: TJSONObject;
   Arr, ToolArr: TJSONArray;
   Event: TSamplerEvent;
   ContentDelta, ThinkingDelta, Id, Name, Args: String;
@@ -755,6 +807,7 @@ Begin
   If Not (Obj Is TJSONObject) Then
     Exit;
   Root := TJSONObject(Obj);
+  ApplyUsage(Root);
   Arr := Root.FindPath('choices') As TJSONArray;
   If Assigned(Arr) And (Arr.Count > 0) And (Arr.Items[0] Is TJSONObject) Then
     Begin
@@ -848,19 +901,9 @@ Begin
             Event.Kind := sekCompleted;
           Event.Text := FContent;
           Event.ErrorText := Finish;
-          UsageObj := Root.FindPath('usage') As TJSONObject;
-          If Assigned(UsageObj) Then
-            Begin
-              FUsageReported := True;
-              FInputTokens := JsonIntField(UsageObj, 'prompt_tokens');
-              If FInputTokens = 0 Then
-                FInputTokens := JsonIntField(UsageObj, 'input_tokens');
-              FOutputTokens := JsonIntField(UsageObj, 'completion_tokens');
-              If FOutputTokens = 0 Then
-                FOutputTokens := JsonIntField(UsageObj, 'output_tokens');
-              Event.InputTokens := FInputTokens;
-              Event.OutputTokens := FOutputTokens;
-            End;
+          Event.InputTokens := FInputTokens;
+          Event.OutputTokens := FOutputTokens;
+          Event.ReasoningTokens := FReasoningTokens;
           Emit(Event);
         End;
     End;

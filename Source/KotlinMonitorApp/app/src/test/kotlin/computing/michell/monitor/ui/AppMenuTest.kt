@@ -31,22 +31,15 @@ class AppMenuTest {
   @Test
   fun omittedCapabilitiesHideModelReasoningTargetAndPermissions() {
     val labels = appMenuSections(sample()).map { it.label }
-    assertEquals(listOf("Mode", "Conversation", "Plan", "Task"), labels)
+    assertEquals(listOf("Mode", "Conversation", "Plan"), labels)
     assertTrue(labels.none { it == "Model" || it == "Reasoning" || it == "Target" || it == "Tool Permissions" })
     assertTrue(appMenuSections(sample()).none { it.command == "set_model" || it.command == "set_reasoning" || it.command == "select_target" || it.command == "set_permissions" })
   }
 
   @Test
-  fun aHostThatAdvertisesSetModelShowsAStub() {
-    val ui = sample().copy(capabilities = KeptCommands + "set_model")
-    val stub = appMenuSections(ui).first { it.command == "set_model" }
-    assertTrue(stub.stub)
-    assertEquals(MenuSectionKind.Stub, stub.kind)
-    assertEquals("Model", stub.label)
-    assertEquals(listOf(StubEntryCaption), stub.rows.map { it.caption })
-    assertFalse(stub.enabled)
-    val labels = appMenuSections(ui).map { it.label }
-    assertEquals(listOf("Mode", "Conversation", "Plan", "Task", "Model"), labels)
+  fun advertisedCommandsWithoutClientActionsStayHidden() {
+    val ui = sample().copy(capabilities = KeptCommands + setOf("set_model", "future_command"))
+    assertEquals(listOf("Mode", "Conversation", "Plan"), appMenuSections(ui).map { it.label })
   }
 
   @Test
@@ -65,7 +58,7 @@ class AppMenuTest {
   @Test
   fun missingListsAreOneQuietSentence() {
     val empty = appMenuSections(sample()).filter { it.rows.isEmpty() }
-    assertEquals(listOf(MenuSectionKind.Conversation, MenuSectionKind.Task), empty.map { it.kind })
+    assertEquals(listOf(MenuSectionKind.Conversation), empty.map { it.kind })
     assertEquals("Nothing to choose.", MenuEmptySentence)
   }
 
@@ -112,16 +105,12 @@ class AppMenuTest {
   }
 
   @Test
-  fun taskSectionUsesTheStoredId() {
+  fun taskSectionStaysHiddenWhenAdvertised() {
     val ui = sample().copy(
       taskChoices = listOf(TaskChoice("review", "Review"), TaskChoice("build", "Build")),
       taskCurrent = "review"
     )
-    val section = appMenuSections(ui).first { it.kind == MenuSectionKind.Task }
-    assertEquals(listOf("review", "build"), section.rows.map { it.id })
-    assertEquals("review", section.currentId)
-    assertEquals(MenuTap.CloseOnly, menuTap("review", section.currentId, section.enabled))
-    assertEquals(MenuTap.CloseAndSend, menuTap("build", section.currentId, section.enabled))
+    assertTrue(appMenuSections(ui).none { it.command == CommandRunTask })
   }
 
   @Test

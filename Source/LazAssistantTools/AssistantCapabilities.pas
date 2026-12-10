@@ -50,6 +50,26 @@ Type
     acoRecapOnly
   );
 
+  { How a backend receives the harness prompt. A program started for each conversation never takes it on its command
+    line: Windows allows 32,767 characters, and a prompt with a skill body is longer. }
+  TAssistantPromptDelivery = (
+    apdSystemMessage,
+    apdDeveloperInstructions,
+    apdPromptFile
+  );
+
+  { What the form may decide. Framing and the handle itself stay in the adapter. }
+  TAssistantTurnContinuity = Record
+    { Grok sends the service message array. Codex and Claude do not. }
+    ExportHistory: Boolean;
+    { A live thread or Claude session. The adapter owns the handle. }
+    KeepRuntime: Boolean;
+    { A lost handle falls back to the bounded recap. Message history does not. }
+    RecoverWithRecap: Boolean;
+    { Only recap-only recovery re-sends stored pictures. A session already holds them. }
+    ReattachImages: Boolean;
+  End;
+
   TAssistantBackendInfo = Record
     Id: String;
     DisplayName: String;
@@ -59,6 +79,10 @@ Type
     ReadyKind: TAssistantEngineReady;
     { Chosen by the backend. The form does not invent a fourth history path. }
     Continuity: TAssistantContinuity;
+    PromptDelivery: TAssistantPromptDelivery;
+    { The most tagged skill body text, in bytes, to attach to the harness prompt; 0 attaches all. A body over the
+      budget is named with a read_skill call instead. }
+    SkillBodyBudgetBytes: Integer;
   End;
 
 /// Every capability Absent. A backend then sets the rows its path delivers.
@@ -82,6 +106,19 @@ Function AssistantShowsEffort(Const BackendId: String): Boolean;
 Function AssistantBackendContinuity(Const BackendId: String): TAssistantContinuity;
 /// True only for a recap-only thread. That path re-sends stored pictures. A session does not.
 Function AssistantContinuityReattachesImages(Strategy: TAssistantContinuity): Boolean;
+/// The registered strategy as a turn decision. An unknown id exports history.
+Function AssistantTurnContinuity(Const BackendId: String): TAssistantTurnContinuity;
+/// True when a runtime handle is still the same conversation. Message history ignores the flag.
+Function AssistantContinuityReusesRuntime(Const BackendId: String; RuntimeCompatible: Boolean): Boolean;
+/// True when a lost runtime should start again from the recap. A replay that already ran tools must not.
+Function AssistantRecoverLostRuntime(Const BackendId: String; ReplaySafe, HandleMissing, AlreadyRetried: Boolean): Boolean;
+/// Connection, work directory and identity. An empty expected value is not a check.
+Function AssistantLiveTurnOwned(Const ExpectedConnection, ActiveConnection, ExpectedWork, ActiveWork: String;
+  IdentityMatches: Boolean): Boolean;
+/// How the backend receives the harness prompt. An unknown id is a system message.
+Function AssistantPromptDelivery(Const BackendId: String): TAssistantPromptDelivery;
+/// The backend's skill body budget in bytes; 0 (also for an unknown id) attaches every tagged body.
+Function AssistantSkillBodyBudget(Const BackendId: String): Integer;
 /// Steer during a turn. False when the row is Absent or the id is not registered.
 Function AssistantCanSteer(Const BackendId: String): Boolean;
 /// True when this id has a turn engine and that engine is signed in, or has a runtime and a model.
@@ -152,6 +189,8 @@ Begin
   Info.ShowsEffort := False;
   Info.ReadyKind := erNone;
   Info.Continuity := acoMessageHistory;
+  Info.PromptDelivery := apdSystemMessage;
+  Info.SkillBodyBudgetBytes := 0;
 End;
 
 Procedure RegisterAssistantBackend(Const Info: TAssistantBackendInfo);
@@ -235,6 +274,61 @@ End;
 Function AssistantContinuityReattachesImages(Strategy: TAssistantContinuity): Boolean;
 Begin
   Result := Strategy = acoRecapOnly;
+End;
+
+Function AssistantTurnContinuity(Const BackendId: String): TAssistantTurnContinuity;
+Var
+  Strategy: TAssistantContinuity;
+Begin
+  Strategy := AssistantBackendContinuity(BackendId);
+  Result.ExportHistory := Strategy = acoMessageHistory;
+  { Codex is registered as recap-only because a replacement thread uses the recap.
+    A compatible turn still keeps the live thread. Both native paths own a handle. }
+  Result.KeepRuntime := Strategy <> acoMessageHistory;
+  Result.RecoverWithRecap := Strategy <> acoMessageHistory;
+  Result.ReattachImages := AssistantContinuityReattachesImages(Strategy);
+End;
+
+Function AssistantContinuityReusesRuntime(Const BackendId: String; RuntimeCompatible: Boolean): Boolean;
+Begin
+  Result := AssistantTurnContinuity(BackendId).KeepRuntime And RuntimeCompatible;
+End;
+
+Function AssistantRecoverLostRuntime(Const BackendId: String; ReplaySafe, HandleMissing, AlreadyRetried: Boolean): Boolean;
+Begin
+  Result := AssistantTurnContinuity(BackendId).RecoverWithRecap And ReplaySafe And HandleMissing And
+    (Not AlreadyRetried);
+End;
+
+Function AssistantLiveTurnOwned(Const ExpectedConnection, ActiveConnection, ExpectedWork, ActiveWork: String;
+  IdentityMatches: Boolean): Boolean;
+Begin
+  Result := IdentityMatches;
+  If Not Result Then
+    Exit;
+  If (ExpectedConnection <> '') And (ExpectedConnection <> ActiveConnection) Then
+    Exit(False);
+  If (ExpectedWork <> '') And (ExpectedWork <> ActiveWork) Then
+    Exit(False);
+End;
+
+Function AssistantPromptDelivery(Const BackendId: String): TAssistantPromptDelivery;
+Var
+  Info: TAssistantBackendInfo;
+Begin
+  If FindAssistantBackend(BackendId, Info) Then
+    Result := Info.PromptDelivery
+  Else
+    Result := apdSystemMessage;
+End;
+
+Function AssistantSkillBodyBudget(Const BackendId: String): Integer;
+Var
+  Info: TAssistantBackendInfo;
+Begin
+  Result := 0;
+  If FindAssistantBackend(BackendId, Info) Then
+    Result := Info.SkillBodyBudgetBytes;
 End;
 
 Function AssistantCanSteer(Const BackendId: String): Boolean;

@@ -132,9 +132,48 @@ Begin
   End;
 End;
 
+Function LargeRead(Const Path, Revision, Body: String): String;
+Begin
+  Result := 'File: ' + Path + ' (2 lines total); lines 1–2 of requested 1–2; revision ' + Revision +
+    LineEnding + Body;
+End;
+
+Procedure TestRetainedReadAndSecondBuild;
+Var
+  Path, Body, Later, First, Second, Pointer, Observed, CompileLog: String;
+  Revision: String;
+Begin
+  ResetNativeReads;
+  Path := 'C:\Fixture\build.txt';
+  Body := StringOfChar('A', 1800);
+  Later := StringOfChar('B', 1800);
+  Revision := RememberNativeRead(Path, Body);
+  First := LargeRead(Path, Revision, Body);
+  RememberObservedRead(Path, Revision, First);
+  Check('a large read can be recovered exactly', NativeObservedRead(Path, Revision, Observed) And (Observed = First));
+  Check('a large read becomes a pointer', ConciseRecoverableRead(First, Pointer) And (Pos('Exact text omitted', Pointer) > 0) And
+    (Pos(Revision, Pointer) > 0) And (Pos(Path, Pointer) > 0));
+  Check('the pointer does not carry the body', Pos(Body, Pointer) = 0);
+  Second := RememberNativeRead(Path, Later);
+  Check('a second read still retires the edit gate', (Second <> Revision) And
+    Not NativeRevisionCurrent(Path, Revision, Body, Observed));
+  Check('an intervening later read does not drop the earlier text',
+    NativeObservedRead(Path, Revision, Observed) And (Observed = First));
+  Check('the earlier pointer still recovers that text', ConciseRecoverableRead(First, Pointer) And
+    NativeObservedRead(Path, Revision, Observed) And (Observed = First));
+  CompileLog := 'quiet lazbuild finished: ok=True exit=0 errors=0 warnings=1 hints/notes=7' + LineEnding +
+    StringOfChar('H', 2000);
+  Check('a compile log is not replaced by a read pointer', Not ConciseRecoverableRead(CompileLog, Pointer));
+  Check('a missing revision is not recovered', Not NativeObservedRead(Path, 'native:missing', Observed));
+  Check('a small read stays intact', Not ConciseRecoverableRead(
+    'File: ' + Path + ' (1 lines total); lines 1–1 of requested 1–1; revision ' + Revision + LineEnding + 'short',
+    Pointer));
+End;
+
 Begin
   ResetNativeReads;
   TestRevisionGate;
+  TestRetainedReadAndSecondBuild;
   TestUniqueMatchLeavesDisk;
   TestRegistrationFailureKeepsFile;
   WriteLn('AssistantNativeEditsTest passed');

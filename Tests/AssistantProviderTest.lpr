@@ -2,7 +2,7 @@ Program AssistantProviderTest;
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Classes, SysUtils,
   AssistantTestIDEHost, AssistantModelProvider, AssistantService, AssistantProtocol,
-  AssistantSampler, AssistantHttps, fpjson, jsonparser;
+  AssistantSampler, AssistantHttps, AssistantExactReplace, fpjson, jsonparser;
 Type
   TFakeProvider = Class(TInterfacedObject, IAssistantModelProvider)
     Auth: TAssistantAuthentication;
@@ -102,11 +102,61 @@ Begin
   Finally Parser.Free; Svc.Free; End;
 End;
 
+Procedure TestHistoricalReadPointer;
+Var
+  Svc: TAssistantService;
+  Path, Body, Revision, Observed, Pointer: String;
+  Items: TSamplerInputItemArray;
+  I: Integer;
+  SawPointer, SawFull, SawCompile: Boolean;
+Begin
+  ResetNativeReads;
+  Path := 'C:\Fixture\build.txt';
+  Body := StringOfChar('C', 1800);
+  Revision := RememberNativeRead(Path, Body);
+  Observed := 'File: ' + Path + ' (3 lines total); lines 1–3 of requested 1–3; revision ' + Revision +
+    LineEnding + Body;
+  RememberObservedRead(Path, Revision, Observed);
+  Svc := TAssistantService.Create;
+  Try
+    Svc.AddMessage(amrUser, 'read the catalogue');
+    Svc.AddToolResult('call_old', Observed);
+    Svc.AddMessage(amrAssistant, 'seen');
+    Svc.NoteMessagesStored;
+    Svc.AddMessage(amrUser, 'compile again');
+    Svc.AddToolResult('call_new', Observed);
+    Svc.AddToolResult('call_build', 'quiet lazbuild finished: ok=True exit=0 errors=1 warnings=0 hints/notes=2' +
+      LineEnding + StringOfChar('E', 1800));
+    Items := Svc.ExportSamplerItems(True);
+    SawPointer := False;
+    SawFull := False;
+    SawCompile := False;
+    For I := 0 To High(Items) Do
+      If Items[I].Kind = sikFunctionOutput Then
+        Begin
+          If Items[I].CallId = 'call_old' Then
+            SawPointer := (Pos('Exact text omitted', Items[I].Content) > 0) And (Pos(Body, Items[I].Content) = 0);
+          If Items[I].CallId = 'call_new' Then
+            SawFull := Items[I].Content = Observed;
+          If Items[I].CallId = 'call_build' Then
+            SawCompile := Pos('errors=1', Items[I].Content) > 0;
+        End;
+    Check('a completed read is a pointer', SawPointer);
+    Check('the active read stays complete', SawFull);
+    Check('a later compile does not replace the earlier diagnostics', SawCompile);
+    Check('the pointer revision still returns the original text',
+      NativeObservedRead(Path, Revision, Pointer) And (Pointer = Observed));
+  Finally
+    Svc.Free;
+  End;
+End;
+
 Var Svc: TAssistantService; Fake: TFakeProvider; Provider: IAssistantModelProvider;
   Models: TStringList; Answer, Err: String; Rejected: Boolean;
 Begin
   Application.Initialize;
   TestResponsesContinuation;
+  TestHistoricalReadPointer;
   Fake := TFakeProvider.Create;
   Provider := Fake;
   Svc := TAssistantService.Create;

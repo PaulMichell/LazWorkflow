@@ -547,7 +547,8 @@ Begin
             Lines.Add('  when-to-use: ' + WhenText);
         End;
     Lines.Add('');
-    Lines.Add('Call `read_skill` with the skill name to load the full SKILL.md body. Do not guess a skill you have not loaded.');
+    Lines.Add('Call `read_skill` only for a catalogued skill whose body is not already attached. ' +
+      'Do not guess a skill you have not loaded.');
     Result := Trim(Lines.Text);
   Finally
     Lines.Free;

@@ -2,6 +2,8 @@ Unit AssistantCodexTransport;
 
 { Single-owner, nonblocking JSONL process transport. Use from a worker, never
   the IDE thread. Cancel is the only method callable from another thread.
+  Codex's app-server and a long-lived Claude Code process both use it. ProgramName goes into every error text, and
+  the default keeps Codex's texts, which recovery matches, unchanged.
   Linux and macOS share the Unix pipe loop. Windows writes through one overlapped
   named pipe so Poll does not block, and the child still has a blocking stdin.
   (c) 2026 Michell Computing. }
@@ -18,6 +20,8 @@ Uses
 
 Const
   CodexMaxFrameBytes = 1048576;
+  { The child's output pipe. Large enough that it writes ahead while the owner sleeps between polls. }
+  TransportPipeBufferBytes = 1048576;
   CodexMaxQueueBytes = 4194304;
   CodexMaxQueueFrames = 256;
 
@@ -27,6 +31,8 @@ Type
     FProcess: TProcess;
     FIncoming, FOutgoing: TStringList;
     FBuffer, FError, FStderrTail: String;
+    { Bytes of FBuffer in use. FBuffer grows by doubling, so a long line is not copied again for every read. }
+    FBufferUsed: Integer;
     FReadBytes, FWriteBytes, FWriteOffset: Integer;
     FCancel: LongInt;
     FCancelReason: String;
@@ -35,6 +41,8 @@ Type
     FOwner: TThreadID;
     FExitCode: Integer;
     FWriteSlot: TPipeWriteSlot;
+    FName: String;
+    FMaxFrameBytes, FMaxQueueBytes: Integer;
     {$IFDEF WINDOWS}
     FInputHandle: THandle;
     {$ENDIF}
@@ -45,7 +53,8 @@ Type
     Procedure Drain;
     Procedure Flush;
   Public
-    Constructor Create(WriteTimeoutMs: Cardinal = 10000);
+    Constructor Create(WriteTimeoutMs: Cardinal = 10000; Const ProgramName: String = 'Codex';
+      MaxFrameBytes: Integer = CodexMaxFrameBytes; MaxQueueBytes: Integer = CodexMaxQueueBytes);
     Destructor Destroy; Override;
     Function Start(Const Executable, WorkingDirectory: String; Args: TStrings;
       Environment: TStrings = Nil): Boolean;
@@ -58,6 +67,8 @@ Type
     Function Running: Boolean;
     Property LastError: String Read FError;
     Property ExitCode: Integer Read FExitCode;
+    { The last 4 KB of standard error, for classification. Never shown as it is. }
+    Property StderrTail: String Read FStderrTail;
   End;
 
 Implementation
@@ -65,9 +76,13 @@ Implementation
 Uses
   AssistantCodexDiagnostics;
 
-Constructor TAssistantCodexTransport.Create(WriteTimeoutMs: Cardinal);
+Constructor TAssistantCodexTransport.Create(WriteTimeoutMs: Cardinal; Const ProgramName: String;
+  MaxFrameBytes, MaxQueueBytes: Integer);
 Begin
   Inherited Create;
+  FName := ProgramName;
+  FMaxFrameBytes := MaxFrameBytes;
+  FMaxQueueBytes := MaxQueueBytes;
   FOwner := GetCurrentThreadID;
   FIncoming := TStringList.Create;
   FOutgoing := TStringList.Create;
@@ -86,7 +101,7 @@ End;
 Procedure TAssistantCodexTransport.CheckOwner;
 Begin
   If GetCurrentThreadID <> FOwner Then
-    Raise Exception.Create('Codex transport must be used by its owning worker.');
+    Raise Exception.Create(FName + ' transport must be used by its owning worker.');
 End;
 
 Function TAssistantCodexTransport.InputHandle: THandle;
@@ -101,8 +116,9 @@ End;
 
 Function TAssistantCodexTransport.Start(Const Executable, WorkingDirectory: String;
     Args: TStrings; Environment: TStrings): Boolean;
-{$IFDEF WINDOWS}
 Var
+  StartFailure, ArgumentError: String;
+{$IFDEF WINDOWS}
   ReadHandle: THandle;
   PipeError: String;
 {$ENDIF}
@@ -113,9 +129,11 @@ Begin
   FStderrTail := '';
   FExitCode := -1;
   InterlockedExchange(FCancel, 0);
+  StartFailure := 'Unable to start the ' + FName + ' runtime or configure its pipes.';
   FIncoming.Clear;
   FOutgoing.Clear;
   FBuffer := '';
+  FBufferUsed := 0;
   FReadBytes := 0;
   FWriteBytes := 0;
   FWriteOffset := 1;
@@ -127,7 +145,9 @@ Begin
     FProcess := TProcess.Create(Nil);
     FProcess.Executable := Executable;
     FProcess.CurrentDirectory := WorkingDirectory;
-    FProcess.Parameters.Assign(Args);
+    { Quoted by the C runtime rules on Windows: TProcess's own quoting splits an argument that holds a quote. }
+    If Not AssignProcessArguments(FProcess, Args, ArgumentError) Then
+      Raise Exception.Create(ArgumentError);
     If Assigned(Environment) Then FProcess.Environment.Assign(Environment);
     {$IFDEF WINDOWS}
     FProcess.Options := [poUsePipes, poNoConsole];
@@ -135,20 +155,23 @@ Begin
     FProcess.Options := [poUsePipes];
     {$ENDIF}
     If Not StartInOwnSession(FProcess) Then
-      Raise Exception.Create('Unable to start the Codex runtime or configure its pipes.');
+      Raise Exception.Create(StartFailure);
     {$IFDEF WINDOWS}
     { After Options and StartInOwnSession: both reset every descriptor to a pipe. }
-    If Not CreateChildInputPipe(FInputHandle, ReadHandle, CodexMaxFrameBytes + 16, PipeError) Then
-      Raise Exception.Create('Unable to start the Codex runtime or configure its pipes.');
+    If Not CreateChildInputPipe(FInputHandle, ReadHandle, FMaxFrameBytes + 16, PipeError) Then
+      Raise Exception.Create(StartFailure);
     PreparePipeWrite(FWriteSlot);
     If FWriteSlot.Event = 0 Then
-      Raise Exception.Create('Unable to start the Codex runtime or configure its pipes.');
+      Raise Exception.Create(StartFailure);
     FProcess.InputDescriptor.IOType := iotHandle;
     FProcess.InputDescriptor.CustomHandle := ReadHandle;
     FProcess.InputDescriptor.CustomHandleIsInheritable := True;
     ReadHandle := 0;
     {$ENDIF}
     PreferBackgroundPriority(FProcess);
+    { TProcess's default is 1 KB. With it the child stalls after each kilobyte until the next poll, which on Windows
+      can be 15 ms away, so a large line arrived at about 100 KB/s. }
+    FProcess.PipeBufferSize := TransportPipeBufferBytes;
     FProcess.Execute;
     {$IFNDEF WINDOWS}
     If Not SetPipeNonBlocking(FProcess.Input.Handle) Then
@@ -164,7 +187,7 @@ Begin
         {$IFDEF WINDOWS}
         ClosePipeHandle(ReadHandle);
         {$ENDIF}
-        Fail('Unable to start the Codex runtime or configure its pipes.');
+        Fail(StartFailure);
       End;
   End;
 End;
@@ -211,16 +234,16 @@ Begin
   CheckOwner;
   Result := False;
   If (FError <> '') Or Not Running Then Exit;
-  If (Length(JsonLine) > CodexMaxFrameBytes) Or (Pos(#10, JsonLine) > 0) Or
+  If (Length(JsonLine) > FMaxFrameBytes) Or (Pos(#10, JsonLine) > 0) Or
     (Pos(#13, JsonLine) > 0) Or (JsonLine = '') Then
       Begin
-        Fail('Invalid or oversized outgoing Codex frame.');
+        Fail('Invalid or oversized outgoing ' + FName + ' frame.');
         Exit;
       End;
   If (FOutgoing.Count >= CodexMaxQueueFrames) Or
-    (Length(JsonLine) + 1 > CodexMaxQueueBytes - FWriteBytes) Then
+    (Length(JsonLine) + 1 > FMaxQueueBytes - FWriteBytes) Then
       Begin
-        Fail('Codex outgoing queue limit exceeded.');
+        Fail(FName + ' outgoing queue limit exceeded.');
         Exit;
       End;
   If FOutgoing.Count = 0 Then FWriteStarted := 0;
@@ -229,37 +252,62 @@ Begin
   Result := True;
 End;
 
+{ Splits at each line feed and appends whole runs into a buffer that grows by doubling. A picture can make one line
+  megabytes long; growing the string for each read copied it again every time. }
 Procedure TAssistantCodexTransport.AcceptBytes(Const Bytes: String);
 Var
-  I: Integer;
+  RunStart, RunEnd, Count, Capacity: Integer;
+  Frame: String;
 Begin
-  For I := 1 To Length(Bytes) Do
-    If Bytes[I] = #10 Then
-      Begin
-        If (Length(FBuffer) > 0) And (FBuffer[Length(FBuffer)] = #13) Then
-          Delete(FBuffer, Length(FBuffer), 1);
-        If FBuffer <> '' Then
-          Begin
-            If (FIncoming.Count >= CodexMaxQueueFrames) Or
-              (Length(FBuffer) > CodexMaxQueueBytes - FReadBytes) Then
-                Begin
-                  Fail('Codex incoming queue limit exceeded.');
-                  Exit;
-                End;
-            FIncoming.Add(FBuffer);
-            Inc(FReadBytes, Length(FBuffer));
-          End;
-        FBuffer := '';
-      End
-            Else
+  RunStart := 1;
+  While RunStart <= Length(Bytes) Do
+    Begin
+      RunEnd := RunStart;
+      While (RunEnd <= Length(Bytes)) And (Bytes[RunEnd] <> #10) Do
+        Inc(RunEnd);
+      Count := RunEnd - RunStart;
+      If FBufferUsed + Count > FMaxFrameBytes Then
+        Begin
+          Fail('Oversized incoming ' + FName + ' frame.');
+          Exit;
+        End;
+      If Count > 0 Then
+        Begin
+          If FBufferUsed + Count > Length(FBuffer) Then
+            Begin
+              Capacity := Length(FBuffer) * 2;
+              If Capacity < FBufferUsed + Count Then
+                Capacity := FBufferUsed + Count;
+              If Capacity < 4096 Then
+                Capacity := 4096;
+              SetLength(FBuffer, Capacity);
+            End;
+          Move(Bytes[RunStart], FBuffer[FBufferUsed + 1], Count);
+          Inc(FBufferUsed, Count);
+        End;
+      If RunEnd > Length(Bytes) Then
+        Exit;
+      { A line feed ends the frame. }
+      If (FBufferUsed > 0) And (FBuffer[FBufferUsed] = #13) Then
+        Dec(FBufferUsed);
+      If FBufferUsed > 0 Then
+        Begin
+          If (FIncoming.Count >= CodexMaxQueueFrames) Or
+            (FBufferUsed > FMaxQueueBytes - FReadBytes) Then
               Begin
-                If Length(FBuffer) >= CodexMaxFrameBytes Then
-                  Begin
-                    Fail('Oversized incoming Codex frame.');
-                    Exit;
-                  End;
-                FBuffer := FBuffer + Bytes[I];
+                Fail(FName + ' incoming queue limit exceeded.');
+                Exit;
               End;
+          Frame := Copy(FBuffer, 1, FBufferUsed);
+          FIncoming.Add(Frame);
+          Inc(FReadBytes, FBufferUsed);
+        End;
+      FBufferUsed := 0;
+      { A large line's buffer is not kept for the small lines after it. }
+      If Length(FBuffer) > 1048576 Then
+        FBuffer := '';
+      RunStart := RunEnd + 1;
+    End;
 End;
 
 Procedure TAssistantCodexTransport.Drain;
@@ -307,7 +355,7 @@ Begin
     Again, PipeError) Then
     Begin
       If (PipeError = '') Or (PipeError = 'Unable to protect the pipe write.') Then
-        Fail('Unable to protect Codex pipe write.')
+        Fail('Unable to protect ' + FName + ' pipe write.')
       Else
         Fail(PipeError);
       Exit;
@@ -316,7 +364,7 @@ Begin
     Begin
       If FWriteStarted = 0 Then FWriteStarted := GetTickCount64
       Else If GetTickCount64 - FWriteStarted >= FWriteTimeout Then
-        Fail('Codex stdin write timed out.');
+        Fail(FName + ' stdin write timed out.');
       Exit;
     End;
   If N > 0 Then
@@ -331,7 +379,7 @@ Begin
         End;
     End
   Else If Closed Then
-    Fail('Codex stdin closed unexpectedly.');
+    Fail(FName + ' stdin closed unexpectedly.');
 End;
 
 Procedure TAssistantCodexTransport.Poll;
@@ -342,7 +390,7 @@ Begin
   If InterlockedCompareExchange(FCancel, 0, 0) <> 0 Then
     Begin
       If FCancelReason <> '' Then Fail(FCancelReason)
-      Else Fail('Codex connection cancelled.');
+      Else Fail(FName + ' connection cancelled.');
       Exit;
     End;
   If Not Assigned(FProcess) Then Exit;
@@ -353,10 +401,14 @@ Begin
       { Drain remaining bytes over bounded polls before reporting EOF. }
       If FProcess.Output.NumBytesAvailable > 0 Then Exit;
       Detail := ' Exit status ' + IntToStr(FProcess.ExitCode) + '.';
-      If FStderrTail <> '' Then Detail := Detail + ' Diagnostic: ' + CodexDiagnosticCategory(FStderrTail) + '.';
-      FStderrTail := '';
-      If FBuffer <> '' Then Fail('Codex exited with a truncated protocol frame.' + Detail)
-      Else Fail('Codex runtime exited.' + Detail);
+      { Codex's categories describe Codex's own stderr. Another program keeps its tail for the caller. }
+      If (FStderrTail <> '') And (FName = 'Codex') Then
+        Begin
+          Detail := Detail + ' Diagnostic: ' + CodexDiagnosticCategory(FStderrTail) + '.';
+          FStderrTail := '';
+        End;
+      If FBufferUsed > 0 Then Fail(FName + ' exited with a truncated protocol frame.' + Detail)
+      Else Fail(FName + ' runtime exited.' + Detail);
       Exit;
     End;
   Flush;

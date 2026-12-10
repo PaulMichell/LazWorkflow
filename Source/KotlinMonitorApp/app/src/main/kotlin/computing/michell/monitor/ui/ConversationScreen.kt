@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -73,6 +74,7 @@ import computing.michell.monitor.ui.model.LinkPhase
 import computing.michell.monitor.ui.model.MonitorUi
 import computing.michell.monitor.ui.model.NotDeliveredRetry
 import computing.michell.monitor.ui.model.PendingPromptMark
+import computing.michell.monitor.ui.model.PromptDelivery
 import computing.michell.monitor.ui.model.OfflineReviewBanner
 import computing.michell.monitor.ui.model.WireBlock
 import computing.michell.monitor.ui.model.WireImage
@@ -95,6 +97,10 @@ import kotlinx.coroutines.launch
 
 private val UserFill = Color(0xFFE5F8EF)
 private val UserEdge = Color(0xFFC5E4D5)
+private val PendingFill = Color(0xFFFFF2D4)
+private val PendingEdge = Color(0xFFE1B863)
+private val FailedFill = Color(0xFFFDE8E7)
+private val FailedEdge = Color(0xFFDEA4A0)
 private val AnswerFill = Color(0xFFF7F7F7)
 private val AnswerEdge = Color(0xFFE4E4E4)
 private val ToolFill = Color(0xFFF4F4F4)
@@ -149,6 +155,8 @@ fun ConversationScreen(
     onPermissionConsumed()
   }
   val promptValue = promptFieldValue(ui.draft, dictation.selectionStart, dictation.selectionEnd)
+  val failedPrompt = ui.pendingPrompts.lastOrNull { it.retryable }
+  val retry = retryablePrompt(ui) != null
   Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     ConversationPane(
       shown, phase, bitmaps, onReading, onViewWidth, onEditPending, onDeletePending,
@@ -157,14 +165,9 @@ fun ConversationScreen(
     key(ui.pendingEpoch) {
       PromptField(promptValue, ui.disconnected, onPrompt)
     }
-    if (ui.banner.isNotEmpty()) {
-      Text(ui.banner)
-    }
+    if (ui.banner.isNotEmpty()) Text(ui.banner)
     if (ui.reviewingOffline) {
       Text(OfflineReviewBanner)
-    }
-    if (ui.undeliveredPrompt.isNotEmpty()) {
-      TextButton(onClick = onRetry) { Text(NotDeliveredRetry) }
     }
     val syncing = linkSyncing(phase, ui.disconnected, ui.catchingUp, ui.pairedElsewhere)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -176,14 +179,18 @@ fun ConversationScreen(
         onClick = {
           // The field is controlled, but a tap must still submit the text on screen.
           if (promptValue.text != ui.draft) onPrompt(promptValue.text, promptValue.selection.start, promptValue.selection.end)
-          onSend()
+          if (retry) onRetry() else onSend()
         },
-        enabled = sendActionEnabled(ui.view, ui.disconnected, phase, ui.planRunning, syncing || ui.sendWhileOffline) &&
-          !dictation.sendMustWait
-      ) { Text(actionCaption(ui.view)) }
+        enabled = commandWired(ui.capabilities, "send", !dictation.sendMustWait &&
+          (retry || sendActionEnabled(ui.view, ui.disconnected, phase, ui.planRunning, syncing || ui.sendWhileOffline)))
+      ) { Text(if (retry) "Retry" else if (failedPrompt != null) "Send" else actionCaption(ui.view)) }
       // Offline, Stop is offered only for a prompt that has not left the phone; it takes that prompt back.
-      Button(onClick = onStop, enabled = ui.view.canStop && (!ui.disconnected || ui.sendWhileOffline)) { Text("Stop") }
-      Button(onClick = onNew, enabled = newConversationEnabled(ui.view, ui.disconnected, phase, ui.planRunning, syncing)) { Text("New") }
+      Button(
+        onClick = onStop,
+        enabled = commandWired(ui.capabilities, "stop", !ui.stopPending && ui.view.canStop && (!ui.disconnected || ui.sendWhileOffline))
+      ) { Text(if (ui.stopPending) "Stopping…" else "Stop") }
+      if ("new_conversation" in ui.capabilities)
+        Button(onClick = onNew, enabled = newConversationEnabled(ui.view, ui.disconnected, phase, ui.planRunning, syncing)) { Text("New") }
     }
   }
 }
@@ -219,12 +226,13 @@ private fun ConversationPane(
   var followHead by remember { mutableStateOf(true) }
   val programmatic = remember { mutableStateOf(false) }
   val reportReading = rememberUpdatedState(onReading)
+  DisposableEffect(Unit) {
+    onDispose { reportReading.value(readingDemand(true, emptySet(), 0, 0)) }
+  }
   var anchorKey by remember { mutableStateOf("") }
   var anchorOffset by remember { mutableStateOf(0) }
-  // Pending bubbles are drawn after the rows, so the head is the last of them while any show.
   val pendingMarks = visiblePendingMarks(ui)
-  val pendingShown = pendingMarks.isNotEmpty()
-  val headIndex = if (pendingShown) rows.size + pendingMarks.lastIndex else rows.lastIndex
+  val headIndex = rows.size + pendingMarks.size - 1
   LaunchedEffect(ui.pendingEpoch) {
     if (ui.pendingEpoch <= 0) return@LaunchedEffect
     // The user's own prompt brings the reader to the head at once, wherever they had scrolled.
@@ -287,11 +295,14 @@ private fun ConversationPane(
         anchorKey = firstRow.key
         anchorOffset = anchor.second
       }
-      val visible = indices.mapNotNull { index -> rows.getOrNull(index)?.turnIndex }.filter { index -> index >= 0 }.toSet()
+      val visibleRows = indices.mapNotNull(rows::getOrNull)
+      val visible = visibleRows.map { it.turnIndex }.filter { it >= 0 }.toSet()
+      val visibleImages = visibleRows.flatMap { row -> row.block?.images.orEmpty().map { it.id } }
+        .filter { it.isNotEmpty() }.distinct()
       val place = retainedAnchor(rows, anchorKey, anchorOffset)
       reportReading.value(readingDemand(
         followHead, visible, place?.first ?: firstIndex ?: 0, place?.second ?: anchor.second
-      ))
+      ).copy(visibleImageIds = visibleImages))
     }
   }
   LazyColumn(
@@ -318,20 +329,18 @@ private fun ConversationPane(
       item(key = "pending:" + mark.id.ifEmpty { index.toString() }) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           val pending = WireBlock(
-            ui.pendingKind.ifEmpty { "user" }, "pending", "", "", "", mark.text, false, true, 0, emptyList()
+            "user", "pending", "", "", "", mark.text, false, true, 0, emptyList()
           )
-          RoleBlock(
-            pending,
-            bitmaps,
-            ui.imageReasons,
-            ui.hostGeneration,
-            foldBlockKey(ui.conversationGeneration, "", pending.blockId, index),
-            !ui.disconnected,
-            ui.showThinking
-          )
-          if (mark.editable && mark.id.isNotEmpty()) {
+          val (fill, edge) = when (mark.delivery) {
+            PromptDelivery.Received, PromptDelivery.Running -> UserFill to UserEdge
+            PromptDelivery.Failed -> FailedFill to FailedEdge
+            else -> PendingFill to PendingEdge
+          }
+          val caption = if (index == pendingMarks.lastIndex) promptDeliveryCaption(mark) else ""
+          BubbleBlock(pending, ui.hostGeneration, fill, edge, Alignment.End, 0.85f, bitmaps, ui.imageReasons, false, caption)
+          if (mark.id.isNotEmpty() && (mark.editable || mark.dismissable)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
+              if (mark.editable) TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
               TextButton(onClick = { onDeletePending(mark.id) }) { Text("Delete") }
             }
           }
@@ -451,6 +460,7 @@ fun ActivityStatus(
   phase: LinkPhase,
   listening: Boolean,
   statusMessage: String,
+  planTab: Boolean,
   modifier: Modifier = Modifier
 ) {
   var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -468,7 +478,12 @@ fun ActivityStatus(
   }
   val model = runtimeCaption(ui.view.model)
   val activity = screenActivity(ui, phase, now, pending)
-  val right = if (linkLive) promptActivityRight(activity, listening, statusMessage) else heldPromptActivity(pending, phase)
+  val planActivity = if (planTab && linkLive) planTabActivity(ui, now) else ""
+  val right = when {
+    planActivity.isNotEmpty() -> planActivity
+    linkLive -> promptActivityRight(activity, listening, statusMessage)
+    else -> heldPromptActivity(pending, phase)
+  }
   val statusStyle = MaterialTheme.typography.bodySmall
   val chip = monitorChip(ui.linkKind, ui.statusBusy)
   val connectionText = statusConnectionLabel(chip.label, ui.banner)
@@ -514,7 +529,7 @@ fun ActivityStatus(
       overflow = TextOverflow.Ellipsis,
       textAlign = TextAlign.End,
       style = statusStyle,
-      modifier = Modifier.weight(1f)
+      modifier = if (planActivity.isEmpty()) Modifier.weight(1f) else Modifier.padding(start = 4.dp)
     )
   }
   if (usageOpen && model.isNotEmpty()) {
@@ -533,6 +548,14 @@ private fun PromptField(value: TextFieldValue, disconnected: Boolean, onPrompt: 
     enabled = promptFieldEnabled(disconnected),
     label = { Text("Prompt") }
   )
+}
+
+fun retryablePrompt(ui: MonitorUi): PendingPromptMark? =
+  if (ui.draft.isBlank()) ui.pendingPrompts.lastOrNull { it.retryable } else null
+
+internal fun promptDeliveryCaption(mark: PendingPromptMark): String {
+  if (!mark.showStatus || mark.delivery == PromptDelivery.Running) return ""
+  return if (mark.error.isEmpty()) mark.delivery.caption else "${mark.delivery.caption} · ${mark.error}"
 }
 
 /** The queue when the screen has one, otherwise the single pending prompt the older pages set. */
@@ -660,7 +683,8 @@ private fun BubbleBlock(
   widthFraction: Float,
   bitmaps: Map<String, Bitmap>,
   reasons: Map<String, String>,
-  fetchImages: Boolean
+  fetchImages: Boolean,
+  status: String = ""
 ) {
   Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = align) {
     Column(
@@ -672,9 +696,14 @@ private fun BubbleBlock(
         .padding(12.dp),
       verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-      if (block.title.isNotEmpty()) Text(block.title, fontWeight = FontWeight.Bold)
+      val title = when (displayKind(block)) {
+        "user", "steer" -> block.title.ifBlank { "User" }
+        else -> block.title
+      }
+      if (title.isNotEmpty()) Text(title, fontWeight = FontWeight.Bold)
       if (block.body.isNotEmpty()) MarkdownText(block.body, live = block.running)
       block.images.forEach { image -> ImageTile(image, hostGeneration, bitmaps, reasons, fetchImages) }
+      if (status.isNotEmpty()) Text(status, color = QuietText, style = MaterialTheme.typography.bodySmall)
     }
   }
 }

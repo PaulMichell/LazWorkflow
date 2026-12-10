@@ -77,19 +77,12 @@ and especially useful for reviewing what the assistant has just changed before y
 
 <img src="Documents/AssistantPlanRunApp.png" alt="The Assistant Monitor phone app following a plan run" width="270" align="right">
 
-Long plan runs do not need you at the desk. The IDE host is one HTTPS listener. The phone asks for a short pulse and
-fetches only what changed. The wire contract is `Documents/MonitorProtocolV4.md`. The default port is 56122.
+Long plan runs do not need you at the desk. The monitor pairs the IDE with an Android phone app over your local network
+using TLS and a one-time pairing code. From the phone you can follow the conversation and the plan as they update,
+approve tool calls, send a message, or stop the turn.
 
-Pair a phone from Assistant, Remote Monitor:
-
-1. Enable the listener. The address shown is the machine's LAN address, not a virtual adapter.
-2. Generate a pairing code. It is ten characters, single-use, and expires after two minutes.
-3. On the phone, open Settings, enter that address and port, enter the code, and tap Connect.
-
-The phone pins the certificate fingerprint. A saved token does not need a new code. Catalogue 3 pairings do not carry
-over. From the phone you can follow the conversation and the plan, approve a tool call, send a message, or stop the
-turn. The phone never calls a model and never runs a tool; everything still happens in the IDE. The app is in
-`Source/KotlinMonitorApp/`.
+The phone app is in `Source/KotlinMonitorApp/`. The phone never calls a model and never runs a tool; everything still
+happens in the IDE.
 
 <br clear="right">
 
@@ -113,11 +106,12 @@ turn. The phone never calls a model and never runs a tool; everything still happ
 2. In Lazarus, open each package from `Packages/` with *Package → Open Package File (.lpk)* and choose
    *Use → Install*, in this order:
 
-   1. `LazStyledText.lpk`
-   2. `LazWorkflowCommon.lpk`
-   3. `LazRepositoryTools.lpk`
-   4. `LazAssistantTools.lpk`
-   5. `LazAssistantMonitor.lpk` (optional, for the phone monitor)
+   1. `Packages/SpellingControls.lpk`
+   2. `Packages/LazStyledText.lpk`
+   3. `Packages/LazWorkflowCommon.lpk`
+   4. `Packages/LazRepositoryTools.lpk`
+   5. `Packages/LazAssistantTools.lpk`
+   6. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
 
 3. Rebuild the IDE when asked. After any later change to a package, rebuild with *Tools → Build Lazarus* to see it.
 

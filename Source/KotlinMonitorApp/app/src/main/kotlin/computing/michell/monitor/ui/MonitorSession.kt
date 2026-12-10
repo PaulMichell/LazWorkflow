@@ -2,59 +2,118 @@ package computing.michell.monitor.ui
 
 /* Pulse loop and sync engine for one paired desktop (c) 2026 Michell Computing.
 
-   The view model observes this session's link, pulse and Room database.
-   An unpaired phone does not open a socket. */
+   The view model observes this session's link, pulse and Room database. */
 
 import android.app.Application
 import android.net.ConnectivityManager
+import android.util.Log
 import computing.michell.monitor.WatchBridge
 import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.data.openMonitorDatabase
+import computing.michell.monitor.net.ConnectResult
 import computing.michell.monitor.net.CommandSender
+import computing.michell.monitor.net.ImageLoader
+import computing.michell.monitor.net.ImageRequest
+import computing.michell.monitor.net.RetryWake
+import computing.michell.monitor.net.connectEndpoint
 import computing.michell.monitor.net.SaveQuestion
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.net.MonitorHttp
 import computing.michell.monitor.net.PairingStore
+import computing.michell.monitor.net.monitorEndpoint
+import computing.michell.monitor.net.pulseRetryDelayMs
 import computing.michell.monitor.net.PulseLoop
-import computing.michell.monitor.net.PulseSource
+import computing.michell.monitor.net.httpPulseSource
 import computing.michell.monitor.net.SyncEngine
 import computing.michell.monitor.net.WifiRoute
 import computing.michell.monitor.net.WifiSample
 import computing.michell.monitor.net.WifiSocketFactory
-import computing.michell.monitor.net.requestPulse
 import computing.michell.monitor.ui.model.MonitorLimits
+import computing.michell.monitor.ui.model.MonitorImageDirectoryName
+import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.HttpUrl
+import java.util.concurrent.atomic.AtomicReference
 
-class MonitorSession(private val application: Application) : AutoCloseable {
-  val database: MonitorDatabase = openMonitorDatabase(application)
-  private val pairing = runCatching { PairingStore(application) }.getOrNull()
+class MonitorSession internal constructor(
+  val database: MonitorDatabase,
+  private val pairing: PairingStore?,
+  private val routeForAttempt: () -> WifiRoute? = { null },
+  private val sessionDispatcher: CoroutineDispatcher = Dispatchers.Main,
+  private val waitForRetry: suspend (Long) -> Unit = { delay(it) },
+  private val imageStorage: File? = null
+) : AutoCloseable {
+  constructor(application: Application) : this(
+    openMonitorDatabase(application),
+    openPairingStore(application),
+    { application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute) },
+    imageStorage = File(application.filesDir, MonitorImageDirectoryName)
+  )
+
+  private data class ConnectionRequest(
+    val url: HttpUrl,
+    val code: String?,
+    val settingsPin: String,
+    val replacementPin: String,
+    val applyPin: Boolean,
+    val expiredToken: String? = null
+  )
   private val linkState = MutableStateFlow<LinkState>(LinkState.Stopped)
   val link: StateFlow<LinkState> = linkState.asStateFlow()
   private val pulseState = MutableStateFlow("")
   val pulseJson: StateFlow<String> = pulseState.asStateFlow()
   private val seenState = MutableStateFlow(0L)
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
-  var paired: Boolean = false
+  @Volatile var pulseReceivedAtMs: Long = 0L
+    private set
+  private val stopPendingState = MutableStateFlow(false)
+  val stopPending: StateFlow<Boolean> = stopPendingState.asStateFlow()
+  @Volatile var paired: Boolean = false
+    private set
+  @Volatile var capabilities: Set<String> = emptySet()
     private set
 
   private val lifetime = SupervisorJob()
-  private var generation = SupervisorJob(lifetime)
+  @Volatile private var generation = SupervisorJob(lifetime)
+  val attempt: Job get() = generation
+  private val connectingState = MutableStateFlow(false)
+  val connecting = connectingState.asStateFlow()
+  private val feedbackState = MutableStateFlow("")
+  val feedback = feedbackState.asStateFlow()
+  private val certificateState = MutableStateFlow("")
+  val certificate = certificateState.asStateFlow()
+  private var certificateEndpoint: HttpUrl? = null
+  private val codeRequiredState = MutableStateFlow(false)
+  val codeRequired = codeRequiredState.asStateFlow()
+  private val pollingAllowed = MutableStateFlow(true)
+  private var target: HttpUrl? = null
   private var loop: PulseLoop? = null
-  private var sync: SyncEngine? = null
-  private var commands: CommandSender? = null
+  private var wifiObserver: AutoCloseable? = null
+  private val networkWake = RetryWake()
+  private val publication = Any()
+  private var publicationId = 0L
+  private var transport: MonitorHttp? = null
+  @Volatile private var sync: SyncEngine? = null
+  @Volatile private var commands: CommandSender? = null
+  @Volatile private var images: ImageLoader? = null
   var onSaveQuestion: (SaveQuestion) -> Unit = {}
 
-  fun sendPrompt(text: String): String = commands?.send(text).orEmpty()
+  fun promptSender(): CommandSender? = commands
 
   fun runPlan(): String = commands?.runPlan().orEmpty()
+
+  fun stop(): String = commands?.stop().orEmpty()
 
   fun stopPlan(): String = commands?.stopPlan().orEmpty()
 
@@ -64,7 +123,11 @@ class MonitorSession(private val application: Application) : AutoCloseable {
 
   fun insertTask(taskId: String, note: String): String = commands?.insertTask(taskId, note).orEmpty()
 
-  fun decideApproval(toolId: String, decision: String): String = commands?.approval(toolId, decision).orEmpty()
+  fun decideApproval(toolId: String, decision: String, attempt: Job): String? {
+    val sender = synchronized(publication) { commands.takeIf { generation === attempt } }
+      ?: return "The link is down."
+    return sender.approvalFailure(toolId, decision)
+  }
 
   fun confirmSave(id: String) { commands?.confirmSave(id) }
 
@@ -72,35 +135,138 @@ class MonitorSession(private val application: Application) : AutoCloseable {
 
   fun approvalDetail(): String = sync?.approvalDetail().orEmpty()
 
-  fun steerPrompt(text: String): String = commands?.steer(text).orEmpty()
+  fun loadVisibleImages(requests: List<ImageRequest>, attempt: Job) {
+    val loader = synchronized(publication) { images.takeIf { generation === attempt } } ?: return
+    loader.load(if (linkState.value is LinkState.Connected) requests else emptyList())
+  }
 
-  fun editQueued(id: String, text: String): Boolean = commands?.editPrompt(id, text) ?: false
+  fun imageReason(id: String): String = images?.missingReason(id).orEmpty()
 
   fun deleteQueued(id: String): Boolean = commands?.deletePrompt(id) ?: false
 
-  fun retarget(address: String, port: Int) {
-    detach()
-    val record = pairing?.let { store ->
-      runCatching {
-        if (address.isNotEmpty()) store.lookup(address, port) else store.selected()
-      }.getOrNull()
-    }
-    if (record == null || !record.paired) {
-      paired = false
-      linkState.value = LinkState.Unpaired
-      pulseState.value = ""
+  fun savedEndpoint(): HttpUrl? = runCatching {
+    pairing?.selected()?.let { monitorEndpoint(it.address, it.port) }
+  }.getOrNull()
+
+  fun savedPin(): String = runCatching { pairing?.selected()?.pin.orEmpty() }.getOrDefault("")
+
+  /** Unit tests call this. A radio change is not required. */
+  fun networkChanged() = networkWake.changed()
+
+  fun connect(
+    address: String, port: Int, code: String? = null, confirmedPin: String = "",
+    settingsPin: String = "", applyPin: Boolean = false
+  ) {
+    val url = monitorEndpoint(address, port)
+    if (url != null && target == url &&
+      (connectingState.value || (!applyPin && linkState.value is LinkState.Connected))) return
+    val replacementPin = confirmedPin.takeIf {
+      it.isNotEmpty() && certificateEndpoint == url && certificateState.value == it
+    }.orEmpty()
+    if (url == null) {
+      clearConnectionInput()
+      if (code != null) feedbackState.value = "Enter a host address and a port from 1 to 65535."
       return
     }
-    attach(record.address, record.port, record.token)
+    certificateEndpoint = null
+    certificateState.value = ""
+    val saved = runCatching { pairing?.selected() }.getOrNull()
+    val configured = saved?.let { monitorEndpoint(it.address, it.port) == url && it.clientId.isNotEmpty() } == true
+    startAttempt(ConnectionRequest(url, code ?: if (configured) "" else null, settingsPin, replacementPin, applyPin))
+  }
+
+  private fun startAttempt(request: ConnectionRequest) {
+    detach()
+    val url = request.url
+    target = url
+    linkState.value = LinkState.Unpaired
+    feedbackState.value = ""
+    codeRequiredState.value = false
+    val store = pairing
+    if (store == null) {
+      feedbackState.value = "Secure pairing storage is unavailable on this phone."
+      return
+    }
+
+    connectingState.value = true
+    val scope = CoroutineScope(generation + sessionDispatcher)
+    val attempt = synchronized(publication) { publicationId }
+    val route = routeForAttempt()
+    val sockets = WifiSocketFactory(route ?: WifiSample { })
+    scope.launch {
+      if (request.expiredToken != null) pollingAllowed.first { it }
+      var failures = 0
+      while (true) {
+        when (val result = connectEndpoint(
+          store, url.host, url.port, request.code, request.settingsPin, request.replacementPin,
+          request.applyPin && failures == 0, request.expiredToken
+        ) { pins, presented -> MonitorHttp(pins, sockets, presented) }) {
+          is ConnectResult.Ready -> {
+            feedbackState.value = ""
+            capabilities = result.capabilities
+            attach(result.url, result.http, result.pairing.token, scope, route, attempt,
+              newlyClaimed = result.claimed)
+            return@launch
+          }
+          is ConnectResult.Occupied -> {
+            val backoff = pulseRetryDelayMs(failures, 999)
+            failures = (failures + 1).coerceAtMost(4)
+            feedbackState.value = result.message
+            linkState.value = LinkState.Retrying(System.currentTimeMillis() + backoff)
+            waitForRetry(backoff)
+            pollingAllowed.first { it }
+          }
+          is ConnectResult.CodeRequired -> {
+            connectingState.value = false
+            linkState.value = LinkState.Unpaired
+            feedbackState.value = result.message
+            codeRequiredState.value = true
+            return@launch
+          }
+          is ConnectResult.PinRejected -> {
+            connectingState.value = false
+            offerCertificate(url, result.presented)
+            return@launch
+          }
+          is ConnectResult.Stopped -> {
+            connectingState.value = false
+            feedbackState.value = result.message
+            if (request.replacementPin.isNotEmpty()) offerCertificate(url, request.replacementPin)
+            return@launch
+          }
+        }
+      }
+    }
+  }
+
+  fun clearConnectionInput() {
+    if (target != null || connectingState.value) {
+      detach()
+      target = null
+      linkState.value = LinkState.Unpaired
+    }
+    certificateEndpoint = null
+    certificateState.value = ""
+    feedbackState.value = ""
+    codeRequiredState.value = false
+  }
+
+  private fun offerCertificate(url: HttpUrl, pin: String) {
+    linkState.value = LinkState.PinMismatch
+    certificateEndpoint = url
+    certificateState.value = pin
+    feedbackState.value = "The desktop certificate changed. Compare the fingerprint below with Remote Monitor before trusting it and pairing again."
   }
 
   fun foreground() {
+    pollingAllowed.value = true
     val current = loop ?: return
     current.foreground()
     current.start()
   }
 
   fun background(watching: Boolean) {
+    pollingAllowed.value = watching
     loop?.background(watching)
     WatchBridge.setWatching(watching)
   }
@@ -110,7 +276,8 @@ class MonitorSession(private val application: Application) : AutoCloseable {
   }
 
   fun planOpen(open: Boolean) {
-    sync?.planScreenOpen = open
+    val engine = sync ?: return
+    engine.planScreenOpen = open && linkState.value is LinkState.Connected
   }
 
   fun followHead(following: Boolean) {
@@ -123,58 +290,148 @@ class MonitorSession(private val application: Application) : AutoCloseable {
     database.close()
   }
 
-  private fun attach(address: String, port: Int, token: String) {
-    val url = "https://$address:$port/".toHttpUrlOrNull() ?: run {
-      paired = false
-      linkState.value = LinkState.Unpaired
-      return
-    }
-    val connectivity = application.getSystemService(ConnectivityManager::class.java)
-    val sample: WifiSample = if (connectivity == null) WifiSample { } else WifiRoute(connectivity)
-    val http = MonitorHttp(pairing ?: return, WifiSocketFactory(sample))
-    val created = PulseLoop(PulseSource { query -> requestPulse(http.pulse, url, query) })
-    val endpoint = "$address:$port"
+  private fun attach(
+    url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?, attempt: Long, newlyClaimed: Boolean
+  ) {
+    val presented = AtomicReference("")
+    val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
+    val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
-    val sender = CommandSender(database, http.commands, url, endpoint, token, onSaveQuestion = { question -> onSaveQuestion(question) })
+    val sender = CommandSender(
+      database, http.commands, url, endpoint, token,
+      onSaveQuestion = { question -> scope.launch { onSaveQuestion(question) } },
+      dispatchDrain = { drain -> scope.launch(Dispatchers.IO) { drain() } }
+    )
     sender.noteLink(false)
     created.useToken(token)
     loop = created
+    val wake = networkWake.listen(created::wifiChanged)
+    wifiObserver = try {
+      val routeWatch = route?.observeChanges(networkWake::changed)
+      AutoCloseable {
+        wake.close()
+        routeWatch?.close()
+      }
+    } catch (error: RuntimeException) {
+      wake.close()
+      Log.w("RemoteMonitor", "Could not observe Wi-Fi changes", error)
+      null
+    }
+    transport = http
     WatchBridge.attach(created)
     sync = engine
-    commands = sender
-    paired = true
-    val scope = CoroutineScope(generation + Dispatchers.IO)
+    if (!owned(attempt) {
+      commands = sender
+      images = imageStorage?.let { ImageLoader(database, http.openLane(), url, it, endpoint, token) }
+      paired = true
+    }) return
     scope.launch {
-      created.state.collect { state ->
-        linkState.value = state
-        sender.noteLink(state is LinkState.Connected)
+      created.state.collect {
+        val state = created.state.value
+        val reclaim = state is LinkState.Unpaired && (!newlyClaimed || created.heartbeats.replayCache.isNotEmpty())
+        if (!owned(attempt) {
+          if (state !is LinkState.Connected) sender.noteLink(false)
+          linkState.value = state
+          when (state) {
+            LinkState.Unpaired -> if (!reclaim) {
+              connectingState.value = false
+              feedbackState.value = "The desktop rejected the new pairing. Try Connect again."
+            }
+            LinkState.PinMismatch -> {
+              connectingState.value = false
+              offerCertificate(url, presented.get())
+            }
+            else -> Unit
+          }
+        }) return@collect
+        if (reclaim) startAttempt(ConnectionRequest(url, "", "", "", applyPin = false, expiredToken = token))
       }
     }
     scope.launch {
+      var firstPulse = true
       created.pulses.collect { message ->
-        engine.onPulse(message.json)
-        sender.onPulse(message.json)
-        pulseState.value = message.json
-        seenState.value = message.at
-        WatchBridge.publish(message.json)
+        if (!owned(attempt) {
+          if (firstPulse) {
+            firstPulse = false
+            runCatching {
+              if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
+            }
+          }
+          pulseReceivedAtMs = message.receivedAtMs
+          pulseState.value = message.json
+          connectingState.value = false
+          WatchBridge.publish(message.json)
+          engine.onPulse(message.json)
+        }) return@collect
       }
     }
-    created.start()
+    scope.launch {
+      created.heartbeats.collect { message ->
+        owned(attempt) {
+          seenState.value = message.receivedAtMs
+          stopPendingState.value = message.stopPending
+          val state = created.state.value
+          if (state is LinkState.Connected && state.at == message.at && created.heartbeats.replayCache.lastOrNull() === message) {
+            engine.onHeartbeat(message.epoch, message.rev, message.at)
+            sender.onPulse(message.json, message.requestedAtNanos)
+            sender.noteLink(true)
+          }
+        }
+      }
+    }
+    if (pollingAllowed.value) created.start()
+  }
+
+  /** False when [detach] has retired this attempt. The check and [body] share that lock. */
+  private fun owned(id: Long, body: () -> Unit): Boolean {
+    synchronized(publication) {
+      if (id != publicationId) return false
+      body()
+      return true
+    }
   }
 
   private fun detach() {
+    val oldImages = synchronized(publication) {
+      publicationId += 1
+      commands?.noteLink(false)
+      commands = null
+      connectingState.value = false
+      pulseReceivedAtMs = 0L
+      pulseState.value = ""
+      seenState.value = 0L
+      stopPendingState.value = false
+      images.also { images = null }
+    }
+    oldImages?.close()
     generation.cancel()
     generation = SupervisorJob(lifetime)
     val current = loop
-    WatchBridge.detach(current)
     current?.close()
+    runCatching { wifiObserver?.close() }
+    wifiObserver = null
+    synchronized(publication) {
+      WatchBridge.detach(current)
+    }
+    val oldTransport = transport
+    transport = null
+    // TLS socket cleanup can perform network I/O even after the attempt is cancelled.
+    if (oldTransport != null || oldImages != null) CoroutineScope(Dispatchers.IO).launch {
+      oldTransport?.close()
+      oldImages?.images?.let { client ->
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+      }
+    }
     loop = null
     sync?.close()
     sync = null
-    commands = null
     paired = false
   }
 }
+
+private fun openPairingStore(application: Application): PairingStore? =
+  runCatching { PairingStore(application) }.getOrNull()
 
 fun savedMonitorPort(text: String): Int {
   return text.toIntOrNull()?.takeIf { it in 1..65535 } ?: MonitorLimits.ListenPort

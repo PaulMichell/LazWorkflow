@@ -16,7 +16,7 @@ Unit ProcessSession;
 Interface
 
 Uses
-  SysUtils, Process;
+  Classes, SysUtils, Process;
 
 /// Installs setsid on Unix, or poNewProcessGroup on Windows, before Execute.
 Function StartInOwnSession(Process: TProcess): Boolean;
@@ -26,10 +26,29 @@ Procedure PreferBackgroundPriority(Process: TProcess);
 Procedure RequestProcessStop;
 Procedure ClearProcessStop;
 Function ProcessStopRequested: Boolean;
-/// Term, a short wait, then kill. Unix signals the process group. Callers do not kill again.
+/// Term, a short wait, then kill. Unix signals the process group. Windows ends the process and every process it
+/// started, found by parent id and started after it, so a stopped turn leaves no ripgrep or build child behind.
+/// Callers do not kill again.
 Procedure TerminateSession(Process: TProcess);
 /// True when the child died by signal. ExitCode is then 0 and is not a status.
 Function ProcessWasSignalled(Process: TProcess): Boolean;
+
+Const
+  { CreateProcessW's limit, including the terminating null. }
+  WindowsCommandLineMaxChars = 32767;
+
+/// One argument quoted so the Microsoft C runtime (CommandLineToArgvW) reads it back unchanged: backslashes are
+/// doubled only before a quote, embedded quotes are escaped, and an empty argument or one with white space is quoted.
+Function QuoteWindowsArgument(Const Argument: String): String;
+/// Executable and arguments as one Windows command line, each quoted by QuoteWindowsArgument.
+Function WindowsCommandLine(Const Executable: String; Args: TStrings): String;
+/// Standard input read from FileName. Call after Options, which resets every descriptor. On Windows the file is
+/// opened here as an inheritable handle that Process closes after Execute: a child given FPC 3.3.1's iotFile
+/// descriptor on Windows reads no input. Other hosts use iotFile.
+Function UseFileAsChildInput(Process: TProcess; Const FileName: String; Out ErrorText: String): Boolean;
+/// Gives Process its arguments. On Windows they are quoted here and TProcess's own quoting, which does not escape
+/// quotes, is switched off; a command line over WindowsCommandLineMaxChars is refused. Other hosts copy Args.
+Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;
 /// Sets O_NONBLOCK on a Unix pipe handle. Other hosts return false.
 Function SetPipeNonBlocking(Handle: THandle): Boolean;
 /// Asks Darwin not to raise SIGPIPE for writes to a pipe this process created. Other hosts return false.
@@ -151,11 +170,118 @@ Begin
   {$ENDIF}
 End;
 
+{$IFDEF WINDOWS}
+Type
+  {$PACKRECORDS C}
+  { PROCESSENTRY32W. Declared here so the Windows unit's own copy, if any, cannot differ. }
+  TSessionProcessEntry = Record
+    Size, Usage, ProcessId: DWORD;
+    DefaultHeapId: PtrUInt;
+    ModuleId, Threads, ParentProcessId: DWORD;
+    PriorityClassBase: LongInt;
+    Flags: DWORD;
+    ExeFile: Array[0..MAX_PATH - 1] Of WideChar;
+  End;
+  {$PACKRECORDS DEFAULT}
+
+Const
+  SessionSnapProcess = 2;
+  SessionQueryLimited = $1000;
+
+Function SessionSnapshot(Flags, ProcessId: DWORD): THandle; StdCall; External 'kernel32' Name 'CreateToolhelp32Snapshot';
+Function SessionFirstProcess(Snapshot: THandle; Var Entry: TSessionProcessEntry): BOOL; StdCall;
+  External 'kernel32' Name 'Process32FirstW';
+Function SessionNextProcess(Snapshot: THandle; Var Entry: TSessionProcessEntry): BOOL; StdCall;
+  External 'kernel32' Name 'Process32NextW';
+
+{ Creation time as a FILETIME count, or 0 when it cannot be read. }
+Function SessionProcessStarted(Handle: THandle): QWord;
+Var
+  Created, Exited, KernelTime, UserTime: TFileTime;
+Begin
+  Result := 0;
+  If (Handle <> 0) And GetProcessTimes(Handle, Created, Exited, KernelTime, UserTime) Then
+    Result := (QWord(Created.dwHighDateTime) Shl 32) Or Created.dwLowDateTime;
+End;
+
+{ Every process under RootPid, collected before anything is ended so the parent links are still there. A process
+  started before the root has a reused parent id and is not the root's child. The handles are opened for ending. }
+Function CollectSessionDescendants(RootPid: DWORD; RootStarted: QWord): TList;
+Var
+  Snapshot, Handle: THandle;
+  Entry: TSessionProcessEntry;
+  Pids, Parents: Array Of DWORD;
+  Tree: Array Of DWORD;
+  Count, I, J: Integer;
+  Grew, InTree, ParentInTree: Boolean;
+Begin
+  Result := TList.Create;
+  Snapshot := SessionSnapshot(SessionSnapProcess, 0);
+  If Snapshot = INVALID_HANDLE_VALUE Then
+    Exit;
+  Count := 0;
+  Pids := Nil;
+  Parents := Nil;
+  Try
+    Entry := Default(TSessionProcessEntry);
+    Entry.Size := SizeOf(Entry);
+    If SessionFirstProcess(Snapshot, Entry) Then
+      Repeat
+        SetLength(Pids, Count + 1);
+        SetLength(Parents, Count + 1);
+        Pids[Count] := Entry.ProcessId;
+        Parents[Count] := Entry.ParentProcessId;
+        Inc(Count);
+        Entry.Size := SizeOf(Entry);
+      Until Not SessionNextProcess(Snapshot, Entry);
+  Finally
+    CloseHandle(Snapshot);
+  End;
+  SetLength(Tree, 1);
+  Tree[0] := RootPid;
+  Repeat
+    Grew := False;
+    For I := 0 To Count - 1 Do
+      Begin
+        InTree := False;
+        ParentInTree := False;
+        For J := 0 To High(Tree) Do
+          Begin
+            If Tree[J] = Pids[I] Then
+              InTree := True;
+            If Tree[J] = Parents[I] Then
+              ParentInTree := True;
+          End;
+        If InTree Or (Not ParentInTree) Or (Pids[I] = 0) Then
+          Continue;
+        Handle := OpenProcess(PROCESS_TERMINATE Or SessionQueryLimited, False, Pids[I]);
+        If Handle = 0 Then
+          Continue;
+        If (RootStarted <> 0) And (SessionProcessStarted(Handle) < RootStarted) Then
+          Begin
+            CloseHandle(Handle);
+            Continue;
+          End;
+        SetLength(Tree, Length(Tree) + 1);
+        Tree[High(Tree)] := Pids[I];
+        Result.Add(Pointer(Handle));
+        Grew := True;
+      End;
+  Until Not Grew;
+End;
+{$ENDIF}
+
 Procedure TerminateSession(Process: TProcess);
 {$IFDEF UNIX}
 Var
   Deadline: QWord;
   Pid: Integer;
+{$ENDIF}
+{$IFDEF WINDOWS}
+Var
+  Descendants: TList;
+  I: Integer;
+  Handle: THandle;
 {$ENDIF}
 Begin
   If Not Assigned(Process) Then
@@ -180,8 +306,22 @@ Begin
   fpKill(-Pid, SIGKILL);
   {$ELSE}
     {$IFDEF WINDOWS}
-    If Process.Running Then
-      Process.Terminate(1);
+    { Children outlive a parent that has already exited, so they are collected whether or not it still runs. }
+    If Process.ProcessID = 0 Then
+      Exit;
+    Descendants := CollectSessionDescendants(Process.ProcessID, SessionProcessStarted(Process.ProcessHandle));
+    Try
+      If Process.Running Then
+        Process.Terminate(1);
+      For I := 0 To Descendants.Count - 1 Do
+        Begin
+          Handle := THandle(Descendants[I]);
+          TerminateProcess(Handle, 1);
+          CloseHandle(Handle);
+        End;
+    Finally
+      Descendants.Free;
+    End;
     {$ENDIF}
   {$ENDIF}
 End;
@@ -194,6 +334,115 @@ Begin
   {$IFDEF UNIX}
   Result := Not WIFEXITED(Process.ExitStatus);
   {$ENDIF}
+End;
+
+Function QuoteWindowsArgument(Const Argument: String): String;
+Var
+  I, Backslashes: Integer;
+  NeedsQuotes: Boolean;
+Begin
+  NeedsQuotes := Argument = '';
+  For I := 1 To Length(Argument) Do
+    If Argument[I] In [' ', #9, #10, #11, #13, '"'] Then
+      NeedsQuotes := True;
+  If Not NeedsQuotes Then
+    Exit(Argument);
+  Result := '"';
+  Backslashes := 0;
+  For I := 1 To Length(Argument) Do
+    Case Argument[I] Of
+      '\':
+        Inc(Backslashes);
+      '"':
+        Begin
+          { Each backslash before a quote is doubled, and one more escapes the quote itself. }
+          Result := Result + StringOfChar('\', Backslashes * 2 + 1) + '"';
+          Backslashes := 0;
+        End;
+    Else
+      Begin
+        Result := Result + StringOfChar('\', Backslashes) + Argument[I];
+        Backslashes := 0;
+      End;
+    End;
+  { Backslashes before the closing quote are doubled so the quote still closes the argument. }
+  Result := Result + StringOfChar('\', Backslashes * 2) + '"';
+End;
+
+Function WindowsCommandLine(Const Executable: String; Args: TStrings): String;
+Var
+  I: Integer;
+Begin
+  Result := QuoteWindowsArgument(Executable);
+  If Assigned(Args) Then
+    For I := 0 To Args.Count - 1 Do
+      Result := Result + ' ' + QuoteWindowsArgument(Args[I]);
+End;
+
+Function UseFileAsChildInput(Process: TProcess; Const FileName: String; Out ErrorText: String): Boolean;
+{$IFDEF WINDOWS}
+Var
+  Inherit: TSecurityAttributes;
+  Handle: THandle;
+{$ENDIF}
+Begin
+  Result := False;
+  ErrorText := '';
+  If Not Assigned(Process) Then
+    Exit;
+  {$IFDEF WINDOWS}
+  Inherit := Default(TSecurityAttributes);
+  Inherit.nLength := SizeOf(Inherit);
+  Inherit.bInheritHandle := True;
+  Handle := CreateFileW(PWideChar(UnicodeString(FileName)), GENERIC_READ, FILE_SHARE_READ Or FILE_SHARE_DELETE,
+    @Inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  If Handle = INVALID_HANDLE_VALUE Then
+    Begin
+      ErrorText := 'Could not open ' + FileName + ' for the program''s input (error ' + IntToStr(GetLastError) + ').';
+      Exit;
+    End;
+  Process.InputDescriptor.IOType := iotHandle;
+  Process.InputDescriptor.CustomHandle := Handle;
+  Process.InputDescriptor.CustomHandleIsInheritable := True;
+  Process.InputDescriptor.AutoCloseCustomHandle := True;
+  {$ELSE}
+  Process.InputDescriptor.IOType := iotFile;
+  Process.InputDescriptor.FileName := FileName;
+  {$ENDIF}
+  Result := True;
+End;
+
+Function AssignProcessArguments(Process: TProcess; Args: TStrings; Out ErrorText: String): Boolean;
+{$IFDEF WINDOWS}
+Var
+  I, Chars: Integer;
+{$ENDIF}
+Begin
+  Result := False;
+  ErrorText := '';
+  If Not Assigned(Process) Then
+    Exit;
+  Process.Parameters.Clear;
+  {$IFDEF WINDOWS}
+  { CreateProcessW counts UTF-16 units. }
+  Chars := Length(UnicodeString(WindowsCommandLine(Process.Executable, Args)));
+  If Chars >= WindowsCommandLineMaxChars Then
+    Begin
+      ErrorText := 'The command line is ' + IntToStr(Chars) + ' characters. Windows allows at most ' +
+        IntToStr(WindowsCommandLineMaxChars - 1) + '.';
+      Exit;
+    End;
+  { TProcess quotes an argument with a space only when it has no quote, and never escapes one. }
+  Process.SkipCommandLineQuotes := True;
+  Process.Executable := QuoteWindowsArgument(Process.Executable);
+  If Assigned(Args) Then
+    For I := 0 To Args.Count - 1 Do
+      Process.Parameters.Add(QuoteWindowsArgument(Args[I]));
+  {$ELSE}
+  If Assigned(Args) Then
+    Process.Parameters.Assign(Args);
+  {$ENDIF}
+  Result := True;
 End;
 
 Function SetPipeNonBlocking(Handle: THandle): Boolean;

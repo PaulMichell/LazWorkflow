@@ -9,7 +9,7 @@ Program AssistantPlanRunTest;
 
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Classes, SysUtils, AssistantPlanRun, AssistantTurnFinish, AssistantAcceptance,
-  AssistantToolBroker, AssistantClaudeClient, AssistantConversation;
+  AssistantToolBroker, AssistantClaudeClient;
 
 Type
   TPromptWorkspace = Class(TAssistantWorkspaceAdapter)

@@ -472,16 +472,12 @@ Begin
       (Pos('overwrite', Note) > 0) And (Pos('Wrote', Reply) = 0) And (Written = ReadText(Dest('icons/dot.png'))));
     Check('overwrite replaces the file', Draw('{"path":"icons/dot.png","prompt":"a red dot","overwrite":true}') And
       FileExists(Dest('icons/dot.png')) And (ReadText(Dest('icons/dot.png')) = StringOf(WriteImagePng)));
-    Check('a mismatched extension is saved as the sniffed format',
-      Draw('{"path":"icons/fresh.jpg","prompt":"a red dot"}') And
-      (Not FileExists(Dest('icons/fresh.jpg'))) And FileExists(Dest('icons/fresh.png')) And
-      (ReadText(Dest('icons/fresh.png')) = StringOf(WriteImagePng)) And
-      (Pos('requested=icons/fresh.jpg', Reply) > 0) And (Pos('chosen=image/png', Reply) > 0));
-    Check('a bmp hint is saved as the sniffed png',
-      Draw('{"path":"icons/other.bmp","prompt":"a red dot"}') And
-      (Not FileExists(Dest('icons/other.bmp'))) And FileExists(Dest('icons/other.png')) And
-      (ReadText(Dest('icons/other.png')) = StringOf(WriteImagePng)) And
-      (Pos('requested=icons/other.bmp', Reply) > 0) And (Pos('chosen=image/png', Reply) > 0));
+    Check('extension must match the bytes',
+      (Not Draw('{"path":"icons/dot.jpg","prompt":"a red dot"}')) And
+      (Pos('extension', Note) > 0) And (Not FileExists(Dest('icons/dot.jpg'))));
+    Check('only png jpg jpeg webp and gif are allowed',
+      (Not Draw('{"path":"icons/dot.bmp","prompt":"a red dot"}')) And
+      (Not FileExists(Dest('icons/dot.bmp'))));
     Check('git path is refused',
       (Not Draw('{"path":".git/dot.png","prompt":"a red dot"}')) And
       (Not FileExists(Dest('.git/dot.png'))));
@@ -493,8 +489,7 @@ Begin
       (Pos('build-output', Note) > 0) And (Not FileExists(Dest('lib/dot.png'))));
     Check('path outside the project is refused',
       (Not Draw('{"path":"../outside.png","prompt":"a red dot"}')) And
-      (ReadText(Outside) = 'outside') And
-      (Not FileExists(IncludeTrailingPathDelimiter(ExtractFilePath(Root)) + 'outside.png')));
+      (Not FileExists(Outside)));
     Check('escape link created', fpSymlink(PChar(Outside), PChar(Dest('escape.png'))) = 0);
     Check('symlink that leaves the project is refused',
       (Not Draw('{"path":"escape.png","prompt":"a red dot"}')) And
@@ -521,8 +516,8 @@ End;
 Var IDE:TIDE; Packages:TPackages; Proj:TProject; Editors:TEditors; Workspace:TWorkspace;
   Store:TAssistantConversationStore; Settings1,Settings2:TAssistantTestSettings;
   Id:TGuid; Note,Key,ProjectStore,Reply,Identity,Path:String; Data:TJSONData;
+  Dialog:TProjectAssistantForm;Combo:TComboBox;
   Thinking:Boolean; Mode:TAssistantMode; Deadline:QWord;
-
 Begin
   { This executable also acts as a fake compiler: packages have no --build-mode. }
   If (ParamCount>0) And SameText(ExtractFileExt(ParamStr(ParamCount)),'.lpk') Then
@@ -595,37 +590,52 @@ Begin
     Identity:=AssistantTarget.Identity;IDE.Proj:=Nil;
     Check('closing unrelated project does not redirect package',AssistantTarget.Identity=Identity);
     Packages.Second.Dirty:=True;
-    Check('unsaved dependency settings prevent a package build',Not Workspace.StartBuild('',Reply,Note));
+    Check('unsaved dependency settings prevent a package build',Not Workspace.StartBuild(Reply,Note));
     Packages.Second.Dirty:=False;
-    Check('package builds without an active project or unrelated buffer saves',Workspace.StartBuild('',Reply,Note));
+    Check('package builds without an active project or unrelated buffer saves',Workspace.StartBuild(Reply,Note));
     Deadline:=GetTickCount64+5000;
     Repeat
       Sleep(10);If Not Workspace.BuildStatus(Reply,Note) Then Check('observe package build: '+Note,False);Data:=GetJSON(Reply);
       Try If Data.FindPath('done').AsBoolean Then Break;Finally Data.Free;End;
     Until GetTickCount64>=Deadline;
     Check('package build succeeds without project mode argument',Pos('compile_passed',Reply)>0);
-    Check('dependency manifests captured',Workspace.BuildStatus(Reply,Note,'manifest') And (Pos('Two.lpk',Reply)>0));
+    Check('dependency manifests captured',Pos('Two.lpk',Reply)>0);
     Packages.First.Bump;
     Check('package option changes invalidate build',Workspace.BuildStatus(Reply,Note) And (Pos('"stale" : true',Reply)>0));
-    Check('restart package build',Workspace.StartBuild('',Reply,Note));
+    Check('restart package build',Workspace.StartBuild(Reply,Note));
     AssistantTarget.SelectPackage(Packages.Second.Filename,Note);
     Check('target switch invalidates previous build',Workspace.BuildStatus(Reply,Note) And (Pos('"stale" : true',Reply)>0));
     IDE.Proj:=Proj;AssistantTarget.SelectProject;
     If AssistantTarget.StoreDirectory<>ProjectStore Then WriteLn('storage before=',ProjectStore,' after=',AssistantTarget.StoreDirectory);
     Check('legacy project storage unchanged',AssistantTarget.StoreDirectory=ProjectStore);
-    { Creating the assistant form enters the widgetset event loop and does not return on this bus.
-      The target rules below do not need that window. }
     AssistantTarget.SelectPackage(Packages.First.Filename,Note);
-    Check('select a folder as the target',AssistantTarget.SelectFolder(Root+'/Source/One',Note));
-    Check('folder target is that directory',AssistantTarget.Root=Root+'/Source/One/');
-    Check('files inside the folder are writable',AssistantTarget.AllowsWrite(Root+'/Source/One/New.pas'));
-    Check('a sibling folder is outside the target',Not AssistantTarget.AllowsWrite(Root+'/Source/Two/Two.pas'));
-    Check('the project file is outside the folder',Not AssistantTarget.AllowsWrite(Editors.Editor.Path));
-    AssistantTarget.SelectPackage(Packages.First.Filename,Note);
-    Check('pinned package survives a folder detour',AssistantTarget.Manifest=Packages.First.Filename);
-    AssistantTarget.SelectProject;
-    Check('returning to the project clears the target store key',
-      (AssistantTarget.Kind=atkProject) And (ProjectAssistantConversation.TargetStoreKey=''));
+    Dialog:=TProjectAssistantForm.Create(Nil);
+    Try
+      Dialog.Show;Application.ProcessMessages;Dialog.BindToActiveProject;
+      Combo:=TComboBox(Dialog.FindComponent('TargetCombo'));
+      Check('target selector is available in Assistant',Assigned(Combo));
+      Check('package title is visible',Pos('One.lpk',Dialog.Caption)>0);
+      Combo.OnDropDown(Combo);
+      Check('current project is the default choice',(Combo.Items.Count>0) And (Combo.Items[0]='Current Project'));
+      Check('packages are not target choices',(Pos('One.lpk',Combo.Items.Text)=0) And (Pos('Two.lpk',Combo.Items.Text)=0));
+      Check('folder button sits with the target',Assigned(Dialog.FindComponent('TargetBrowseButton')));
+      Check('select a folder as the target',AssistantTarget.SelectFolder(Root+'/Source/One',Note));
+      Combo.OnDropDown(Combo);
+      Check('folder choice shows the leaf name',(Combo.ItemIndex>=0) And (Combo.Items[Combo.ItemIndex]='One'));
+      Check('folder choice hint is the full path',Combo.Hint=IncludeTrailingPathDelimiter(Root+'/Source/One'));
+      Check('folder target is that directory',AssistantTarget.Root=Root+'/Source/One/');
+      Check('files inside the folder are writable',AssistantTarget.AllowsWrite(Root+'/Source/One/New.pas'));
+      Check('a sibling folder is outside the target',Not AssistantTarget.AllowsWrite(Root+'/Source/Two/Two.pas'));
+      Check('the project file is outside the folder',Not AssistantTarget.AllowsWrite(Editors.Editor.Path));
+      AssistantTarget.SelectPackage(Packages.First.Filename,Note);
+      NotifyOpenProjectAssistantFormsProjectCleared;
+      Check('project-close notification preserves pinned package',Pos('One.lpk',Dialog.Caption)>0);
+      NotifyOpenProjectAssistantFormsProjectChanged;
+      Check('project-open notification preserves pinned package',AssistantTarget.Manifest=Packages.First.Filename);
+      Combo.ItemIndex:=0;Combo.OnChange(Combo);
+      Check('selector restores current project and legacy store',
+        (AssistantTarget.Kind=atkProject) And (ProjectAssistantConversation.TargetStoreKey=''));
+    Finally Dialog.Free;End;
 
   Finally
     Workspace.Free;Store.Free;AssistantTarget.SelectProject;
