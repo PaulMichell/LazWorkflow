@@ -140,6 +140,8 @@ Function FormatThoughtFooter(DurationMs: Integer): String;
 Function FormatWorkedFooter(DurationMs: Integer): String;
 Function ThinkingCardTitle(DurationMs: Integer; Running: Boolean): String;
 Function ToolCardCaption(Const ToolName, Args: String): String;
+{ The card footnote is not part of the prompt. Note is empty when Text has none. }
+Function StripIdeContextCardNote(Const Text: String; Out Note: String): String;
 { Tokens from a result event. False when the text has no usage object with input and output counts.
   Cached is set only when the event reports a cache field. Accepts Claude input_tokens and native prompt_tokens. }
 Function PlanItemUsageFromResultEvent(Const EventJson: String; Out InputTokens, OutputTokens, CachedInputTokens: Int64;
@@ -1423,6 +1425,31 @@ Begin
     Result := True
   Else
     Result := Position >= MaxPos - Slop;
+End;
+
+Function StripIdeContextCardNote(Const Text: String; Out Note: String): String;
+Const
+  Marker = '*(IDE context attached for the model: selected target + relevant editor.)*';
+  Plain = '(IDE context attached for the model: selected target + relevant editor.)';
+Var
+  At: Integer;
+  Found: String;
+Begin
+  Note := '';
+  Result := Text;
+  Found := Marker;
+  At := Pos(Marker, Result);
+  If At = 0 Then
+    Begin
+      Found := Plain;
+      At := Pos(Plain, Result);
+    End;
+  If At = 0 Then
+    Exit;
+  Note := 'IDE context attached for the model: selected target + relevant editor.';
+  Delete(Result, At, Length(Found));
+  While (Result <> '') And (Result[Length(Result)] In [#10, #13, ' ']) Do
+    Delete(Result, Length(Result), 1);
 End;
 
 Function ToolCardCaption(Const ToolName, Args: String): String;

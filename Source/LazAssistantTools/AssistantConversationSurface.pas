@@ -62,9 +62,10 @@ Type
     HasPendingAnchor: Boolean;
     FocusedKey: String;
     PointerPosition: TPoint;
-    CopyImageItem, SaveImageItem, ImageSeparator: TMenuItem;
+    CopyImageItem, SaveImageItem, ImageSeparator, ContextSummaryItem: TMenuItem;
     MenuImage: TTraceImageRef;
     MenuImageValid: Boolean;
+    MenuCardIndex: Integer;
     BackgroundIndex: Integer;
     FLayoutRevision, FPaintRevision, FMaxUpdateMilliseconds: QWord;
     Procedure GetDialogCode(Var Message: TLMGetDlgCode); Message LM_GETDLGCODE;
@@ -72,6 +73,10 @@ Type
     Procedure LeaveConversation(ForwardDirection: Boolean);
     Procedure MenuClick(Sender: TObject);
     Procedure MenuPopup(Sender: TObject);
+    Procedure ContextSummaryClick(Sender: TObject);
+    Procedure SelectConversationClick(Sender: TObject);
+    Function CardIndexAt(X, Y: Integer): Integer;
+    Procedure SelectCard(Index: Integer);
     Procedure CopyImageClick(Sender: TObject);
     Procedure SaveImageClick(Sender: TObject);
     Function AttachmentUnder(X, Y: Integer; Out Ref: TTraceImageRef): Boolean;
@@ -115,6 +120,7 @@ Type
     Procedure Toggle(Index: Integer);
     Procedure CompleteLayout;
     Procedure SelectAll;
+    Procedure SelectConversation;
     Procedure SelectRange(Const First, Last: TConversationPosition);
     Procedure SelectWord;
     Procedure SelectLine;
@@ -135,7 +141,7 @@ Type
 Implementation
 
 Uses
-  Math, Clipbrd, LCLType, Forms, FPImage,
+  Math, Clipbrd, Dialogs, LCLType, Forms, FPImage,
   {$IFDEF Windows}IntfGraphics, GraphType,{$ENDIF}
   StyledCanvas, StyledTextDocument, AssistantImages, AssistantImageView;
 
@@ -354,7 +360,7 @@ Var
   Item: TMenuItem;
   I: Integer;
 Const
-  Captions: Array[0..5] Of String = ('Copy', 'Copy Markdown', 'Select word', 'Select line', 'Select all', 'Jump to latest');
+  Captions: Array[0..4] Of String = ('Copy', 'Copy Markdown', 'Select word', 'Select line', 'Select all');
 Begin
   Inherited Create(AOwner);
   FFollowTail := True;
@@ -390,6 +396,26 @@ Begin
       Item.OnClick := @MenuClick;
       PopupMenu.Items.Add(Item);
     End;
+  ContextSummaryItem := TMenuItem.Create(PopupMenu);
+  ContextSummaryItem.Caption := 'Context summary';
+  ContextSummaryItem.OnClick := @ContextSummaryClick;
+  ContextSummaryItem.Visible := False;
+  For I := 0 To PopupMenu.Items.Count - 1 Do
+    If PopupMenu.Items[I].Caption = 'Copy Markdown' Then
+      Begin
+        PopupMenu.Items.Insert(I + 1, ContextSummaryItem);
+        Break;
+      End;
+  Item := TMenuItem.Create(PopupMenu);
+  Item.Caption := 'Select conversation';
+  Item.Tag := 5;
+  Item.OnClick := @MenuClick;
+  PopupMenu.Items.Add(Item);
+  Item := TMenuItem.Create(PopupMenu);
+  Item.Caption := 'Jump to latest';
+  Item.Tag := 6;
+  Item.OnClick := @MenuClick;
+  PopupMenu.Items.Add(Item);
   SetScrollbars(True, False);
   AccessibleName := 'Assistant conversation';
 End;
@@ -1097,7 +1123,34 @@ Begin
   Invalidate;
 End;
 
+Function TAssistantConversationSurface.CardIndexAt(X, Y: Integer): Integer;
+Begin
+  Result := FLayout.IndexOf(HitPosition(X, Y).Key);
+End;
+
+Procedure TAssistantConversationSurface.SelectCard(Index: Integer);
+Begin
+  If (Index < 0) Or (Index >= FLayout.Count) Or (Not FLayout[Index].Visible) Then
+    Exit;
+  SelectionStart.Key := FLayout[Index].Key;
+  SelectionStart.Text := StyledPosition(0, 0);
+  SelectionEnd.Key := FLayout[Index].Key;
+  SelectionEnd.Text := StyledPosition(High(Integer), High(Integer));
+  FocusedKey := FLayout[Index].Key;
+  Invalidate;
+End;
+
 Procedure TAssistantConversationSurface.SelectAll;
+Var
+  Index: Integer;
+Begin
+  Index := CardIndexAt(PointerPosition.X, PointerPosition.Y);
+  If Index < 0 Then
+    Index := FLayout.IndexOf(FocusedKey);
+  SelectCard(Index);
+End;
+
+Procedure TAssistantConversationSurface.SelectConversation;
 Var
   I: Integer;
 Begin
@@ -1320,11 +1373,36 @@ Begin
 End;
 
 Procedure TAssistantConversationSurface.MenuPopup(Sender: TObject);
+Var
+  I: Integer;
+  Item: TMenuItem;
 Begin
   MenuImageValid := AttachmentUnder(PointerPosition.X, PointerPosition.Y, MenuImage);
   CopyImageItem.Visible := MenuImageValid;
   SaveImageItem.Visible := MenuImageValid;
   ImageSeparator.Visible := MenuImageValid;
+  MenuCardIndex := CardIndexAt(PointerPosition.X, PointerPosition.Y);
+  ContextSummaryItem.Visible := (MenuCardIndex >= 0) And (FLayout[MenuCardIndex].ContextNote <> '');
+  For I := 0 To PopupMenu.Items.Count - 1 Do
+    Begin
+      Item := PopupMenu.Items[I];
+      If Item.Tag = 4 Then
+        Item.Enabled := MenuCardIndex >= 0;
+    End;
+End;
+
+Procedure TAssistantConversationSurface.ContextSummaryClick(Sender: TObject);
+Begin
+  If (MenuCardIndex < 0) Or (MenuCardIndex >= FLayout.Count) Then
+    Exit;
+  If FLayout[MenuCardIndex].ContextNote = '' Then
+    Exit;
+  MessageDlg('IDE context', FLayout[MenuCardIndex].ContextNote, mtInformation, [mbOK], 0);
+End;
+
+Procedure TAssistantConversationSurface.SelectConversationClick(Sender: TObject);
+Begin
+  SelectConversation;
 End;
 
 Procedure TAssistantConversationSurface.CopyImageClick(Sender: TObject);
@@ -1405,8 +1483,9 @@ Begin
     1: Clipboard.AsText := MarkdownText;
     2: SelectWord;
     3: SelectLine;
-    4: SelectAll;
-    5: JumpToEnd;
+    4: SelectCard(MenuCardIndex);
+    5: SelectConversation;
+    6: JumpToEnd;
   End;
 End;
 End.

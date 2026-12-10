@@ -33,7 +33,7 @@ Type
   End;
   TConversationSection = Class
   Public
-    Key, Title, Body, Footer: String;
+    Key, Title, Body, Footer, ContextNote: String;
     Kind: TTraceBlockKind;
     Collapsed, UserCollapsed, Running, OK, Visible: Boolean;
     Full, Short: TConversationFragment;
@@ -294,7 +294,7 @@ Procedure TConversationLayout.Add(Const Key: String; Block: TTraceBlock);
 Var
   I: Integer;
   Section: TConversationSection;
-  DisplayTitle: String;
+  DisplayTitle, DisplayBody, ContextNote: String;
   Procedure UpdateTitle(Fragment: TConversationFragment; IsShort: Boolean);
   Var
     Value: String;
@@ -334,17 +334,21 @@ Begin
       Lookup.AddObject(Key, Section);
     End
   Else Section := TConversationSection(Lookup.Objects[I]);
+  DisplayBody := Block.Body;
+  ContextNote := '';
+  If Block.Kind In [tbkUser, tbkSteer] Then
+    DisplayBody := StripIdeContextCardNote(DisplayBody, ContextNote);
   If Section.Seen = SyncGeneration Then Exit;
   Section.Seen := SyncGeneration;
-  If Section.Body <> Block.Body Then Inc(Section.Version);
+  If Section.Body <> DisplayBody Then Inc(Section.Version);
   If (Section.Kind <> Block.Kind) Or (Section.Footer <> Block.Footer) Or
     ((Section.Title = '') <> (DisplayTitle = '')) Then Section.Invalidate(CurrentLineHeight)
-  Else If Section.Body <> Block.Body Then
+  Else If Section.Body <> DisplayBody Then
     Begin
       { Keep the last full document while a replacement parses. A first short
         message has no fragment yet. Collapsed thinking without one stays cheap.
         Tool blocks stay plain text. A steer is a user prompt. }
-      If KeepsMarkdownFragment(Block.Kind, Block.Body, Assigned(Section.Full)) Then
+      If KeepsMarkdownFragment(Block.Kind, DisplayBody, Assigned(Section.Full)) Then
         Begin
           FreeAndNil(Section.Short);
           Section.ShortHeight := CurrentLineHeight;
@@ -359,7 +363,8 @@ Begin
   Section.Kind := Block.Kind;
   CopyUserImages(Block, Section);
   Section.Title := DisplayTitle;
-  Section.Body := Block.Body;
+  Section.Body := DisplayBody;
+  Section.ContextNote := ContextNote;
   Section.Footer := Block.Footer;
   Section.Running := Block.Running;
   Section.OK := Block.OK;
