@@ -123,8 +123,6 @@ Begin
     Result := Copy(Uri, 1, QueryAt - 1)
   Else
     Result := Uri;
-  If (Result <> '') And (Result[Length(Result)] = '/') And (Result <> '/') Then
-    Delete(Result, Length(Result), 1);
 End;
 
 Function BearerToken(ARequest: TFPHTTPConnectionRequest): String;
@@ -329,6 +327,8 @@ End;
 
 Procedure TMonitorHttps.HandleRequest(Sender: TObject; Var ARequest: TFPHTTPConnectionRequest;
   Var AResponse: TFPHTTPConnectionResponse);
+Const
+  ImagePrefix = '/v4/images/';
 Var
   Path, Method, PulseBody, ReadBody, ReadETag, ImageId, ImageMime, ImageError, CommandBody: String;
   Hello: TJSONObject;
@@ -338,6 +338,8 @@ Var
   AuthBody: String;
 Begin
   Path := RequestPath(ARequest.URI);
+  If (Length(Path) > 1) And (Path[Length(Path)] = '/') And (Copy(Path, 1, Length(ImagePrefix)) <> ImagePrefix) Then
+    Delete(Path, Length(Path), 1);
   Method := UpperCase(ARequest.Method);
   If Stopping Then
     Begin
@@ -373,9 +375,14 @@ Begin
       AResponse.Content := PulseBody;
       Exit;
     End;
-  If (Method = 'GET') And (Copy(Path, 1, 12) = '/v4/images/') And (Pos('/', Copy(Path, 13, MaxInt)) = 0) Then
+  If (Method = 'GET') And (Copy(Path, 1, Length(ImagePrefix)) = ImagePrefix) Then
     Begin
-      ImageId := Copy(Path, 13, MaxInt);
+      ImageId := Copy(Path, Length(ImagePrefix) + 1, MaxInt);
+      If (ImageId = '') Or (Pos('/', ImageId) > 0) Then
+        Begin
+          WriteError(AResponse, 404, 'not_found', 'That monitor path is not available.');
+          Exit;
+        End;
       ImageStream := Nil;
       If OpenMonitorDisplayImage(ImageId, ImageStream, ImageMime, ImageStatus, ImageError) Then
         Begin
