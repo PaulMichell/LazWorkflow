@@ -45,6 +45,8 @@ Type
     Procedure RememberIssuedOptions;
     Procedure StopPreload;
     Procedure AcceptPreloadEngine(Engine: TSpellEngine; Const Status: String; Seq: Integer);
+    Procedure PublishToSession;
+    Function SessionAddToPersonal(Const WordText: String): Boolean;
   Public
     Constructor Create;
     Destructor Destroy; Override;
@@ -80,7 +82,7 @@ Procedure InitializeSpellCheckerStorage(Const ConfigDirectory: String);
 Implementation
 
 Uses
-  LazFileUtils, fpjson, WorkflowSettings, SpellEngineHunspell, SpellEngineAspell, SpellEngineWindows, {$IFDEF DARWIN}SpellEngineMacOS,{$ENDIF} WorkflowLog;
+  LazFileUtils, fpjson, WorkflowSettings, SpellEngineHunspell, SpellEngineAspell, SpellEngineWindows, {$IFDEF DARWIN}SpellEngineMacOS,{$ENDIF} SpellSession, WorkflowLog;
 
 Type
   TSpellPreloadThread = Class(TThread)
@@ -141,56 +143,10 @@ Begin
 End;
 
 Procedure TSpellPreloadThread.Execute;
-Var
-  Candidate: TSpellEngine;
-  Kinds: TSpellEngineKindArray;
-  Index: Integer;
-
-  Function TryKind(LoadKind: TSpellEngineKind): TSpellEngine;
-  Begin
-    Result := Nil;
-    Case LoadKind Of
-      {$IFDEF DARWIN}
-      sekMacOS: Result := TMacSpellEngine.Create(FLanguage);
-      {$ENDIF}
-      sekWindows:
-        Result := TWindowsSpellEngine.Create(FLanguage, FLibraryFileName, FDictionaryDirectory);
-      sekHunspell:
-        Result := THunspellEngine.Create(FLanguage, FLibraryFileName, FDictionaryDirectory);
-      sekAspell:
-        Result := TAspellEngine.Create(FLanguage, FLibraryFileName, FDictionaryDirectory);
-    Else
-      Exit;
-    End;
-    If Result.Load Then
-      Exit;
-    FStatus := Result.LastError;
-    FreeAndNil(Result);
-  End;
-
 Begin
   If Terminated Or (Not Assigned(FOwner)) Then
     Exit;
-  Candidate := Nil;
-  If FKind = sekNone Then
-    FStatus := 'No engine loaded — memo only'
-  Else If FKind = sekAuto Then
-    Begin
-      Kinds := AvailableEngineKinds;
-      For Index := 0 To High(Kinds) Do
-        Begin
-          Candidate := TryKind(Kinds[Index]);
-          If Assigned(Candidate) Then
-            Break;
-        End;
-    End
-  Else
-    Candidate := TryKind(FKind);
-  FEngine := Candidate;
-  If Assigned(FEngine) And FEngine.IsReady Then
-    FStatus := SpellEngineKindToText(FEngine.EngineKind) + ' ready (' + FEngine.ResolvedLanguage + ')'
-  Else If FStatus = '' Then
-    FStatus := 'No engine loaded — memo only';
+  FEngine := LoadSpellEngine(FKind, FLanguage, FLibraryFileName, FDictionaryDirectory, FStatus);
   If Terminated Then
     Begin
       FreeAndNil(FEngine);
@@ -220,6 +176,35 @@ Begin
   FIssuedDict := '';
   FStorageFileName := '';
   FLastStatus := 'No engine loaded — memo only';
+  PublishToSession;
+End;
+
+Procedure TSpellCheckerConfig.PublishToSession;
+Var
+  Session: TSpellSession;
+Begin
+  Session := SharedSpellSession;
+  If Not Assigned(Session) Then
+    Exit;
+  Session.EngineKind := FOptions.EngineKind;
+  Session.Language := FOptions.Language;
+  Session.LibraryPath := FOptions.LibraryFileName;
+  Session.DictionaryDirectory := FOptions.DictionaryDirectory;
+  Session.PersonalFileName := FOptions.PersonalFileName;
+  Session.LastStatus := FLastStatus;
+  Session.OnReady := @IsReady;
+  Session.OnCheckWord := @IsWordCorrect;
+  Session.OnSuggest := @GetSuggestions;
+  Session.OnAddToPersonal := @SessionAddToPersonal;
+  Session.OnIgnoreWord := @IgnoreWord;
+  Session.ReleaseOwnEngine;
+End;
+
+Function TSpellCheckerConfig.SessionAddToPersonal(Const WordText: String): Boolean;
+Begin
+  Result := AddToPersonal(WordText);
+  If Assigned(SharedSpellSession) Then
+    SharedSpellSession.LastStatus := FLastStatus;
 End;
 
 Destructor TSpellCheckerConfig.Destroy;
@@ -246,6 +231,9 @@ Procedure TSpellCheckerConfig.NotifyChanged;
 Begin
   EnterCriticalSection(FEngineLock);
   Try FWordCache.Clear; Finally LeaveCriticalSection(FEngineLock); End;
+  PublishToSession;
+  If Assigned(SharedSpellSession) Then
+    SharedSpellSession.NotifyChanged;
   FListeners.CallNotifyEvents(Self);
 End;
 
@@ -419,6 +407,7 @@ Var
 Begin
   If FStorageFileName = '' Then
     Begin
+      PublishToSession;
       EnsurePreloaded;
       Exit;
     End;
@@ -444,8 +433,10 @@ Begin
       UnloadEngine;
       FIssuedValid := False;
       FLastStatus := 'No engine loaded — memo only';
+      NotifyChanged;
       Exit;
     End;
+  PublishToSession;
   EnsurePreloaded;
 End;
 

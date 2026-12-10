@@ -18,7 +18,7 @@
     <Description Value="Shared foundation (event bus, logging, UI helpers) for LazRepositoryTools and LazAssistantTools"/>
     <License Value="LGPL-2.1-or-later with static linking exception"/>
     <Version Major="0" Minor="1" Release="0" Build="0"/>
-    <Files Count="25">
+    <Files Count="16">
       <Item1>
         <Filename Value="../Source/LazWorkflowCommon/RegLazWorkflowCommon.pas"/>
         <HasRegisterProc Value="True"/>
@@ -38,100 +38,68 @@
         <FileType Value="FormResource"/>
       </Item4>
       <Item5>
-        <Filename Value="../Source/LazWorkflowCommon/SpellEngine.pas"/>
-        <UnitName Value="SpellEngine"/>
-      </Item5>
-      <Item6>
-        <Filename Value="../Source/LazWorkflowCommon/SpellEngineHunspell.pas"/>
-        <UnitName Value="SpellEngineHunspell"/>
-      </Item6>
-      <Item7>
-        <Filename Value="../Source/LazWorkflowCommon/SpellEngineAspell.pas"/>
-        <UnitName Value="SpellEngineAspell"/>
-      </Item7>
-      <Item8>
-        <Filename Value="../Source/LazWorkflowCommon/SpellWordBreaker.pas"/>
-        <UnitName Value="SpellWordBreaker"/>
-      </Item8>
-      <Item9>
-        <Filename Value="../Source/LazWorkflowCommon/SpellCheckerOptions.pas"/>
-        <UnitName Value="SpellCheckerOptions"/>
-      </Item9>
-      <Item10>
         <Filename Value="../Source/LazWorkflowCommon/SpellCheckerConfig.pas"/>
         <UnitName Value="SpellCheckerConfig"/>
-      </Item10>
-      <Item11>
-        <Filename Value="../Source/LazWorkflowCommon/SpellMemoMarkup.pas"/>
-        <UnitName Value="SpellMemoMarkup"/>
-      </Item11>
-      <Item12>
-        <Filename Value="../Source/LazWorkflowCommon/SpellMemo.pas"/>
-        <UnitName Value="SpellMemo"/>
-      </Item12>
-      <Item13>
+      </Item5>
+      <Item6>
         <Filename Value="../Source/LazWorkflowCommon/SpellCheckerSettingsFrame.pas"/>
         <UnitName Value="SpellCheckerSettingsFrame"/>
-      </Item13>
-      <Item14>
+      </Item6>
+      <Item7>
         <Filename Value="../Source/LazWorkflowCommon/SpellCheckerSettingsFrame.lfm"/>
         <FileType Value="FormResource"/>
-      </Item14>
-      <Item15>
+      </Item7>
+      <Item8>
         <Filename Value="../Source/LazWorkflowCommon/SpellCheckerSettingsForm.pas"/>
         <UnitName Value="SpellCheckerSettingsForm"/>
-      </Item15>
-      <Item16>
+      </Item8>
+      <Item9>
         <Filename Value="../Source/LazWorkflowCommon/SpellCheckerSettingsForm.lfm"/>
         <FileType Value="FormResource"/>
-      </Item16>
-      <Item17>
+      </Item9>
+      <Item10>
         <Filename Value="../Source/LazWorkflowCommon/WorkflowEvents.pas"/>
         <UnitName Value="WorkflowEvents"/>
-      </Item17>
-      <Item18>
+      </Item10>
+      <Item11>
         <Filename Value="../Source/LazWorkflowCommon/WorkflowSettings.pas"/>
         <UnitName Value="WorkflowSettings"/>
-      </Item18>
-      <Item19>
-        <Filename Value="../Source/LazWorkflowCommon/SpellHunspellWindows.pas"/>
-        <UnitName Value="SpellHunspellWindows"/>
-      </Item19>
-      <Item20>
-        <Filename Value="../Source/LazWorkflowCommon/SpellEngineWindows.pas"/>
-        <UnitName Value="SpellEngineWindows"/>
-      </Item20>
-      <Item21>
+      </Item11>
+      <Item12>
         <Filename Value="../Source/LazWorkflowCommon/DirectoryListing.pas"/>
         <UnitName Value="DirectoryListing"/>
-      </Item21>
-      <Item22>
+      </Item12>
+      <Item13>
         <Filename Value="../Source/LazWorkflowCommon/ProcessSession.pas"/>
         <UnitName Value="ProcessSession"/>
-      </Item22>
-      <Item23>
+      </Item13>
+      <Item14>
         <Filename Value="../Source/LazWorkflowCommon/SafeFileAccess.pas"/>
         <UnitName Value="SafeFileAccess"/>
-      </Item23>
-      <Item24>
+      </Item14>
+      <Item15>
         <Filename Value="../Source/LazWorkflowCommon/WasteBin.pas"/>
         <UnitName Value="WasteBin"/>
-      </Item24>
-      <Item25>
+      </Item15>
+      <Item16>
         <Filename Value="../Source/LazWorkflowCommon/CanvasUtils.pas"/>
         <UnitName Value="CanvasUtils"/>
-      </Item25>
+      </Item16>
     </Files>
-    <RequiredPkgs Count="3">
+    <RequiredPkgs Count="4">
       <Item1>
-        <PackageName Value="LazUtils"/>
+        <PackageName Value="SpellingControls"/>
+        <DefaultFilename Value="SpellingControls.lpk"/>
       </Item1>
       <Item2>
-        <PackageName Value="LCL"/>
+        <PackageName Value="LazUtils"/>
       </Item2>
       <Item3>
-        <PackageName Value="IDEIntf"/>
+        <PackageName Value="LCL"/>
       </Item3>
+      <Item4>
+        <PackageName Value="IDEIntf"/>
+      </Item4>
     </RequiredPkgs>
     <UsageOptions>
       <UnitPath Value="$(PkgOutDir)"/>

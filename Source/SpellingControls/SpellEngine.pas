@@ -20,7 +20,9 @@ Type
 
   TSpellStringArray = Array Of String;
 
-  { One loaded backend. Personal words live in TSpellCheckerConfig, not here. }
+  { One loaded backend. Personal words live with the host session, not here.
+    Language, library path, and dictionary directory are set before Load.
+    ResolvedLanguage is the tag the backend actually opened. }
   TSpellEngine = Class
   Protected
     FLastError: String;

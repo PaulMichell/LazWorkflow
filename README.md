@@ -106,11 +106,12 @@ happens in the IDE.
 2. In Lazarus, open each package from `Packages/` with *Package → Open Package File (.lpk)* and choose
    *Use → Install*, in this order:
 
-   1. `LazStyledText.lpk`
-   2. `LazWorkflowCommon.lpk`
-   3. `LazRepositoryTools.lpk`
-   4. `LazAssistantTools.lpk`
-   5. `LazAssistantMonitor.lpk` (optional, for the phone monitor)
+   1. `Packages/SpellingControls.lpk`
+   2. `Packages/LazStyledText.lpk`
+   3. `Packages/LazWorkflowCommon.lpk`
+   4. `Packages/LazRepositoryTools.lpk`
+   5. `Packages/LazAssistantTools.lpk`
+   6. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
 
 3. Rebuild the IDE when asked. After any later change to a package, rebuild with *Tools → Build Lazarus* to see it.
 
