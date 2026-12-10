@@ -27,13 +27,21 @@ Function AssistantMonitorStartError: String;
 Implementation
 
 Uses
-  Classes, Contnrs, Dialogs, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
+  Classes, Contnrs, Dialogs, LazFileUtils, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
   AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
   AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost,
   AssistantMonitorCodec;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
+  Private
+    Metadata: TMonitorSnapshot;
+    MetadataRoot: String;
+    MetadataForm: TProjectAssistantForm;
+    MetadataPlanAge: TDateTime;
+    MetadataPlanSize: Int64;
+  Public
+    Destructor Destroy; Override;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
 
@@ -52,6 +60,13 @@ Begin
   Result := AssistantPlanHashHex(Hash);
 End;
 
+Destructor TIdeSnapshotSource.Destroy;
+Begin
+  If Assigned(Metadata) Then
+    Metadata.Release;
+  Inherited Destroy;
+End;
+
 Function TIdeSnapshotSource.Fill(Snap: TMonitorSnapshot): Boolean;
 Var
   Form: TProjectAssistantForm;
@@ -68,9 +83,12 @@ Var
   PlanRows: TAssistantMonitorPlanRows;
   TaskRows: TAssistantMonitorTaskRows;
   ChoicePaths, ChoiceCaptions: TStringList;
+  Root: String;
+  PlanAge: TDateTime;
+  PlanSize: Int64;
+  RefreshAll: Boolean;
 Begin
   Result := True;
-  SetLength(Tasks, 0);
   Form := OpenProjectAssistantForm;
   If Assigned(Form) Then
     Begin
@@ -117,95 +135,150 @@ Begin
       Snap.ConversationTitle := ProjectAssistantConversation.MonitorTitle;
       Snap.TurnCount := ProjectAssistantConversation.TurnCount;
       Snap.ConversationEtag := HashText(Snap.ConversationId + '#' + IntToStr(Snap.TurnCount));
-      History := TObjectList.Create(True);
-      Paths := TStringList.Create;
-      Try
-        Joined := '';
-        If ProjectAssistantConversation.ListHistory(History) Then
-          For Index := 0 To History.Count - 1 Do
-            Begin
-              Item := TConversationHistoryItem(History[Index]);
-              Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + Item.CreatedAt + '|' +
-                IntToStr(Item.TurnCount) + '|' + IntToStr(Ord(Item.IsCurrent)) + #10;
-            End;
-        Snap.ListConversations := HashText(Joined);
-        Joined := '';
-        If ProjectAssistantConversation.LoadAvailablePlanPaths(Paths) Then
-          For Index := 0 To Paths.Count - 1 Do
-            Joined := Joined + Paths[Index] + #10;
-        Snap.ListPlans := HashText(Joined);
-      Finally
-        Paths.Free;
-        History.Free;
-      End;
     End;
-  If (Snap.PlanPath <> '') And ResolvePlanPath(Snap.PlanPath, Resolved, ErrorText) Then
-    Snap.PlanEtag := AssistantPlanHashFile(Resolved);
-  If LoadAssistantTasks(Tasks, FromCatalog, ErrorText) Then
+  Root := '';
+  If Assigned(ProjectAssistantConversation) Then
+    Root := ProjectAssistantConversation.ProjectRoot;
+  RefreshAll := (Not Assigned(Metadata)) Or (MetadataRoot <> Root) Or (MetadataForm <> Form);
+  If Not Assigned(Metadata) Then
+    Metadata := TMonitorSnapshot.Create;
+  If RefreshAll Or (Metadata.ConversationEtag <> Snap.ConversationEtag) Or
+    (Snap.Notices * [asnIdentity, asnSession, asnTarget] <> []) Then
     Begin
-      Joined := '';
-      For Index := 0 To High(Tasks) Do
-        Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + '|' + Tasks[Index].Summary + '|' +
-          IntToStr(Ord(Tasks[Index].Mode)) + '|' + IntToStr(Ord(Tasks[Index].Enabled)) + '|' +
-          IntToStr(Ord(Tasks[Index].Hidden)) + #10;
-      Snap.ListTasks := HashText(Joined);
-    End;
-  If Assigned(Form) Then
-    Begin
-      Form.FillMonitorPlan(PlanRows);
-      Joined := '[';
-      For Index := 0 To High(PlanRows) Do
+      Metadata.ListConversations := '';
+      If Assigned(ProjectAssistantConversation) Then
         Begin
-          If Index > 0 Then
-            Joined := Joined + ',';
-          If PlanRows[Index].Actionable Then
-            ItemJson := 'true'
-          Else
-            ItemJson := 'false';
-          Joined := Joined + '{"index":' + IntToStr(PlanRows[Index].Index) + ',"level":' + IntToStr(PlanRows[Index].Level) +
-            ',"title":' + MonitorJsonQuote(PlanRows[Index].Title) + ',"parent_title":' +
-            MonitorJsonQuote(PlanRows[Index].ParentTitle) + ',"status":' + MonitorJsonQuote(PlanRows[Index].Status) +
-            ',"actionable":' + ItemJson + '}';
-        End;
-      Snap.PlanRowsJson := Joined + ']';
-      Snap.PlanDocument := Form.ReadMonitorPlanPreview;
-      ChoicePaths := TStringList.Create;
-      ChoiceCaptions := TStringList.Create;
-      Try
-        Form.FillMonitorPlanChoices(ChoicePaths, ChoiceCaptions);
-        Joined := '[';
-        For Index := 0 To ChoicePaths.Count - 1 Do
-          Begin
-            If Index > 0 Then
-              Joined := Joined + ',';
-            If Index < ChoiceCaptions.Count Then
-              ItemJson := ChoiceCaptions[Index]
-            Else
-              ItemJson := '';
-            Joined := Joined + '{"path":' + MonitorJsonQuote(ChoicePaths[Index]) + ',"title":' + MonitorJsonQuote(ItemJson) + '}';
-            If ChoicePaths[Index] = String(Snap.PlanPath) Then
-              Snap.PlanTitle := ItemJson;
+          History := TObjectList.Create(True);
+          Try
+            Joined := '';
+            If ProjectAssistantConversation.ListHistory(History) Then
+              For Index := 0 To History.Count - 1 Do
+                Begin
+                  Item := TConversationHistoryItem(History[Index]);
+                  Joined := Joined + Item.ArchiveId + '|' + Item.Title + '|' + Item.CreatedAt + '|' +
+                    IntToStr(Item.TurnCount) + '|' + IntToStr(Ord(Item.IsCurrent)) + #10;
+                End;
+            Metadata.ListConversations := HashText(Joined);
+          Finally
+            History.Free;
           End;
-        Snap.PlansJson := Joined + ']';
-      Finally
-        ChoiceCaptions.Free;
-        ChoicePaths.Free;
-      End;
-      Form.FillMonitorTasks(TaskRows);
-      Joined := '[';
-      For Index := 0 To High(TaskRows) Do
-        Begin
-          If Index > 0 Then
-            Joined := Joined + ',';
-          If TaskRows[Index].NeedsNote Then
-            ItemJson := 'true'
-          Else
-            ItemJson := 'false';
-          Joined := Joined + '{"id":' + MonitorJsonQuote(TaskRows[Index].Id) + ',"title":' +
-            MonitorJsonQuote(TaskRows[Index].Title) + ',"needs_note":' + ItemJson + '}';
         End;
-      Snap.TasksJson := Joined + ']';
+      Metadata.ConversationEtag := Snap.ConversationEtag;
     End;
+  PlanAge := -1;
+  PlanSize := -1;
+  If (Snap.PlanPath <> '') And ResolvePlanPath(Snap.PlanPath, Resolved, ErrorText) Then
+    Begin
+      If Not FileAge(Resolved, PlanAge) Then
+        PlanAge := -1;
+      PlanSize := FileSizeUTF8(Resolved);
+    End;
+  If RefreshAll Or (Metadata.PlanPath <> Snap.PlanPath) Or (MetadataPlanAge <> PlanAge) Or (MetadataPlanSize <> PlanSize) Or
+    (Snap.Notices * [asnPlan, asnTasks, asnSession, asnTarget] <> []) Then
+    Begin
+      Metadata.PlanPath := Snap.PlanPath;
+      Metadata.PlanTitle := '';
+      Metadata.PlanEtag := '';
+      Metadata.ListPlans := '';
+      Metadata.ListTasks := '';
+      Metadata.PlanRowsJson := '';
+      Metadata.PlanDocument := '';
+      Metadata.PlansJson := '';
+      Metadata.TasksJson := '';
+      If Assigned(ProjectAssistantConversation) Then
+        Begin
+          Paths := TStringList.Create;
+          Try
+            Joined := '';
+            If ProjectAssistantConversation.LoadAvailablePlanPaths(Paths) Then
+              For Index := 0 To Paths.Count - 1 Do
+                Joined := Joined + Paths[Index] + #10;
+            Metadata.ListPlans := HashText(Joined);
+          Finally
+            Paths.Free;
+          End;
+        End;
+      If (Metadata.PlanPath <> '') And ResolvePlanPath(Metadata.PlanPath, Resolved, ErrorText) Then
+        Metadata.PlanEtag := AssistantPlanHashFile(Resolved);
+      If LoadAssistantTasks(Tasks, FromCatalog, ErrorText) Then
+        Begin
+          Joined := '';
+          For Index := 0 To High(Tasks) Do
+            Joined := Joined + Tasks[Index].Id + '|' + Tasks[Index].Title + '|' + Tasks[Index].Summary + '|' +
+              IntToStr(Ord(Tasks[Index].Mode)) + '|' + IntToStr(Ord(Tasks[Index].Enabled)) + '|' +
+              IntToStr(Ord(Tasks[Index].Hidden)) + #10;
+          Metadata.ListTasks := HashText(Joined);
+        End;
+      If Assigned(Form) Then
+        Begin
+          Form.FillMonitorPlan(PlanRows);
+          Joined := '[';
+          For Index := 0 To High(PlanRows) Do
+            Begin
+              If Index > 0 Then
+                Joined := Joined + ',';
+              If PlanRows[Index].Actionable Then
+                ItemJson := 'true'
+              Else
+                ItemJson := 'false';
+              Joined := Joined + '{"index":' + IntToStr(PlanRows[Index].Index) + ',"level":' + IntToStr(PlanRows[Index].Level) +
+                ',"title":' + MonitorJsonQuote(PlanRows[Index].Title) + ',"parent_title":' +
+                MonitorJsonQuote(PlanRows[Index].ParentTitle) + ',"status":' + MonitorJsonQuote(PlanRows[Index].Status) +
+                ',"actionable":' + ItemJson + '}';
+            End;
+          Metadata.PlanRowsJson := Joined + ']';
+          Metadata.PlanDocument := Form.ReadMonitorPlanPreview;
+          ChoicePaths := TStringList.Create;
+          ChoiceCaptions := TStringList.Create;
+          Try
+            Form.FillMonitorPlanChoices(ChoicePaths, ChoiceCaptions);
+            Joined := '[';
+            For Index := 0 To ChoicePaths.Count - 1 Do
+              Begin
+                If Index > 0 Then
+                  Joined := Joined + ',';
+                If Index < ChoiceCaptions.Count Then
+                  ItemJson := ChoiceCaptions[Index]
+                Else
+                  ItemJson := '';
+                Joined := Joined + '{"path":' + MonitorJsonQuote(ChoicePaths[Index]) + ',"title":' + MonitorJsonQuote(ItemJson) + '}';
+                If ChoicePaths[Index] = String(Metadata.PlanPath) Then
+                  Metadata.PlanTitle := ItemJson;
+              End;
+            Metadata.PlansJson := Joined + ']';
+          Finally
+            ChoiceCaptions.Free;
+            ChoicePaths.Free;
+          End;
+          Form.FillMonitorTasks(TaskRows);
+          Joined := '[';
+          For Index := 0 To High(TaskRows) Do
+            Begin
+              If Index > 0 Then
+                Joined := Joined + ',';
+              If TaskRows[Index].NeedsNote Then
+                ItemJson := 'true'
+              Else
+                ItemJson := 'false';
+              Joined := Joined + '{"id":' + MonitorJsonQuote(TaskRows[Index].Id) + ',"title":' +
+                MonitorJsonQuote(TaskRows[Index].Title) + ',"needs_note":' + ItemJson + '}';
+            End;
+          Metadata.TasksJson := Joined + ']';
+        End;
+      MetadataPlanAge := PlanAge;
+      MetadataPlanSize := PlanSize;
+    End;
+  MetadataRoot := Root;
+  MetadataForm := Form;
+  Snap.ListConversations := Metadata.ListConversations;
+  Snap.ListPlans := Metadata.ListPlans;
+  Snap.ListTasks := Metadata.ListTasks;
+  Snap.PlanTitle := Metadata.PlanTitle;
+  Snap.PlanEtag := Metadata.PlanEtag;
+  Snap.PlanRowsJson := Metadata.PlanRowsJson;
+  Snap.PlanDocument := Metadata.PlanDocument;
+  Snap.PlansJson := Metadata.PlansJson;
+  Snap.TasksJson := Metadata.TasksJson;
 End;
 
 Function AssistantMonitorListenerRunning: Boolean;

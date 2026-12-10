@@ -66,6 +66,7 @@ Type
     ApprovalActive: Boolean;
     ApprovalId, ApprovalTool, ApprovalSummary, ApprovalMode: AnsiString;
     ApprovalDecisions: Boolean;
+    Notices: Set Of TAssistantSessionNoticeKind;
     Constructor Create;
     Procedure Retain;
     Procedure Release;
@@ -104,6 +105,7 @@ Type
     Scheduler: TSnapshotScheduler;
     PublishedSnap: TMonitorSnapshot;
     Dirty: Boolean;
+    PendingNotices: Set Of TAssistantSessionNoticeKind;
     CoalesceOpen: Boolean;
     FirstDirty, DueAt: QWord;
     Building: Boolean;
@@ -309,6 +311,12 @@ End;
 
 Procedure TMonitorSnapshotPublisher.Hear(Kind: TAssistantSessionNoticeKind);
 Begin
+  EnterCriticalSection(Lock);
+  Try
+    Include(PendingNotices, Kind);
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
   NoteChange;
 End;
 
@@ -390,15 +398,17 @@ Var
 Begin
   If Not Assigned(Source) Or Stopping Then
     Exit;
+  Next := TMonitorSnapshot.Create;
   EnterCriticalSection(Lock);
   Try
+    Next.Notices := PendingNotices;
+    PendingNotices := [];
     Dirty := False;
     CoalesceOpen := False;
     Building := True;
   Finally
     LeaveCriticalSection(Lock);
   End;
-  Next := TMonitorSnapshot.Create;
   Try
     Source.Fill(Next);
     ApplyApproval(Next);
