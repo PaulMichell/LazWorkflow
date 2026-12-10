@@ -557,32 +557,29 @@ Begin
   Result := Assigned(Obj) And Assigned(Obj.Find(Name)) And Obj.Get(Name, False);
 End;
 
-Function KnownCapability(Const Kind: String): Boolean;
 Const
-  Names: Array[0..14] Of String = (
+  MonitorCommandNames: Array[0..14] Of String = (
     'send', 'steer', 'stop', 'approval', 'set_mode', 'new_conversation', 'select_conversation', 'select_plan',
     'new_plan', 'close_plan', 'run_plan', 'stop_plan', 'work_on_plan', 'run_task', 'insert_task');
+
+Function KnownCapability(Const Kind: String): Boolean;
 Var
   Index: Integer;
 Begin
   Result := False;
-  For Index := 0 To High(Names) Do
-    If Names[Index] = Kind Then
+  For Index := 0 To High(MonitorCommandNames) Do
+    If MonitorCommandNames[Index] = Kind Then
       Exit(True);
 End;
 
 Procedure AddMonitorCommandCapabilities(List: TStrings);
-Const
-  Names: Array[0..14] Of String = (
-    'send', 'steer', 'stop', 'approval', 'set_mode', 'new_conversation', 'select_conversation', 'select_plan',
-    'new_plan', 'close_plan', 'run_plan', 'stop_plan', 'work_on_plan', 'run_task', 'insert_task');
 Var
   Index: Integer;
 Begin
   If Not Assigned(List) Then
     Exit;
-  For Index := 0 To High(Names) Do
-    List.Add(Names[Index]);
+  For Index := 0 To High(MonitorCommandNames) Do
+    List.Add(MonitorCommandNames[Index]);
 End;
 
 Function ApplyApprovalAnswer(Const ToolId: String; Allow: Boolean): Boolean;
