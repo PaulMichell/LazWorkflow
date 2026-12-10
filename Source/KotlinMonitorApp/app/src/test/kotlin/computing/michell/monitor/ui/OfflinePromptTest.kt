@@ -4,12 +4,15 @@ package computing.michell.monitor.ui
 
 import computing.michell.monitor.data.ConversationRow
 import computing.michell.monitor.data.HostRow
+import computing.michell.monitor.data.OutboxRow
+import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.data.PlanCacheRow
 import computing.michell.monitor.data.TurnRow
 import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.net.CommandSender
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.ui.model.MonitorLink
+import computing.michell.monitor.ui.model.PromptDelivery
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -45,7 +48,8 @@ class OfflinePromptTest {
       sender.send("second prompt")
       var screen = projectMonitor(dao, "", LinkState.Stopped, 0L, paired = true)
       assertEquals(ChipOffline, monitorChip(screen.linkKind, screen.statusBusy).label)
-      assertEquals(waitingPromptBanner(2), screen.banner)
+      assertEquals("", screen.banner)
+      assertEquals(listOf(PromptDelivery.Queued, PromptDelivery.Queued), screen.pendingPrompts.map { it.delivery })
       assertEquals("first prompt", screen.pendingPrompt)
       assertFalse(promptShown(screen, "first prompt"))
       assertTrue(screen.sendWhileOffline)
@@ -57,7 +61,7 @@ class OfflinePromptTest {
       screen = projectMonitor(dao, "", LinkState.Stopped, 0L, paired = true, previous = screen)
       assertTrue(promptShown(screen.copy(pendingPrompt = "first prompt"), "first prompt"))
       assertEquals("second prompt", screen.pendingPrompt)
-      assertEquals(waitingPromptBanner(1), screen.banner)
+      assertEquals("", screen.banner)
 
       sender.onPulse(pulse(canSend = false, live = "t-1"))
       sender.onPulse(pulse(canSend = true, live = null))
@@ -92,6 +96,77 @@ class OfflinePromptTest {
       assertTrue(screen.disconnected)
       assertEquals(listOf("c1"), dao.conversations().map { it.id })
     } finally {
+      database.close()
+    }
+  }
+
+  @Test
+  fun anAcceptedPromptStaysVisibleUntilItsTurnSyncs() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      dao.replaceHost(HostRow("desk", "", "desk", "", 0))
+      dao.replaceOutbox(OutboxRow(
+        "cmd-stuck", "desk", "send", """{"text":"?FishAudioDrama3","save_first":false}""", 1L, OutboxSent, ""
+      ))
+      val stuck = projectMonitor(dao, "", LinkState.Stopped, 0L, paired = true)
+      assertEquals("", stuck.banner)
+      assertEquals(PromptDelivery.Received, stuck.pendingPrompts.single().delivery)
+      assertEquals(OutboxSent, dao.outboxItem("cmd-stuck")?.state)
+      dao.deleteOutbox("cmd-stuck")
+      dao.replaceConversation(ConversationRow("c1", "desk", "Notes", "e", 0, true, 1L))
+
+      val kept = """{"text":"?FishAudioDrama3","save_first":false,"turn_id":"live-turn"}"""
+      dao.replaceOutbox(OutboxRow("cmd-live", "desk", "send", kept, 2L, OutboxSent, ""))
+      val during = projectMonitor(dao, pulse(true, "live-turn"), LinkState.Connected(1L), 1L, paired = true)
+      assertEquals("", during.banner)
+      assertEquals(PromptDelivery.Running, during.pendingPrompts.single().delivery)
+      val after = projectMonitor(dao, pulse(true, "next-turn"), LinkState.Connected(2L), 2L, paired = true)
+      assertEquals(PromptDelivery.Received, after.pendingPrompts.single().delivery)
+      assertEquals(OutboxSent, dao.outboxItem("cmd-live")?.state)
+      dao.replaceTurn(TurnRow("live-turn", "c1", 1, "e", "?FishAudioDrama3", "build", 3L, "", 0, "", "", "desk"))
+      val synced = projectMonitor(dao, pulse(true, null), LinkState.Connected(3L), 3L, paired = true)
+      assertTrue(synced.pendingPrompts.isEmpty())
+      assertEquals(null, dao.outboxItem("cmd-live"))
+    } finally {
+      database.close()
+    }
+  }
+
+  @Test
+  fun failedPromptOffersRetryOnlyWithBlankComposerAndReusesCommandId() {
+    val database = openTestDatabase()
+    val client = OkHttpClient()
+    val server = MockWebServer()
+    server.start()
+    try {
+      val dao = database.monitor()
+      val sender = CommandSender(database, client, server.url("/"), "desk", newId = { "same-id" })
+      sender.recordSend("keep this prompt", "", "c1")
+      dao.replaceConversation(ConversationRow("c1", "desk", "Notes", "e", 0, true, 1L))
+      server.enqueue(MockResponse().setResponseCode(403).setBody("""{"state":"failed","reason":"refused"}"""))
+      sender.onPulse(pulse(true, null))
+      val original = server.takeRequest().body.readUtf8()
+      val failed = projectMonitor(dao, pulse(true, null), LinkState.Connected(1L), 1L, paired = true)
+      assertEquals(PromptDelivery.Failed, failed.pendingPrompts.single().delivery)
+      assertEquals("same-id", retryablePrompt(failed)?.id)
+      assertEquals(null, retryablePrompt(failed.copy(draft = "new draft")))
+      assertEquals("same-id", retryablePrompt(failed.copy(draft = ""))?.id)
+
+      sender.linkUp = false
+      assertFalse(sender.retryPrompt("same-id", "another-chat"))
+      assertTrue(sender.retryPrompt("same-id", "c1"))
+      val queued = projectMonitor(dao, "", LinkState.Stopped, 2L, paired = true)
+      assertEquals(PromptDelivery.Queued, queued.pendingPrompts.single().delivery)
+      assertEquals(null, retryablePrompt(queued))
+      server.enqueue(MockResponse().setBody("""{"state":"accepted","turn_id":"t1"}"""))
+      sender.linkUp = true
+      sender.onPulse(pulse(true, null))
+      assertEquals(original, server.takeRequest().body.readUtf8())
+      assertFalse(original.contains("phone_conversation_id"))
+    } finally {
+      server.shutdown()
+      client.dispatcher.executorService.shutdownNow()
       database.close()
     }
   }

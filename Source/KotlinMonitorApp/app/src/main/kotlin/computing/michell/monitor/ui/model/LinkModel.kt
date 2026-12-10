@@ -27,6 +27,7 @@ enum class MonitorLink {
   Stopped,
   Retrying,
   Connected,
+  Disconnected,
   Unpaired,
   PinChanged
 }

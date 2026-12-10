@@ -3,8 +3,10 @@ package computing.michell.monitor.ui
 /* Prompt acknowledgement across completed-turn synchronisation (c) 2026 Michell Computing. */
 
 import computing.michell.monitor.ui.model.MonitorUi
+import computing.michell.monitor.ui.model.PendingPromptMark
 import computing.michell.monitor.ui.model.WireBlock
 import computing.michell.monitor.ui.model.WireTurn
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,5 +44,37 @@ class PromptAcknowledgementTest {
   fun desktopContextNoteDoesNotKeepThePromptWaiting() {
     val noted = "fix this\n\n*(IDE context attached for the model: selected target + relevant editor.)*"
     assertTrue(promptShown(MonitorUi(turns = listOf(turn("new", noted))), "fix this"))
+  }
+
+  @Test
+  fun aPromptOnItsOwnLineAfterANoteIsTheSamePrompt() {
+    assertTrue(samePromptText("?FishAudioDrama3", "Working\n?FishAudioDrama3"))
+    assertFalse(samePromptText("?FishAudioDrama3", "Working on FishAudioDrama3"))
+  }
+
+  @Test
+  fun anEmptyUserBlockStillAcknowledgesTheTurnPrompt() {
+    val noted = "?FishAudioDrama3\n\n*(IDE context attached for the model: selected target + relevant editor.)*"
+    val sent = PendingPromptMark("cmd", "?FishAudioDrama3", editable = false, dismissable = true)
+    val live = WireTurn(
+      1, "turn", "build", "", noted, "", prompt = noted, live = true,
+      blocks = listOf(WireBlock("user", "user", "", "", "", "", false, true, 0, emptyList()))
+    )
+    assertTrue(pendingPromptMarks(listOf(sent), emptySet(), emptyList(), live, emptySet()).isEmpty())
+  }
+
+  @Test
+  fun anUnsentDuplicateIsNotClearedByHistory() {
+    val pending = PendingPromptMark("cmd", "fix this", editable = true, dismissable = true)
+    val left = pendingPromptMarks(listOf(pending), emptySet(), listOf(turn("old", "fix this")), null, emptySet())
+    assertEquals(listOf("fix this"), left.map { it.text })
+  }
+
+  @Test
+  fun aLegacySentRowIsStaleAndALiveTurnIsNot() {
+    assertTrue(sentPromptStale("""{"text":"?FishAudioDrama3"}""", "sent", "other", false))
+    assertFalse(sentPromptStale("""{"text":"x","turn_id":"live"}""", "sent", "live", true))
+    assertTrue(sentPromptStale("""{"text":"x","turn_id":"old"}""", "sent", "live", true))
+    assertFalse(sentPromptStale("""{"text":"x","turn_id":"live"}""", "sent", null, false))
   }
 }

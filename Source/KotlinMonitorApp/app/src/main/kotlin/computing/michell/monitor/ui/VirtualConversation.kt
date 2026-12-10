@@ -65,7 +65,8 @@ data class ReadingDemand(
   val followingHead: Boolean,
   val visible: Set<Int>,
   val anchorIndex: Int,
-  val anchorOffset: Int
+  val anchorOffset: Int,
+  val visibleImageIds: List<String> = emptyList()
 )
 
 /**
@@ -140,7 +141,17 @@ fun settledBlocks(blocks: List<WireBlock>, live: Boolean): List<WireBlock> {
 
 fun displayBlocks(turn: WireTurn?): List<WireBlock> {
   if (turn == null) return emptyList()
-  if (turn.blocks.isNotEmpty()) return settledBlocks(turn.blocks, turn.live)
+  if (turn.blocks.isNotEmpty()) {
+    val blocks = settledBlocks(turn.blocks, turn.live)
+    if (turn.prompt.isBlank()) return blocks
+    val userIndex = blocks.indexOfFirst { displayKind(it) == "user" }
+    if (userIndex < 0) {
+      return listOf(WireBlock("user", "", "", "", "", turn.prompt, false, true, 0, emptyList())) + blocks
+    }
+    if (blocks[userIndex].body.isNotBlank()) return blocks
+    if (blocks.any { displayKind(it) == "user" && it.body == turn.prompt }) return blocks
+    return blocks.toMutableList().apply { this[userIndex] = this[userIndex].copy(body = turn.prompt) }
+  }
   val built = ArrayList<WireBlock>()
   if (turn.prompt.isNotEmpty()) built += WireBlock("user", "", "", "", "", turn.prompt, false, true, 0, emptyList())
   if (turn.thinking.isNotEmpty()) built += WireBlock("thinking", "", "", "", "", turn.thinking, false, true, 0, emptyList())
@@ -177,12 +188,22 @@ fun blockShown(block: WireBlock, showThinking: Boolean, showTools: Boolean): Boo
     // A running thought has a title before the first token. Hiding it left the turn looking empty.
     "thinking" -> showThinking && (block.body.isNotBlank() || block.running || block.deferred)
     "tool", "subagent" -> showTools
+    "user", "steer" -> block.body.isNotBlank() || block.images.isNotEmpty()
     else -> block.body.isNotEmpty() || block.title.isNotEmpty() || block.images.isNotEmpty()
   }
 }
 
 fun shownBlocks(turn: WireTurn?, showThinking: Boolean, showTools: Boolean): List<WireBlock> {
-  return displayBlocks(turn).filter { block -> blockShown(block, showThinking, showTools) }
+  val blocks = displayBlocks(turn)
+  val preview = turn?.promptPreview.orEmpty()
+  val emptyUser = if (preview.isBlank() || blocks.any { displayKind(it) == "user" && it.body.isNotBlank() }) {
+    -1
+  } else {
+    blocks.indexOfFirst { displayKind(it) == "user" }
+  }
+  return blocks.mapIndexed { index, block ->
+    if (index == emptyUser) block.copy(body = preview) else block
+  }.filter { block -> blockShown(block, showThinking, showTools) }
 }
 
 data class ConversationRow(
@@ -211,7 +232,7 @@ fun conversationRows(
     if (shown.isEmpty()) {
       val preview = turn?.promptPreview?.ifEmpty { null } ?: slot.label
       if (preview.isEmpty() || preview == "Turn ${slot.turnIndex}" || preview == "Live") continue
-      val block = WireBlock("answer", "", "", "", "", preview, false, true, 0, emptyList())
+      val block = WireBlock("user", "", "", "", "", preview, false, true, 0, emptyList())
       val key = uniqueRowKey(used, conversationRowKey(turnId, "preview", 0))
       rows += ConversationRow(key, turnId, slot.turnIndex, block, slot.label)
       continue

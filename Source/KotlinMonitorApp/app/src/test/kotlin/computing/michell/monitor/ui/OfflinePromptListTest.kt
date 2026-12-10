@@ -55,7 +55,7 @@ class OfflinePromptListTest {
       assertEquals(0, server.requestCount)
       var ui = project(dao, "", LinkState.Stopped, MonitorUi())
       assertEquals(ChipOffline, monitorChip(ui.linkKind, ui.statusBusy).label)
-      assertEquals("2 prompts waiting", ui.banner)
+      assertEquals("", ui.banner)
       assertEquals(listOf("one", "two"), ui.pendingPrompts.map { it.text })
       assertEquals(listOf(first, second), ui.pendingPrompts.map { it.id })
       assertTrue(ui.pendingPrompts.all { it.editable })
@@ -72,7 +72,7 @@ class OfflinePromptListTest {
       dao.replaceTurn(TurnRow("t1", "c1", 1, "e1", "one", "build", 1L, "ok", 0, "", first, Endpoint))
       ui = project(dao, pulse(canSend = false, live = "t1"), LinkState.Connected(1L), ui)
       assertEquals(listOf("two"), ui.pendingPrompts.map { it.text })
-      assertEquals("1 prompt waiting", ui.banner)
+      assertEquals("", ui.banner)
       assertTrue(promptShown(ui, "one"))
 
       sender.onPulse(pulse(canSend = true, live = null))

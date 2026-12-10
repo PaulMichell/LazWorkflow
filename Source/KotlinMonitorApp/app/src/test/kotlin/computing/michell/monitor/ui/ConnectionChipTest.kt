@@ -21,6 +21,13 @@ import org.junit.Test
 
 class ConnectionChipTest {
   @Test
+  fun aSavedPairingWithoutAnActiveSessionShowsDisconnected() {
+    val inactive = computing.michell.monitor.net.LinkState.Unpaired
+    assertEquals(ChipDisconnected, monitorChip(monitorLinkOf(inactive, false, savedPairing = true), false).label)
+    assertEquals(ChipUnpaired, monitorChip(monitorLinkOf(inactive, false), false).label)
+  }
+
+  @Test
   fun liveAndBusyComeFromTheStateChannel() {
     val idle = connectionChip(LinkPhase.Live, false, false)
     assertEquals(ChipLive, idle.label)

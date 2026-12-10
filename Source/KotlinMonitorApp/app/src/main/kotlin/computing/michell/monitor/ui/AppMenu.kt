@@ -62,7 +62,6 @@ const val CommandSetMode = "set_mode"
 const val CommandSelectConversation = "select_conversation"
 const val CommandSelectPlan = "select_plan"
 const val CommandRunTask = "run_task"
-const val StubEntryCaption = "Not on this phone yet."
 
 /** Material will not draw a modal sheet narrower than this. It is the heading column. */
 val MenuSheetWidth = 240.dp
@@ -84,7 +83,7 @@ const val OlderConversationsSentence = "Older conversations stay on the desktop.
 
 /**
  * The conversation list is the only host list the drawer still waits for.
- * Plan and task may be empty. A missing capability is not an empty list.
+ * The plan list may be empty. A missing capability is not an empty list.
  */
 fun menuListStillEmpty(ui: MonitorUi): Boolean {
   if (CommandSelectConversation !in ui.capabilities) return false
@@ -112,9 +111,7 @@ fun conversationSelectedId(choices: List<ConversationChoice>, current: String): 
 enum class MenuSectionKind {
   Mode,
   Conversation,
-  Plan,
-  Task,
-  Stub
+  Plan
 }
 
 enum class MenuTap {
@@ -131,8 +128,7 @@ data class MenuSectionModel(
   val rows: List<MenuRow>,
   val currentId: String,
   val enabled: Boolean,
-  val note: String = "",
-  val stub: Boolean = false
+  val note: String = ""
 )
 
 data class MenuFlyoutPoint(val x: Int, val y: Int)
@@ -290,34 +286,16 @@ fun menuTap(rowId: String, currentId: String, enabled: Boolean): MenuTap? {
 
 fun menuHeader(ui: MonitorUi): String = ui.view.targetDisplay
 
-/**
- * Host controls in a fixed order. A section is absent unless its command is in
- * capabilities. A command this phone no longer owns, such as set_model, is a
- * stub so a later host can restore it without a layout change.
- */
-fun appMenuSections(ui: MonitorUi): List<MenuSectionModel> {
-  val advertised = ui.capabilities
-  val known = HostSlots.map { it.command }.toSet()
-  val shown = ArrayList<MenuSectionModel>()
-  for (slot in HostSlots) {
-    if (slot.command !in advertised) continue
-    shown += if (slot.kept) keptSection(ui, slot) else stubSection(slot.command, slot.label)
-  }
-  for (command in advertised.filter { it !in known }.sorted()) shown += stubSection(command, command)
-  return shown
-}
+/** Only advertise menu actions this client implements and the host offers. */
+fun appMenuSections(ui: MonitorUi): List<MenuSectionModel> =
+  HostSlots.filter { it.command in ui.capabilities }.map { keptSection(ui, it) }
 
-private data class HostSlot(val command: String, val kind: MenuSectionKind, val label: String, val kept: Boolean)
+private data class HostSlot(val command: String, val kind: MenuSectionKind, val label: String)
 
 private val HostSlots = listOf(
-  HostSlot(CommandSetMode, MenuSectionKind.Mode, "Mode", true),
-  HostSlot(CommandSelectConversation, MenuSectionKind.Conversation, "Conversation", true),
-  HostSlot(CommandSelectPlan, MenuSectionKind.Plan, "Plan", true),
-  HostSlot(CommandRunTask, MenuSectionKind.Task, "Task", true),
-  HostSlot("select_target", MenuSectionKind.Stub, "Target", false),
-  HostSlot("set_model", MenuSectionKind.Stub, "Model", false),
-  HostSlot("set_reasoning", MenuSectionKind.Stub, "Reasoning", false),
-  HostSlot("set_permissions", MenuSectionKind.Stub, "Tool Permissions", false)
+  HostSlot(CommandSetMode, MenuSectionKind.Mode, "Mode"),
+  HostSlot(CommandSelectConversation, MenuSectionKind.Conversation, "Conversation"),
+  HostSlot(CommandSelectPlan, MenuSectionKind.Plan, "Plan")
 )
 
 private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
@@ -338,17 +316,7 @@ private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
     MenuSectionKind.Plan -> MenuSectionModel(
       slot.kind, slot.command, slot.label, ui.planChoices.map { MenuRow(it.path, it.caption) }, ui.planPath, canSend
     )
-    MenuSectionKind.Task -> MenuSectionModel(
-      slot.kind, slot.command, slot.label, ui.taskChoices.map { MenuRow(it.id, it.caption) }, ui.taskCurrent, historyEnabled
-    )
-    MenuSectionKind.Stub -> stubSection(slot.command, slot.label)
   }
-}
-
-private fun stubSection(command: String, label: String): MenuSectionModel {
-  return MenuSectionModel(
-    MenuSectionKind.Stub, command, label, listOf(MenuRow(command, StubEntryCaption)), "", false, stub = true
-  )
 }
 
 @Composable
@@ -359,9 +327,7 @@ fun AppMenu(
   onClose: () -> Unit,
   onMode: (String) -> Unit,
   onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit,
-  onTask: (String) -> Unit,
-  onInsertTask: (String) -> Unit = {}
+  onConversation: (String) -> Unit
 ) {
   Column(
     Modifier
@@ -386,9 +352,7 @@ fun AppMenu(
         onClose = onClose,
         onMode = onMode,
         onPlan = onPlan,
-        onConversation = onConversation,
-        onTask = onTask,
-        onInsertTask = onInsertTask
+        onConversation = onConversation
       )
     }
   }
@@ -403,9 +367,7 @@ private fun MenuHeading(
   onClose: () -> Unit,
   onMode: (String) -> Unit,
   onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit,
-  onTask: (String) -> Unit,
-  onInsertTask: (String) -> Unit = {}
+  onConversation: (String) -> Unit
 ) {
   val density = LocalDensity.current
   val host = LocalView.current
@@ -483,9 +445,7 @@ private fun MenuHeading(
           onClose,
           onMode,
           onPlan,
-          onConversation,
-          onTask,
-          onInsertTask
+          onConversation
         )
       }
     }
@@ -501,9 +461,7 @@ private fun MenuFlyout(
   onClose: () -> Unit,
   onMode: (String) -> Unit,
   onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit,
-  onTask: (String) -> Unit,
-  onInsertTask: (String) -> Unit = {}
+  onConversation: (String) -> Unit
 ) {
   Surface(
     modifier = Modifier.width(width).heightIn(max = maxHeight).menuLeftSwipeToClose(onDismissFlyout),
@@ -536,21 +494,10 @@ private fun MenuFlyout(
             onDismissFlyout()
             onClose()
             if (tap == MenuTap.CloseAndSend) {
-              sendMenuCommand(section.kind, row.id, onMode, onPlan, onConversation, onTask)
+              sendMenuCommand(section.kind, row.id, onMode, onPlan, onConversation)
             }
           }
         }
-      }
-      if (section.kind == MenuSectionKind.Task && section.currentId.isNotEmpty() && section.enabled) {
-        Text(
-          "Insert",
-          color = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.fillMaxWidth().clickable {
-            onDismissFlyout()
-            onClose()
-            onInsertTask(section.currentId)
-          }.padding(horizontal = 16.dp, vertical = 12.dp)
-        )
       }
       if (section.note.isNotEmpty()) {
         Text(
@@ -594,15 +541,12 @@ private fun sendMenuCommand(
   id: String,
   onMode: (String) -> Unit,
   onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit,
-  onTask: (String) -> Unit
+  onConversation: (String) -> Unit
 ) {
   when (kind) {
     MenuSectionKind.Mode -> onMode(id)
     MenuSectionKind.Plan -> onPlan(id)
     MenuSectionKind.Conversation -> onConversation(id)
-    MenuSectionKind.Task -> onTask(id)
-    MenuSectionKind.Stub -> {}
   }
 }
 

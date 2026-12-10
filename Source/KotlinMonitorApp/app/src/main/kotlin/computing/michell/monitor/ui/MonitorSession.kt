@@ -12,6 +12,8 @@ import computing.michell.monitor.data.MonitorDatabase
 import computing.michell.monitor.data.openMonitorDatabase
 import computing.michell.monitor.net.ConnectResult
 import computing.michell.monitor.net.CommandSender
+import computing.michell.monitor.net.ImageLoader
+import computing.michell.monitor.net.ImageRequest
 import computing.michell.monitor.net.RetryWake
 import computing.michell.monitor.net.connectEndpoint
 import computing.michell.monitor.net.SaveQuestion
@@ -27,6 +29,8 @@ import computing.michell.monitor.net.WifiRoute
 import computing.michell.monitor.net.WifiSample
 import computing.michell.monitor.net.WifiSocketFactory
 import computing.michell.monitor.ui.model.MonitorLimits
+import computing.michell.monitor.ui.model.MonitorImageDirectoryName
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,12 +51,14 @@ class MonitorSession internal constructor(
   private val pairing: PairingStore?,
   private val routeForAttempt: () -> WifiRoute? = { null },
   private val sessionDispatcher: CoroutineDispatcher = Dispatchers.Main,
-  private val waitForRetry: suspend (Long) -> Unit = { delay(it) }
+  private val waitForRetry: suspend (Long) -> Unit = { delay(it) },
+  private val imageStorage: File? = null
 ) : AutoCloseable {
   constructor(application: Application) : this(
     openMonitorDatabase(application),
     openPairingStore(application),
-    { application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute) }
+    { application.getSystemService(ConnectivityManager::class.java)?.let(::WifiRoute) },
+    imageStorage = File(application.filesDir, MonitorImageDirectoryName)
   )
 
   private data class ConnectionRequest(
@@ -100,6 +106,7 @@ class MonitorSession internal constructor(
   private var transport: MonitorHttp? = null
   @Volatile private var sync: SyncEngine? = null
   @Volatile private var commands: CommandSender? = null
+  @Volatile private var images: ImageLoader? = null
   var onSaveQuestion: (SaveQuestion) -> Unit = {}
 
   fun promptSender(): CommandSender? = commands
@@ -127,6 +134,13 @@ class MonitorSession internal constructor(
   fun declineSave(id: String) { commands?.declineSave(id) }
 
   fun approvalDetail(): String = sync?.approvalDetail().orEmpty()
+
+  fun loadVisibleImages(requests: List<ImageRequest>, attempt: Job) {
+    val loader = synchronized(publication) { images.takeIf { generation === attempt } } ?: return
+    loader.load(if (linkState.value is LinkState.Connected) requests else emptyList())
+  }
+
+  fun imageReason(id: String): String = images?.missingReason(id).orEmpty()
 
   fun deleteQueued(id: String): Boolean = commands?.deletePrompt(id) ?: false
 
@@ -308,6 +322,7 @@ class MonitorSession internal constructor(
     sync = engine
     if (!owned(attempt) {
       commands = sender
+      images = imageStorage?.let { ImageLoader(database, http.openLane(), url, it, endpoint, token) }
       paired = true
     }) return
     scope.launch {
@@ -377,7 +392,7 @@ class MonitorSession internal constructor(
   }
 
   private fun detach() {
-    synchronized(publication) {
+    val oldImages = synchronized(publication) {
       publicationId += 1
       commands?.noteLink(false)
       commands = null
@@ -386,7 +401,9 @@ class MonitorSession internal constructor(
       pulseState.value = ""
       seenState.value = 0L
       stopPendingState.value = false
+      images.also { images = null }
     }
+    oldImages?.close()
     generation.cancel()
     generation = SupervisorJob(lifetime)
     val current = loop
@@ -398,9 +415,13 @@ class MonitorSession internal constructor(
     }
     val oldTransport = transport
     transport = null
-    if (oldTransport != null) {
-      // TLS socket cleanup can perform network I/O even after the attempt is cancelled.
-      CoroutineScope(Dispatchers.IO).launch { oldTransport.close() }
+    // TLS socket cleanup can perform network I/O even after the attempt is cancelled.
+    if (oldTransport != null || oldImages != null) CoroutineScope(Dispatchers.IO).launch {
+      oldTransport?.close()
+      oldImages?.images?.let { client ->
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+      }
     }
     loop = null
     sync?.close()

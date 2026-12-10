@@ -252,9 +252,11 @@ fun PlanScreen(
         )
       ) { Text(if (running && ui.stopPending) "Stopping…" else planRunCaption(running)) }
       // New does not need a loaded plan. It is how the first plan is created.
-      Button(onClick = onNew, enabled = commandWired(ui.capabilities, "new_plan", planNewEnabled(online, running))) { Text("New") }
-      Button(onClick = onPreview, enabled = commandWired(ui.capabilities, "select_plan", planOpenEnabled(loaded, running))) { Text("Open") }
-      Button(onClick = onClose, enabled = commandWired(ui.capabilities, "close_plan", planHostButtonEnabled(loaded, online, running))) { Text("Close") }
+      if ("new_plan" in ui.capabilities)
+        Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
+      Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Preview") }
+      if ("close_plan" in ui.capabilities)
+        Button(onClick = onClose, enabled = planHostButtonEnabled(loaded, online, running)) { Text("Close") }
       Button(onClick = onWork, enabled = commandWired(ui.capabilities, "work_on_plan", planWorkEnabled(loaded, online, running, ui.selectedPlan))) { Text("Work") }
     }
     if (planFetchVisible(ui.planTotal, ui.planReceived, ui.planIncomplete)) {

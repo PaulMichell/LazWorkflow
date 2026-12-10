@@ -15,6 +15,8 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import kotlinx.coroutines.flow.Flow
 
+data class PlanChoiceRow(val path: String, val title: String)
+
 @Dao
 abstract class MonitorDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -59,8 +61,14 @@ abstract class MonitorDao {
   @Query("SELECT * FROM turn WHERE host = :endpoint AND conversationId = :conversationId ORDER BY turnIndex, id")
   abstract fun turnsForAssistant(endpoint: String, conversationId: String): List<TurnRow>
 
+  @Query("SELECT * FROM turn WHERE host = :endpoint ORDER BY createdAt, id")
+  abstract fun turnsForHost(endpoint: String): List<TurnRow>
+
   @Query("SELECT * FROM turn ORDER BY turnIndex, id")
   abstract fun observeTurns(): Flow<List<TurnRow>>
+
+  @Query("SELECT COUNT(*) FROM turn WHERE host = :endpoint AND conversationId = :conversationId AND outcome != :excludedOutcome")
+  abstract fun countStoredTurns(endpoint: String, conversationId: String, excludedOutcome: String): Int
 
   @Query("SELECT * FROM turn WHERE id = :id")
   abstract fun turn(id: String): TurnRow?
@@ -95,6 +103,15 @@ abstract class MonitorDao {
   @Query("SELECT * FROM image WHERE id = :id")
   abstract fun image(id: String): ImageRow?
 
+  @Query("SELECT * FROM image WHERE id IN (:ids)")
+  abstract fun imagesById(ids: List<String>): List<ImageRow>
+
+  @Query("SELECT * FROM image WHERE itemId = :itemId")
+  abstract fun imagesForItem(itemId: String): List<ImageRow>
+
+  @Query("SELECT image.* FROM image INNER JOIN turn ON turn.id = image.turnId WHERE turn.host = :endpoint AND turn.conversationId = :conversationId")
+  abstract fun imagesForConversation(endpoint: String, conversationId: String): List<ImageRow>
+
   @Query("SELECT * FROM image ORDER BY name, id")
   abstract fun imagesByName(): List<ImageRow>
 
@@ -115,6 +132,9 @@ abstract class MonitorDao {
 
   @Query("SELECT * FROM plan WHERE host = :endpoint ORDER BY path")
   abstract fun plansForAssistant(endpoint: String): List<PlanCacheRow>
+
+  @Query("SELECT path, title FROM plan WHERE host = :endpoint AND path != :excludedPath ORDER BY path")
+  abstract fun planChoicesForAssistant(endpoint: String, excludedPath: String): List<PlanChoiceRow>
 
   @Query("SELECT * FROM plan ORDER BY path, host")
   abstract fun observePlans(): Flow<List<PlanCacheRow>>

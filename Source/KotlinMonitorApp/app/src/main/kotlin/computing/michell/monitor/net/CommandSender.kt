@@ -63,6 +63,7 @@ class CommandSender(
   private val dao = database.monitor()
   private val lock = ReentrantLock()
   private var canSend = false
+  private var currentConversationId = ""
   private var pulseRequestedAt: Long? = null
   private var readyAfter: Long? = null
   private var promptSaveId: String? = null
@@ -117,18 +118,29 @@ class CommandSender(
 
   fun setMode(mode: String): String = actNow("set_mode", """{"mode":${jsonQuote(mode)}}""")
 
+  fun navigationFailure(type: String, value: String): String? {
+    val args = when (type) {
+      "select_conversation" -> """{"id":${jsonQuote(value)}}"""
+      "select_plan" -> """{"path":${jsonQuote(value)}}"""
+      else -> "{}"
+    }
+    val row = dao.outboxItem(actNow(type, args))
+    return if (row?.state == OutboxSent) null
+      else row?.lastError?.ifEmpty { "The desktop did not confirm the command." } ?: "The link is down."
+  }
+
   fun editPrompt(id: String, text: String): Boolean = rewrite(id) { row ->
     val task = row.type == "run_task"
     val note = parseJson(row.argsJson)?.text("note").orEmpty()
     val taskId = parseJson(row.argsJson)?.text("task_id").orEmpty()
-    if (task) taskArgs(taskId, note, saveFirst(row)) else textArgs(text, saveFirst(row), parseJson(row.argsJson)?.text("mode").orEmpty())
+    if (task) taskArgs(taskId, note, saveFirst(row)) else textArgs(text, saveFirst(row), parseJson(row.argsJson)?.text("mode").orEmpty(), promptConversation(row))
   }
 
   fun deletePrompt(id: String): Boolean {
     return lock.withLock {
       val row = dao.outboxItem(id) ?: return false
       if (!PromptTypes.contains(row.type) || id == promptSaveId) return false
-      if (row.state != OutboxPending && row.state != OutboxSent) return false
+      if (row.state != OutboxPending && row.state != OutboxSent && row.state != OutboxFailed) return false
       dao.deleteOutbox(id)
       clearPromptRetry(id)
       true
@@ -163,6 +175,7 @@ class CommandSender(
     val pulse = parsePulse(json) ?: return
     lock.withLock {
       pulseRequestedAt = requestedAt
+      currentConversationId = pulse.conversationId
       canSend = parseJson(json)?.field("status")?.bool("can_send") == true && pulse.liveTurnId == null
     }
     flushPrompts()
@@ -174,7 +187,26 @@ class CommandSender(
     return id
   }
 
-  fun recordSend(text: String, mode: String): String = recordPrompt("send", textArgs(text, false, mode))
+  fun recordSend(text: String, mode: String, conversationId: String = ""): String =
+    recordPrompt("send", textArgs(text, false, mode, conversationId))
+
+  fun retryPrompt(id: String, conversationId: String): Boolean {
+    lock.withLock {
+      val row = dao.outboxItem(id) ?: return false
+      val owner = promptConversation(row)
+      if (row.host != endpoint || row.type != "send" || row.state != OutboxFailed ||
+        (owner.isNotEmpty() && owner != conversationId)) return false
+      clearPromptRetry(id)
+      val args = if (owner.isEmpty() && conversationId.isNotEmpty()) {
+        val parsed = parseJson(row.argsJson)
+        textArgs(parsed?.text("text").orEmpty(), saveFirst(row), parsed?.text("mode").orEmpty(), conversationId)
+      } else row.argsJson
+      dao.replaceOutbox(row.copy(argsJson = args, state = OutboxPending, lastError = ""))
+      hasQueuedPrompts = true
+    }
+    flushPrompts()
+    return true
+  }
 
   fun flushPrompts() {
     lock.withLock {
@@ -242,8 +274,9 @@ class CommandSender(
         val next = dao.outboxForAssistant(endpoint).firstOrNull {
           it.type in PromptTypes && (it.state == OutboxPending || it.state == OutboxSending)
         }
-        if (next == null) {
-          hasQueuedPrompts = false
+        hasQueuedPrompts = next != null
+        val owner = next?.let(::promptConversation).orEmpty()
+        if (next == null || (owner.isNotEmpty() && owner != currentConversationId)) {
           draining = false
           return
         }
@@ -351,7 +384,11 @@ class CommandSender(
   }
 
   private fun execute(row: OutboxRow, http: OkHttpClient): HttpAnswer {
-    val body = monitorCommandRequest(row.commandId, row.type, row.argsJson)
+    val args = if (row.type == "send" && promptConversation(row).isNotEmpty()) {
+      val parsed = parseJson(row.argsJson)
+      textArgs(parsed?.text("text").orEmpty(), saveFirst(row), parsed?.text("mode").orEmpty())
+    } else row.argsJson
+    val body = monitorCommandRequest(row.commandId, row.type, args)
     val builder = Request.Builder().url(baseUrl.newBuilder().addPathSegments("v4/commands").build())
       .header("Connection", "close").post(body.toRequestBody(JsonMedia))
     if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
@@ -411,13 +448,16 @@ class CommandSender(
         // or stored turn by its client_command_id.
         if (state != "done" && turnId.isEmpty()) {
           deferPrompt(row.commandId)
+          dao.outboxItem(row.commandId)?.let {
+            dao.replaceOutbox(it.copy(lastError = "Awaiting desktop confirmation"))
+          }
           return
         }
         clearPromptRetry(row.commandId)
         waitForFreshReadiness()
       }
       dao.outboxItem(row.commandId)?.let {
-        dao.replaceOutbox(it.copy(state = OutboxSent, lastError = ""))
+        dao.replaceOutbox(it.copy(state = OutboxSent, argsJson = argsWithTurnId(it.argsJson, turnId), lastError = ""))
       }
     }
     report(CommandResult(row.commandId, row.type, true, state.ifEmpty { "done" }, "", message, turnId))
@@ -457,9 +497,13 @@ class CommandSender(
 
 private data class HttpAnswer(val code: Int, val body: String)
 
-private fun textArgs(text: String, saveFirst: Boolean, mode: String = ""): String {
+internal fun promptConversation(row: OutboxRow): String =
+  parseJson(row.argsJson)?.text("phone_conversation_id").orEmpty()
+
+private fun textArgs(text: String, saveFirst: Boolean, mode: String = "", conversationId: String = ""): String {
   val modeJson = if (mode.isEmpty()) "" else ""","mode":${jsonQuote(mode)}"""
-  return """{"text":${jsonQuote(text)},"save_first":$saveFirst$modeJson}"""
+  val conversationJson = if (conversationId.isEmpty()) "" else ""","phone_conversation_id":${jsonQuote(conversationId)}"""
+  return """{"text":${jsonQuote(text)},"save_first":$saveFirst$modeJson$conversationJson}"""
 }
 
 private fun taskArgs(taskId: String, note: String, saveFirst: Boolean): String {
@@ -473,6 +517,14 @@ private fun savedArgs(row: OutboxRow): String {
   return when (row.type) {
     "run_task" -> taskArgs(parsed?.text("task_id").orEmpty(), parsed?.text("note").orEmpty(), true)
     "run_plan" -> planArgs(true)
-    else -> textArgs(parsed?.text("text").orEmpty(), true, parsed?.text("mode").orEmpty())
+    else -> textArgs(parsed?.text("text").orEmpty(), true, parsed?.text("mode").orEmpty(), promptConversation(row))
   }
+}
+
+/** Remember the turn a send started, so a later pulse can tell that send has finished. */
+internal fun argsWithTurnId(argsJson: String, turnId: String): String {
+  if (turnId.isEmpty() || argsJson.contains("\"turn_id\"")) return argsJson
+  val trimmed = argsJson.trimEnd()
+  if (!trimmed.endsWith("}")) return argsJson
+  return trimmed.dropLast(1) + ""","turn_id":${jsonQuote(turnId)}}"""
 }

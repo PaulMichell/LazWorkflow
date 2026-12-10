@@ -298,7 +298,7 @@ private fun MonitorShell(model: MonitorViewModel) {
             ) {
               AppMenu(
                 ui, shownFlyout, { menuFlyout = it }, dismissDrawer,
-                model::setMode, model::selectPlanPath, model::selectConversation, model::selectTask, model::insertTask
+                model::setMode, model::selectPlanPath, model::selectConversation
               )
             }
           },
@@ -399,14 +399,14 @@ private fun MonitorShell(model: MonitorViewModel) {
                 )
               }
             }
-            // Below the pager, so Conversation and Plan both keep the same status line.
             HorizontalDivider()
             ActivityStatus(
               ui,
               link.phase,
               dictation.listening,
               dictation.statusMessage,
-              Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+              planTab = tabForPage(pagerState.currentPage) == AppTab.Plan,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
           }
         }

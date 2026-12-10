@@ -103,5 +103,18 @@ data class PendingPromptMark(
   val id: String,
   val text: String,
   val editable: Boolean = false,
-  val dismissable: Boolean = false
+  val dismissable: Boolean = false,
+  val delivery: PromptDelivery = PromptDelivery.Queued,
+  val error: String = "",
+  val retryable: Boolean = false,
+  val showStatus: Boolean = true
 )
+
+enum class PromptDelivery(val caption: String) {
+  Queued("Queued"),
+  Sending("Sending"),
+  AwaitingConfirmation("Awaiting confirmation"),
+  Received("Received · waiting for sync"),
+  Running("Running"),
+  Failed("Failed")
+}

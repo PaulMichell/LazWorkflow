@@ -880,7 +880,7 @@ class SyncEngine(
 
   private fun rememberImages(turnId: String, item: ParsedItem) {
     val keep = item.images.map { it.id }.filter { it.isNotEmpty() }.toSet()
-    val stale = dao.images().filter { it.itemId == item.id && it.id !in keep }.map { it.id }
+    val stale = dao.imagesForItem(item.id).filter { it.id !in keep }.map { it.id }
     if (stale.isNotEmpty()) dao.deleteImages(stale)
     for (image in item.images) {
       if (image.id.isEmpty()) continue
@@ -934,7 +934,7 @@ class SyncEngine(
   }
 
   private fun storedCount(conversationId: String): Int {
-    return dao.turnsForAssistant(endpoint, conversationId).count { it.outcome != LiveTurnOutcome }
+    return dao.countStoredTurns(endpoint, conversationId, LiveTurnOutcome)
   }
 
   private fun inTransaction(block: () -> Unit) {

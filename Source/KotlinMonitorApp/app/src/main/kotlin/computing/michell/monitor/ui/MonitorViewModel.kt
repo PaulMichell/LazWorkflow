@@ -13,7 +13,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import computing.michell.monitor.MonitorWatchService
-import computing.michell.monitor.data.OutboxSent
+import computing.michell.monitor.net.ImageRequest
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.watchSnapshotOf
 import computing.michell.monitor.ui.model.ConversationRecord
@@ -30,7 +30,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +46,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private val session = MonitorSession(application)
-  private val uiState = MutableStateFlow(MonitorUi(disconnected = true, linkKind = MonitorLink.Unpaired))
+  private val savedEndpoint = session.savedEndpoint()
+  private val initialLink = monitorLinkOf(LinkState.Stopped, paired = false, savedPairing = savedEndpoint != null)
+  private val uiState = MutableStateFlow(MonitorUi(disconnected = true, linkKind = initialLink))
+  private val projectionRequests = Channel<Unit>(Channel.CONFLATED)
   private var draftRevision = 0L
   private val prompts = PromptController(
     application,
@@ -58,10 +64,11 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val tab: StateFlow<AppTab> = tabState.asStateFlow()
   val dictation = prompts.dictation
   val dictationPermissionRequest = prompts.dictationPermissionRequest
-  val link = MutableStateFlow(LinkStatus(phase = linkPhaseOf(MonitorLink.Unpaired), failureReason = "Unpaired"))
+  val link = MutableStateFlow(LinkStatus(phase = linkPhaseOf(initialLink), failureReason = linkFailureOf(initialLink)))
   val incidentRingText = MutableStateFlow("")
   val bitmaps = MutableStateFlow(emptyMap<String, android.graphics.Bitmap>())
-  private val savedEndpoint = session.savedEndpoint()
+  private val visibleImageIds = MutableStateFlow(emptyList<String>())
+  private val imageViewWidth = MutableStateFlow(0)
   val pairAddress = MutableStateFlow(savedEndpoint?.host ?: preferences.getString(AddressKey, "").orEmpty())
   val pairPort = MutableStateFlow(savedEndpoint?.port?.toString() ?:
     preferences.getString(PortKey, computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()).orEmpty())
@@ -85,6 +92,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   private var reviewedId = ""
   private var saveCommandId = ""
   private var appVisible = false
+  private var watchedPulse = ""
 
   init {
     session.onSaveQuestion = { question ->
@@ -93,15 +101,13 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
     uiState.value = uiState.value.copy(showThinking = prompts.thinking(), showTools = prompts.tools())
     session.connect(pairAddress.value, savedMonitorPort(pairPort.value))
+    observeVisibleImages()
     viewModelScope.launch(Dispatchers.IO) {
-      merge(
-        dao.observeTurns(),
-        dao.observeItems(),
-        dao.observeImages(),
-        dao.observeConversations(),
-        dao.observePlans(),
-        dao.observeOutbox()
-      ).collect { publish() }
+      session.database.invalidationTracker.createFlow("turn", "item", "image", "conversation", "plan", "outbox")
+        .collect { publish() }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      for (request in projectionRequests) projectLatest()
     }
     viewModelScope.launch(Dispatchers.IO) {
       session.link.distinctUntilChanged { previous, next -> previous::class == next::class }.collect { state ->
@@ -110,7 +116,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       }
     }
     viewModelScope.launch(Dispatchers.IO) {
-      session.pulseJson.collect { publish(observePulse = true) }
+      session.pulseJson.collect { publish() }
     }
     viewModelScope.launch {
       session.stopPending.collect { pending -> uiState.update { it.copy(stopPending = pending) } }
@@ -273,9 +279,22 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) { publish() }
   }
 
-  fun selectPlanPath(@Suppress("UNUSED_PARAMETER") path: String) {}
+  fun selectPlanPath(path: String) = navigateOnDesktop("select_plan", path)
 
-  fun selectConversation(@Suppress("UNUSED_PARAMETER") id: String) {}
+  fun selectConversation(id: String) = navigateOnDesktop("select_conversation", id)
+
+  private fun navigateOnDesktop(command: String, value: String = "") {
+    viewModelScope.launch {
+      val failure = withContext(Dispatchers.IO) {
+        val sender = session.promptSender()
+        if (sender == null) "The link is down."
+        else if (command !in session.capabilities) "The desktop does not offer this command."
+        else runCatching { sender.navigationFailure(command, value) }
+          .getOrElse { "The desktop did not confirm the command." }
+      }
+      if (failure != null) holdNotice.value = failure
+    }
+  }
 
   fun changePrompt(text: String, selectionStart: Int, selectionEnd: Int) {
     prompts.changePrompt(text, selectionStart, selectionEnd, uiState.value.pendingPrompt)
@@ -287,7 +306,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     uiState.update { it.copy(draft = text) }
   }
 
-  fun sendOrSteer() = submitPrompt(asNew = false)
+  fun sendOrSteer() = submitPrompt(asNew = uiState.value.pendingPrompts.any { it.retryable })
 
   fun answerNewPrompt(send: Boolean) {
     if (!offerNewPrompt.value) return
@@ -320,7 +339,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             editQueued -> if (sender.editPrompt(editing, text)) null else ""
             steer -> sender.steerFailure(text)
             else -> {
-              sender.recordSend(text, mode)
+              sender.recordSend(text, mode, state.conversationId)
               null
             }
           }
@@ -376,13 +395,59 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) { session.stop() }
   }
 
-  fun newConversation() {}
+  fun newConversation() = navigateOnDesktop("new_conversation")
 
   fun noteReading(demand: ReadingDemand) {
     session.followHead(demand.followingHead)
+    visibleImageIds.value = demand.visibleImageIds
   }
 
-  fun noteViewWidth(@Suppress("UNUSED_PARAMETER") px: Int) {}
+  fun noteViewWidth(px: Int) {
+    imageViewWidth.value = px
+  }
+
+  private fun observeVisibleImages() {
+    val viewport = combine(visibleImageIds, imageViewWidth) { ids, width -> ids to width }
+    val hostGeneration = uiState.map { it.hostGeneration }.distinctUntilChanged()
+    val connected = session.link.map { it is LinkState.Connected }.distinctUntilChanged()
+    val imageChanges = session.database.invalidationTracker.createFlow("image", "turn")
+    viewModelScope.launch(Dispatchers.IO) {
+      combine(viewport, imageChanges, hostGeneration, connected) { area, _, generation, _ ->
+        area to generation
+      }.collectLatest { (area, generation) ->
+        val (ids, width) = area
+        val images = dao.imagesById(ids).associateBy { it.id }
+        val attempt = session.attempt
+        val endpoint = configuredEndpoint()
+        val requests = ids.mapNotNull { id ->
+          val image = images[id] ?: return@mapNotNull null
+          val turn = dao.turn(image.turnId)?.takeIf { it.host == endpoint } ?: return@mapNotNull null
+          ImageRequest(image.id, turn.id, image.itemId, image.name, turn.etag)
+        }
+        session.loadVisibleImages(requests, attempt)
+
+        val cached = bitmaps.value
+        val decoded = linkedMapOf<String, android.graphics.Bitmap>()
+        val reasons = linkedMapOf<String, String>()
+        for (request in requests) {
+          val path = images.getValue(request.id).localPath
+          val reason = session.imageReason(request.id)
+          if (reason.isNotEmpty()) reasons[request.id] = reason
+          if (path.isEmpty()) continue
+          val key = imageCachePrefix(generation, request.id) + path + "\u0000" + width
+          val bitmap = cached[key] ?: runCatching { decodeCachedBitmap(path, width) }.getOrNull()
+          if (bitmap != null) decoded[key] = bitmap
+          else reasons[request.id] = "could not decode the cached image"
+        }
+        withContext(Dispatchers.Main) {
+          if (session.attempt !== attempt || endpoint != configuredEndpoint() || ids != visibleImageIds.value ||
+            generation != uiState.value.hostGeneration) return@withContext
+          bitmaps.value = decoded
+          uiState.update { it.copy(imageReasons = reasons) }
+        }
+      }
+    }
+  }
 
   fun toggleDictationOn(selectionStart: Int, selectionEnd: Int, showRationale: Boolean) {
     prompts.toggleDictationOn(selectionStart, selectionEnd, showRationale)
@@ -404,7 +469,27 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     prompts.consumeDictationPermissionRequest()
   }
 
-  fun retryUndelivered() {}
+  fun retryUndelivered() {
+    val state = uiState.value
+    val mark = retryablePrompt(state) ?: return
+    val sender = session.promptSender()
+    if (sender == null) {
+      holdNotice.value = "No desktop is ready to retry this prompt."
+      return
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        sender.retryPrompt(mark.id, state.conversationId)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        Log.w("RemoteMonitor", "Could not retry prompt", error)
+        holdNotice.value = "Could not retry the prompt. Its text is still here."
+      } finally {
+        publish()
+      }
+    }
+  }
 
   fun selectPlan(index: Int) {
     uiState.update { it.copy(selectedPlan = index) }
@@ -431,9 +516,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) { session.insertTask(id, "") }
   }
 
-  fun newPlan() {}
+  fun newPlan() = navigateOnDesktop("new_plan")
 
-  fun closePlan() {}
+  fun closePlan() = navigateOnDesktop("close_plan")
 
   fun cancelPlanFetch() {}
 
@@ -509,26 +594,29 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  private suspend fun publish(observePulse: Boolean = false) {
+  private fun publish() {
+    projectionRequests.trySend(Unit)
+  }
+
+  private suspend fun projectLatest() {
     val attempt = session.attempt
     val connection = session.link.value
-    val previousId = uiState.value.conversationId
+    val endpoint = configuredEndpoint()
+    val paired = session.paired
     val pulseJson = session.pulseJson.value
     val projected = projectMonitor(
       dao,
       pulseJson,
       connection,
       session.pulseReceivedAtMs,
-      session.paired,
+      paired,
       uiState.value,
       reviewedId = if (connection is LinkState.Connected) "" else reviewedId,
       approvalDetail = session.approvalDetail(),
-      assistantEndpoint = configuredEndpoint(),
-      capabilities = session.capabilities
+      assistantEndpoint = endpoint,
+      capabilities = session.capabilities,
+      savedPairing = session.savedEndpoint() != null
     )
-    if (projected.conversationId.isNotEmpty() && previousId.isNotEmpty() && projected.conversationId != previousId) {
-      dropSentPromptsLeftBehind()
-    }
     var chosen = pendingMode
     if (chosen.isNotEmpty() && projected.view.mode == chosen) {
       pendingMode = ""
@@ -536,7 +624,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
     val shown = if (chosen.isEmpty()) projected else projected.copy(view = projected.view.copy(mode = chosen))
     withContext(Dispatchers.Main) {
-      if (session.attempt !== attempt || !attempt.isActive) return@withContext
+      if (session.attempt !== attempt || !attempt.isActive || session.link.value::class != connection::class ||
+        configuredEndpoint() != endpoint || session.paired != paired || session.pulseJson.value != pulseJson) return@withContext
       if (connection is LinkState.Connected) reviewedId = ""
       uiState.update { current ->
         // A projection from an older pulse must not reopen a finished approval.
@@ -549,6 +638,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             it.toolId == notice?.toolId && (!latest || shown.hostEpoch == current.hostEpoch)
           },
           draft = current.draft,
+          imageReasons = if (shown.hostGeneration == current.hostGeneration) current.imageReasons else emptyMap(),
           stopPending = current.stopPending,
           settingsOpen = current.settingsOpen,
           showThinking = current.showThinking,
@@ -561,9 +651,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         banner = shown.linkBanner,
         failureReason = linkFailureOf(shown.linkKind)
       )
-      if (observePulse && !appVisible) holdIfNeeded(false)
+      if (watchedPulse != pulseJson) {
+        watchedPulse = pulseJson
+        if (!appVisible) holdIfNeeded(false)
+      }
     }
-    refreshCacheRows()
+    if (cacheListOpen.value) refreshCacheRows()
   }
 
   private fun refreshCacheRows() {
@@ -582,14 +675,6 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     return address + ":" + savedMonitorPort(pairPort.value)
   }
 
-  /** A sent prompt belongs to the chat that was open. It must not stay Waiting after a switch. */
-  private fun dropSentPromptsLeftBehind() {
-    val endpoint = configuredEndpoint()
-    if (endpoint.isEmpty()) return
-    dao.outboxForAssistant(endpoint).forEach { row ->
-      if ((row.type == "send" || row.type == "run_task") && row.state == OutboxSent) dao.deleteOutbox(row.commandId)
-    }
-  }
 }
 
 private const val DisplayPreferenceFile = "monitor-display"
