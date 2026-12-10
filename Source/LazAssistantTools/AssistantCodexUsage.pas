@@ -1,8 +1,9 @@
 Unit AssistantCodexUsage;
 
-{ Idle Codex account allowance. A short-lived app-server reads
+{ Codex account allowance. A short-lived app-server reads
   account/rateLimits/read. The live turn client is not used, login is not
-  started, and no model turn is sent. Not signed in is unknown.
+  started, and no model turn is sent. A plan run does not pause the read.
+  Not signed in is unknown.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}

@@ -16,6 +16,7 @@ Procedure Seam_ReleaseAccountUsageRefresh(Form: TProjectAssistantForm);
 Procedure Seam_AccountUsageTimerTimer(Form: TProjectAssistantForm; Sender: TObject);
 Procedure Seam_StartAccountUsageWorker(Form: TProjectAssistantForm);
 Procedure Seam_NoteAccountConnectionChanged(Form: TProjectAssistantForm);
+Procedure Seam_NoteTurnUsageChanged(Form: TProjectAssistantForm);
 Procedure Seam_SyncCodexUsageIdle(Form: TProjectAssistantForm);
 Procedure Seam_ApplyAccountUsageLabel(Form: TProjectAssistantForm);
 Procedure Seam_RefreshCentreStatus(Form: TProjectAssistantForm);
@@ -69,12 +70,15 @@ Begin
         Exit;
       If (FActiveConnectionId = '') Or (Not AccountUsageRegistered(FActiveBackend)) Then
         Exit;
-      If (FActiveBackend = 'codex') And ((FSending) Or FPlanAgentRunning Or FReviewInProgress) Then
-        Exit;
+      { A plan run used to wait until it halted. Refresh on the message cadence instead. }
       Due := FAccountUsageWanted;
       If Not Due Then
-        Due := Showing And ((FAccountUsageAttemptId <> FActiveConnectionId) Or
-          ((Now - FAccountUsageAttemptAt) >= EncodeTime(0, 3, 0, 0)));
+        If FSending Or FPlanAgentRunning Then
+          Due := Showing And ((FAccountUsageAttemptAt <= 0) Or
+            ((Now - FAccountUsageAttemptAt) >= EncodeTime(0, 0, 15, 0)))
+        Else
+          Due := Showing And ((FAccountUsageAttemptId <> FActiveConnectionId) Or
+            ((Now - FAccountUsageAttemptAt) >= EncodeTime(0, 3, 0, 0)));
       If Not Due Then
         Exit;
       StartAccountUsageWorker;
@@ -103,14 +107,13 @@ Begin
     If (FActiveConnectionId = '') Or (Not AccountUsageRegistered(FActiveBackend)) Then
       Exit;
     SyncCodexUsageIdle;
-    If (FActiveBackend = 'codex') And ((FSending) Or FPlanAgentRunning Or FReviewInProgress) Then
-      Exit;
     Worker := TAccountUsageWorker.CreateForProject(FAccountUsageSlot, FActiveConnectionId, FActiveBackend, FActiveModel, FAccountApiBase,
       FAccountKeySource, FAccountKeyEnv, FAccountKeyValue, FAccountPreset, FAccountWire, FCodexRuntime, FCodexProfile);
     FAccountUsageWorker := Worker;
     FAccountUsageWanted := False;
     FAccountUsageAttemptId := FActiveConnectionId;
     FAccountUsageAttemptAt := Now;
+    Worker.OnTerminate := @Form.AccountUsageWorkerFinished;
     Worker.Start;
     End;
 End;
@@ -130,11 +133,26 @@ Begin
     End;
 End;
 
+Procedure Seam_NoteTurnUsageChanged(Form: TProjectAssistantForm);
+Begin
+  With Form Do
+    Begin
+    If Not AccountUsageRegistered(FActiveBackend) Then
+      Exit;
+    { A running query finishes first. The next message, or the 15s timer, starts another. }
+    If (FAccountUsageAttemptAt > 0) And ((Now - FAccountUsageAttemptAt) < EncodeTime(0, 0, 15, 0)) Then
+      Exit;
+    FAccountUsageWanted := True;
+    StartAccountUsageWorker;
+    End;
+End;
+
 Procedure Seam_SyncCodexUsageIdle(Form: TProjectAssistantForm);
 Begin
   With Form Do
     Begin
-    SetCodexAccountUsageIdle((FActiveBackend = 'codex') And (Not FSending) And (Not FPlanAgentRunning) And (Not FReviewInProgress));
+    { A plan run or an open turn must not pause the credit read. The reader is not the live turn client. }
+    SetCodexAccountUsageIdle(FActiveBackend = 'codex');
     End;
 End;
 

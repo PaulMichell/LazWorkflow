@@ -17,8 +17,8 @@ Unit AssistantAccountUsage;
   quota is an interactive screen, not a JSON result this program owns.
   openai-compatible is registered, but only AssistantOpenRouterApiBase is
   queried, via GET /key. A custom base returns unknown and does not open a
-  socket. codex is registered. That read is a short-lived app-server, only
-  while the connection is idle, and is not sent on the live turn client.
+  socket. codex is registered. That read is a short-lived app-server and is
+  not sent on the live turn client. A plan run does not pause it.
   Codex captions are remaining percent, matching the app's Usage remaining
   panel, not the raw usedPercent field. A missing registration is unknown,
   not an error, and does not open a socket.

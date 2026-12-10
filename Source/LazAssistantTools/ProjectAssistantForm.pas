@@ -506,6 +506,7 @@ Type
     Procedure NoteAccountConnectionChanged;
     Procedure StartAccountUsageWorker;
     Procedure AccountUsageTimerTimer(Sender: TObject);
+    Procedure AccountUsageWorkerFinished(Sender: TObject);
     Procedure ReleaseAccountUsageRefresh;
     Function FormatElapsedStatus(Const Phase: String): String;
     Function PlanRunElapsedSuffix: String;
@@ -3448,10 +3449,20 @@ Begin
 End;
 
 Procedure TProjectAssistantForm.NotePolledUsage(Const Usage: TAssistantTurnUsage);
+Var
+  UsageChanged: Boolean;
 Begin
+  UsageChanged := (Usage.TotalTokens <> FPublishedUsage.TotalTokens) Or
+    (Usage.OutputTokens <> FPublishedUsage.OutputTokens) Or
+    (Usage.ContextTokens <> FPublishedUsage.ContextTokens) Or
+    (Usage.Requests <> FPublishedUsage.Requests);
   FPublishedUsage := Usage;
   If (Usage.ContextTokens > 0) And (Usage.ContextTokens < High(Integer)) Then
     FContextUsed := Usage.ContextTokens;
+  If Not UsageChanged Then
+    Exit;
+  UpdateStatusFooter;
+  Seam_NoteTurnUsageChanged(Self);
 End;
 
 Function TProjectAssistantForm.StartCodexReply(Const DisplayText, ApiText: String): Boolean;
@@ -4227,6 +4238,13 @@ Begin
   Seam_AccountUsageTimerTimer(Self, Sender);
 End;
 
+Procedure TProjectAssistantForm.AccountUsageWorkerFinished(Sender: TObject);
+Begin
+  If csDestroying In ComponentState Then
+    Exit;
+  ApplyAccountUsageLabel;
+End;
+
 Procedure TProjectAssistantForm.ReleaseAccountUsageRefresh;
 Begin
   Seam_ReleaseAccountUsageRefresh(Self);
@@ -4389,7 +4407,10 @@ Begin
     AssistantEndQuietIdeSession;
   FSending := IsSending;
   If WasSending And (Not IsSending) Then
-    FAccountUsageWanted := AccountUsageRegistered(FActiveBackend);
+    Begin
+      FAccountUsageWanted := AccountUsageRegistered(FActiveBackend);
+      StartAccountUsageWorker;
+    End;
   SyncCodexUsageIdle;
   If Assigned(TargetCombo) Then TargetCombo.Enabled := Not IsSending;
   If Assigned(TargetBrowseButton) Then TargetBrowseButton.Enabled := Not IsSending;
