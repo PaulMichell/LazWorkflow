@@ -25,6 +25,7 @@ Const
 
 Procedure SetMonitorStoreRoot(Const Root: String);
 Function MonitorAssistantDirectory: String;
+Function FindMonitorArchiveId(Const ConversationId: String; Out ArchiveId: String): Boolean;
 Function ServeMonitorRead(Const Path, Uri, IfNoneMatch: String; Out Status: Integer; Out ETag, Body: String): Boolean;
 
 Implementation
@@ -589,7 +590,7 @@ Begin
     Result := '';
 End;
 
-Function FindConversationFile(Const ConversationId: String; Out JsonlPath, ETag: String): Boolean;
+Function FindConversationFile(Const ConversationId: String; Out JsonlPath, ETag: String; ReadValidator: Boolean = True): Boolean;
 Var
   Dir: String;
   Names: TStringList;
@@ -607,7 +608,7 @@ Begin
       If SameText(ReadIdentityId(IdentityFor(Dir, Names[Index])), ConversationId) Then
         Begin
           JsonlPath := Dir + Names[Index];
-          If ReadSharedText(JsonlPath, Text) Then
+          If ReadValidator And ReadSharedText(JsonlPath, Text) Then
             ETag := HashText(Text);
           Result := True;
           Exit;
@@ -615,6 +616,22 @@ Begin
   Finally
     Names.Free;
   End;
+End;
+
+Function FindMonitorArchiveId(Const ConversationId: String; Out ArchiveId: String): Boolean;
+Const
+  ArchivePrefix = 'conversation-';
+Var
+  JsonlPath, ETag, Stem: String;
+Begin
+  ArchiveId := '';
+  If Not MonitorConversationIdIsValid(ConversationId) Or
+    Not FindConversationFile(ConversationId, JsonlPath, ETag, False) Then
+    Exit(False);
+  Stem := ChangeFileExt(ExtractFileName(JsonlPath), '');
+  If SameText(Copy(Stem, 1, Length(ArchivePrefix)), ArchivePrefix) Then
+    ArchiveId := Copy(Stem, Length(ArchivePrefix) + 1, MaxInt);
+  Result := (ArchiveId <> '') Or SameText(Stem, 'conversation');
 End;
 
 Function LoadTurns(Const JsonlPath: String; Lines: TStringList): String;
@@ -638,7 +655,7 @@ Var
   Obj: TJSONObject;
   Data: TJSONData;
   Text: AnsiString;
-  Id, Title, Created, Joined: String;
+  Id, Title, Created: String;
 Begin
   Result := True;
   Dir := StoreDirectory;
@@ -647,24 +664,7 @@ Begin
   Arr := TJSONArray.Create;
   Try
     ListConversationFiles(Names);
-    Joined := '';
-    For Index := 0 To Names.Count - 1 Do
-      Begin
-        Id := ReadIdentityId(IdentityFor(Dir, Names[Index]));
-        If Id = '' Then
-          Continue;
-        If Not ReadSharedText(Dir + Names[Index], Text) Then
-          Continue;
-        Joined := Joined + HashText(Text) + #10;
-      End;
-    ETag := HashText(Joined);
-    If (IfNoneMatch <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
-      Begin
-        Status := 304;
-        Body := '';
-        Exit;
-      End;
-    For Index := 0 To Names.Count - 1 Do
+     For Index := 0 To Names.Count - 1 Do
       Begin
         Id := ReadIdentityId(IdentityFor(Dir, Names[Index]));
         If Id = '' Then
@@ -696,8 +696,15 @@ Begin
         Obj.Add('current', SameText(Names[Index], 'conversation.jsonl'));
         Arr.Add(Obj);
       End;
-    Status := 200;
     Body := Arr.AsJSON;
+    ETag := HashText(Body);
+    If (IfNoneMatch <> '') And SameText(StripQuotes(IfNoneMatch), ETag) Then
+      Begin
+        Status := 304;
+        Body := '';
+      End
+    Else
+      Status := 200;
   Finally
     Arr.Free;
     Lines.Free;

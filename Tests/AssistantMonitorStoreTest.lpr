@@ -286,7 +286,7 @@ End;
 
 Procedure TestArchiveAndProjectSwitch;
 Var
-  OldRoot, NewRoot, Body, ETag: String;
+  OldRoot, NewRoot, Body, ETag, OriginalETag, IdentityPath, ArchiveId: String;
   Status: Integer;
 Begin
   OldRoot := MakeRoot;
@@ -298,9 +298,22 @@ Begin
     '{"id":"66666666-6666-6666-6666-666666666666"}');
   WriteText(OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation-20260101T000000.jsonl',
     TurnLine('turn-stolen', 'stolen-body') + LineEnding);
+  Check('phone conversation id resolves to the desktop archive id',
+    FindMonitorArchiveId('66666666-6666-6666-6666-666666666666', ArchiveId) And (ArchiveId = '20260101T000000'));
+  Check('current conversation id does not name an archive',
+    FindMonitorArchiveId('55555555-5555-5555-5555-555555555555', ArchiveId) And (ArchiveId = ''));
   Check('archived id is served from its file', ServeMonitorRead('/v4/conversations/66666666-6666-6666-6666-666666666666/turns',
     '/v4/conversations/66666666-6666-6666-6666-666666666666/turns', '', Status, ETag, Body) And (Status = 200) And
     (Pos('stolen-body', Body) > 0));
+  Check('conversation list returns its validator',
+    ServeMonitorRead('/v4/conversations', '/v4/conversations', '', Status, OriginalETag, Body) And (Status = 200));
+  Check('unchanged conversation list is not modified',
+    ServeMonitorRead('/v4/conversations', '/v4/conversations', OriginalETag, Status, ETag, Body) And (Status = 304));
+  IdentityPath := OldRoot + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json';
+  WriteText(IdentityPath, '{"id":"77777777-7777-7777-7777-777777777777"}');
+  Check('identity-only change invalidates the conversation list',
+    ServeMonitorRead('/v4/conversations', '/v4/conversations', OriginalETag, Status, ETag, Body) And (Status = 200) And
+    (ETag <> OriginalETag) And (Pos('77777777-7777-7777-7777-777777777777', Body) > 0));
   NewRoot := MakeRoot;
   WriteText(NewRoot + PathDelim + '.assistant' + PathDelim + 'conversation.identity.json',
     '{"id":"66666666-6666-6666-6666-666666666666"}');

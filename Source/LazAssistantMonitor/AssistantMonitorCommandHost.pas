@@ -18,7 +18,7 @@ Procedure UnregisterMonitorFormCommands;
 Implementation
 
 Uses
-  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantSaveBeforeTurn;
+  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantSaveBeforeTurn, AssistantMonitorStore;
 
 Type
   TFormCommandHost = Class(TMonitorCommandHost)
@@ -146,12 +146,22 @@ End;
 Function TFormCommandHost.SelectConversation(Const ConversationId: String): TMonitorHostAnswer;
 Var
   Form: TProjectAssistantForm;
-  ErrorText: String;
+  ArchiveId, ErrorText: String;
+  Ok: Boolean;
 Begin
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
-  Result := MapFormAnswer(Form.RemoteSelectConversation(ConversationId, ErrorText), ErrorText, '');
+  ArchiveId := ConversationId;
+  If MonitorConversationIdIsValid(ConversationId) Then
+    Begin
+      If Assigned(ProjectAssistantConversation) And SameText(ProjectAssistantConversation.MonitorConversationId, ConversationId) Then
+        ArchiveId := ''
+      Else If Not FindMonitorArchiveId(ConversationId, ArchiveId) Then
+        Exit(MapFormAnswer(False, 'That conversation is no longer in History.', ''));
+    End;
+  Ok := Form.RemoteSelectConversation(ArchiveId, ErrorText);
+  Result := MapFormAnswer(Ok, ErrorText, '');
 End;
 
 Function TFormCommandHost.SelectPlan(Const Path: String): TMonitorHostAnswer;
