@@ -802,6 +802,109 @@ class SyncEngineTest {
     }
   }
 
+  @Test
+  fun aCurrentTailIsNotFetchedAndAGapIsOneItemGet() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    val prefix = "a".repeat(70)
+    host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 1, prefix.length.toLong())
+    val paths = mutableListOf<String>()
+    withEngine(host, dispatcher = recording(host, paths)) { fixture, _ ->
+      val held = """[{"id":"item-a","kind":"answer","state":"running","revision":1,"bytes":70,"start":0,"text":"$prefix","gap":false,"more":false}]"""
+      val first = host.pulse(1, held)
+      fixture.onPulse(first, LiveTail().apply(first))
+      assertTrue(fixture.awaitIdle())
+      assertFalse(paths.any { it.contains("/v4/items/") })
+      val gap = """[{"id":"item-a","kind":"answer","state":"running","revision":2,"bytes":80,"text":"","gap":true,"more":false}]"""
+      host.live = LiveView("t-live", 0, 2, "item-a", "answer", "running", 2, 80)
+      val second = host.pulse(2, gap)
+      val tail = LiveTail()
+      tail.apply(first)
+      fixture.onPulse(second, tail.apply(second))
+      assertTrue(fixture.awaitIdle())
+      val itemGets = paths.filter { it.contains("/v4/items/item-a") }
+      assertEquals(1, itemGets.size)
+      assertTrue(itemGets.single().contains("from=70"))
+      assertTrue(itemGets.single().contains("check="))
+    }
+  }
+
+  @Test
+  fun aRevisionJumpWithAMatchingCursorIsASuffix() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    val prefix = "b".repeat(70)
+    host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 1, 70)
+    val fromValues = mutableListOf<String?>()
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val url = request.requestUrl
+        if (url?.encodedPath == "/v4/items/item-a") {
+          val from = url.queryParameter("from")
+          fromValues += from
+          return if (from == "70") MockResponse().setBody(
+            """{"id":"item-a","rev":8,"state":"running","total_bytes":75,"start":70,"text":"more!"}"""
+          ) else MockResponse().setBody(
+            """{"id":"item-a","rev":1,"state":"running","total_bytes":70,"start":0,"text":"$prefix"}"""
+          )
+        }
+        return host.serve(request)
+      }
+    }) { fixture, _ ->
+      fixture.onPulse(host.pulse(1))
+      assertTrue(fixture.awaitIdle())
+      host.live = LiveView("t-live", 0, 8, "item-a", "answer", "running", 8, 75)
+      fixture.onPulse(host.pulse(2))
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("0", "70"), fromValues)
+    }
+  }
+
+  @Test
+  fun followHeadFalseSkipsTheItemGet() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 2, 40)
+    val paths = mutableListOf<String>()
+    withEngine(host, dispatcher = recording(host, paths)) { fixture, _ ->
+      fixture.engine.followHead = false
+      val gap = """[{"id":"item-a","kind":"answer","state":"running","revision":2,"bytes":40,"text":"kept","gap":false,"more":true}]"""
+      val json = host.pulse(1, gap)
+      fixture.onPulse(json, LiveTail().apply(json))
+      assertTrue(fixture.awaitIdle())
+      assertFalse(paths.any { it.contains("/v4/items/") })
+    }
+  }
+
+  @Test
+  fun anItemGetDoesNotWaitOnTheCatalogueLane() {
+    val host = scriptHost()
+    val pageEntered = CountDownLatch(1)
+    val itemSeen = CountDownLatch(1)
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.contains("/conversations/") && path.contains("/turns")) {
+          pageEntered.countDown()
+          return host.serve(request).setBodyDelay(3, TimeUnit.SECONDS)
+        }
+        if (path.contains("/v4/items/")) itemSeen.countDown()
+        return host.serve(request)
+      }
+    }) { fixture, _ ->
+      host.live = null
+      fixture.onPulse(host.pulse(1))
+      assertTrue(pageEntered.await(2, TimeUnit.SECONDS))
+      host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 1, 4)
+      fixture.onPulse(host.pulse(2))
+      assertTrue(itemSeen.await(2, TimeUnit.SECONDS))
+      assertTrue(fixture.awaitIdle(8_000))
+    }
+  }
+
   private fun assertRoomMatches(engine: EngineFixture, script: ScriptHost) {
     val dao = engine.database.monitor()
     val conversation = dao.conversations().single()
@@ -825,6 +928,13 @@ class SyncEngineTest {
     assertEquals(script.planRows, plan.rowsJson)
     assertEquals(script.planDocument, plan.documentText)
     assertTrue(dao.turns(script.conversationId).none { it.outcome == LiveTurnOutcome })
+  }
+}
+
+private fun recording(host: ScriptHost, paths: MutableList<String>): Dispatcher = object : Dispatcher() {
+  override fun dispatch(request: RecordedRequest): MockResponse {
+    paths += request.path.orEmpty()
+    return host.serve(request)
   }
 }
 
@@ -857,7 +967,7 @@ private class EngineFixture(
   val engine: SyncEngine,
   val database: MonitorDatabase
 ) {
-  fun onPulse(json: String) = engine.onPulse(json)
+  fun onPulse(json: String, tail: LiveTailSnapshot = LiveTailSnapshot.Empty) = engine.onPulse(json, tail)
   fun awaitIdle(timeoutMs: Long = 5_000) = engine.awaitIdle(timeoutMs)
   fun databaseTurns(): List<TurnRow> = database.monitor().turns("c1")
   fun databaseItems(turnId: String): List<ItemRow> = database.monitor().items(turnId)
@@ -974,9 +1084,10 @@ private class ScriptHost {
     turns += turnsTemplate
   }
 
-  fun pulse(rev: Long): String {
+  fun pulse(rev: Long, items: String = ""): String {
+    val itemsJson = if (items.isEmpty()) "" else ""","items":$items"""
     val liveJson = live?.let { row ->
-      """{"turn_id":${js(row.turnId)},"turn_index":${row.turnIndex},"rev":${row.turnRev},"item":{"id":${js(row.itemId)},"kind":${js(row.kind)},"state":${js(row.state)},"rev":${row.itemRev},"bytes":${row.bytes}}}"""
+      """{"turn_id":${js(row.turnId)},"turn_index":${row.turnIndex},"rev":${row.turnRev},"item":{"id":${js(row.itemId)},"kind":${js(row.kind)},"state":${js(row.state)},"rev":${row.itemRev},"bytes":${row.bytes}}$itemsJson}"""
     } ?: "null"
     return """{"epoch":${js(epoch)},"rev":$rev,"server_time":"2026-11-24T10:15:02.120Z","status":{"busy":false},"conversation":{"id":${js(conversationId)},"title":${js(title)},"etag":${js(conversationEtag)},"turn_count":$turnCount},"live":$liveJson,"plan":{"path":${js(planPath)},"etag":${js(planEtag)},"running":false,"item":""},"lists":{"conversations":${js(listConversations)},"plans":${js(listPlans)},"tasks":${js(listTasks)}},"approval":null}"""
   }

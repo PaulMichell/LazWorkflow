@@ -368,11 +368,12 @@ class MonitorSession internal constructor(
             }
           }
           pulseReceivedAtMs = message.receivedAtMs
-          tailState.value = tailHolder.apply(message.json)
+          val applied = tailHolder.apply(message.json)
+          tailState.value = applied
           pulseState.value = message.json
           connectingState.value = false
           WatchBridge.publish(message.json)
-          engine.onPulse(message.json)
+          engine.onPulse(message.json, applied)
         }) return@collect
       }
     }

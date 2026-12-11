@@ -3,12 +3,12 @@ package computing.michell.monitor.net
 /* Act on a pulse. Compare it with Room and fetch what differs.
    (c) 2026 Michell Computing.
 
-   One worker drains a priority queue. A resource key is in flight at most
-   once, so the same item is never requested twice at once. Successful
-   heartbeats retry outstanding reads after a bounded delay. followMs is the
-   live-item cadence from item 6.6. It starts at
-   250 ms. The plan document is fetched only while the plan screen is open.
-   Older history is fetched only when the reader scrolls to it. */
+   Catalogue reads share one worker. A gap item GET has its own lane, so a
+   turn page cannot hold the open tail. A resource key is in flight at most
+   once. The pulse interval is the only cadence: the engine does not slow
+   item reads when a fetch is late. The plan document is fetched only while
+   the plan screen is open. Older history is fetched only when the reader
+   scrolls to it. */
 
 import computing.michell.monitor.data.ConversationRow
 import computing.michell.monitor.data.HostRow
@@ -78,6 +78,8 @@ private data class ReadRetry(val job: FetchJob, val dueAt: Long)
 
 private data class LiveTurnRef(val id: String, val conversationId: String, val index: Int)
 
+private data class PulseNotice(val json: String, val tail: LiveTailSnapshot)
+
 class SyncEngine(
   private val database: MonitorDatabase,
   private val client: OkHttpClient,
@@ -112,7 +114,8 @@ class SyncEngine(
   private val lock = ReentrantLock()
   private val ready = lock.newCondition()
   private val idle = lock.newCondition()
-  private val pulses = ArrayDeque<String>()
+  private val pulses = ArrayDeque<PulseNotice>()
+  private val heldBodies = HashMap<String, String>()
   private val history = ArrayDeque<String>()
   private val pending = LinkedHashMap<String, FetchJob>()
   private val retries = LinkedHashMap<String, ReadRetry>()
@@ -122,7 +125,7 @@ class SyncEngine(
   private var busy = false
   private var openPlan = false
   private var jobSeq = 0L
-  private var lastItemFetchAt = Long.MIN_VALUE / 4
+  private var accepting = 0
   private var watchingLive: LiveTurnRef? = null
   private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
@@ -143,9 +146,14 @@ class SyncEngine(
     start()
   }
 
-  fun onPulse(json: String) {
+  private val itemThread = Thread(::itemLoop, "SyncItem").apply {
+    isDaemon = true
+    start()
+  }
+
+  fun onPulse(json: String, tail: LiveTailSnapshot = LiveTailSnapshot.Empty) {
     lock.withLock {
-      pulses.addLast(json)
+      pulses.addLast(PulseNotice(json, tail))
       ready.signalAll()
     }
   }
@@ -193,7 +201,7 @@ class SyncEngine(
   fun awaitIdle(timeoutMs: Long = 5_000): Boolean {
     val deadline = System.currentTimeMillis() + timeoutMs
     lock.withLock {
-      while (!closed && (busy || pulses.isNotEmpty() || history.isNotEmpty() || pending.isNotEmpty() || inflight.isNotEmpty() || openPlan)) {
+      while (!closed && (busy || accepting > 0 || pulses.isNotEmpty() || history.isNotEmpty() || pending.isNotEmpty() || inflight.isNotEmpty() || openPlan)) {
         val left = deadline - System.currentTimeMillis()
         if (left <= 0L) return false
         idle.await(left, TimeUnit.MILLISECONDS)
@@ -209,26 +217,11 @@ class SyncEngine(
       idle.signalAll()
     }
     thread.join(2_000)
+    itemThread.join(2_000)
   }
 
   private fun loop() {
     while (true) {
-      val pulse = lock.withLock {
-        if (closed) return
-        val next = pulses.pollFirst()
-        if (next != null) {
-          busy = true
-          next
-        } else null
-      }
-      if (pulse != null) {
-        try {
-          acceptPulse(pulse)
-        } catch (error: Exception) {
-          // A bad pulse is ignored. The next one still shows any real difference.
-        }
-        continue
-      }
       val historyId = lock.withLock {
         if (closed) return
         history.pollFirst()
@@ -252,59 +245,110 @@ class SyncEngine(
       }
       val job = lock.withLock {
         if (closed) return
-        val now = clock()
-        val next = nextReady(now)
+        val next = nextCatalogue()
         if (next == null) {
-          if (pulses.isEmpty() && history.isEmpty() && pending.isEmpty() && inflight.isEmpty()) {
+          if (pulses.isEmpty() && history.isEmpty() && !catalogueBusy()) {
             busy = false
             idle.signalAll()
             ready.await()
-          } else if (pulses.isEmpty() && history.isEmpty() && inflight.isEmpty()) {
-            val wait = (followMs - (now - lastItemFetchAt)).coerceAtLeast(1L)
-            ready.await(wait, TimeUnit.MILLISECONDS)
           } else {
             ready.await(50, TimeUnit.MILLISECONDS)
           }
           null
         } else {
-          pending.remove(next.key)
-          inflight += next.key
-          busy = true
-          if (followsLiveItem(next)) lastItemFetchAt = now
-          next
+          take(next)
         }
       }
       if (job == null) continue
-      var retry = false
-      try {
-        if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
-      } catch (error: Exception) {
-        retry = true
-      } finally {
-        lock.withLock {
-          inflight -= job.key
-          if (retry && !closed && retryMatches(job, latestPulse)) {
-            val delay = pulseRetryDelayMs(job.failures, 999)
-            retries[job.key] = ReadRetry(job.copy(failures = (job.failures + 1).coerceAtMost(4)), retryClock() + delay)
+      finish(job)
+    }
+  }
+
+  /** Accepts pulses and runs gap fetches. A catalogue read cannot hold either. */
+  private fun itemLoop() {
+    while (true) {
+      val notice = lock.withLock {
+        if (closed) return
+        val next = pulses.pollFirst()
+        if (next != null) accepting += 1
+        next
+      }
+      if (notice != null) {
+        try {
+          acceptPulse(notice.json, notice.tail)
+        } catch (error: Exception) {
+          // A bad pulse is ignored. The next one still shows any real difference.
+        } finally {
+          lock.withLock {
+            accepting -= 1
+            idle.signalAll()
           }
-          idle.signalAll()
         }
+        continue
+      }
+      val job = lock.withLock {
+        if (closed) return
+        if (pulses.isNotEmpty()) null
+        else {
+          val next = nextItem()
+          if (next == null) {
+            ready.await()
+            null
+          } else take(next)
+        }
+      }
+      if (job == null) continue
+      finish(job)
+    }
+  }
+
+  private fun take(job: FetchJob): FetchJob {
+    pending.remove(job.key)
+    inflight += job.key
+    busy = true
+    return job
+  }
+
+  private fun finish(job: FetchJob) {
+    var retry = false
+    try {
+      if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
+    } catch (error: Exception) {
+      retry = true
+    } finally {
+      lock.withLock {
+        inflight -= job.key
+        if (retry && !closed && retryMatches(job, latestPulse)) {
+          val delay = pulseRetryDelayMs(job.failures, 999)
+          retries[job.key] = ReadRetry(job.copy(failures = (job.failures + 1).coerceAtMost(4)), retryClock() + delay)
+        }
+        idle.signalAll()
+        ready.signalAll()
       }
     }
   }
 
-  private fun nextReady(now: Long): FetchJob? {
+  private fun nextCatalogue(): FetchJob? {
     return pending.values
-      .filter { !followsLiveItem(it) || itemDue(now) }
+      .filter { !isItem(it) }
       .minWithOrNull(compareBy<FetchJob> { it.rank }.thenBy { it.seq })
   }
 
-  private fun followsLiveItem(job: FetchJob): Boolean =
-    job.kind == FetchKind.ItemTail && (latestPulse == null || job.itemId == latestPulse?.liveItemId)
+  private fun nextItem(): FetchJob? {
+    return pending.values
+      .filter { isItem(it) }
+      .minWithOrNull(compareBy<FetchJob> { it.rank }.thenBy { it.seq })
+  }
 
-  private fun itemDue(now: Long): Boolean = followMs <= 0L || now - lastItemFetchAt >= followMs
+  private fun isItem(job: FetchJob): Boolean =
+    job.kind == FetchKind.ItemTail || job.kind == FetchKind.ItemClose
 
-  private fun acceptPulse(json: String) {
+  private fun catalogueBusy(): Boolean {
+    if (pending.values.any { !isItem(it) }) return true
+    return inflight.any { key -> pending[key]?.let { !isItem(it) } == true || !key.startsWith("item:") }
+  }
+
+  private fun acceptPulse(json: String, tail: LiveTailSnapshot) {
     val pulse = parsePulse(json) ?: return
     val host = dao.host(endpoint)
     if (host != null && host.lastEpoch == pulse.epoch && pulse.rev < host.lastRev) return
@@ -325,7 +369,7 @@ class SyncEngine(
     }
     knownPlanPath = pulse.planPath
     knownPlanEtag = pulse.planEtag
-    schedule(pulse, epochChanged)
+    schedule(pulse, epochChanged, json, tail)
   }
 
   private fun retryMatches(job: FetchJob, pulse: PulseView?): Boolean {
@@ -353,12 +397,14 @@ class SyncEngine(
     }
   }
 
-  private fun schedule(pulse: PulseView, epochChanged: Boolean) {
+  private fun schedule(pulse: PulseView, epochChanged: Boolean, json: String, tail: LiveTailSnapshot) {
     val conversationId = pulse.conversationId
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
     val finishedLive = watchingLive?.takeIf { it.id != pulse.liveTurnId || it.conversationId != conversationId }
     val becomingStored = finishedLive?.conversationId == conversationId
-    if (pulse.liveTurnId != null && pulse.liveItemId != null && followHead && itemTailDiffers(pulse, epochChanged)) {
+    val itemId = pulse.liveItemId
+    if (pulse.liveTurnId != null && itemId != null && followHead && itemNeedsFetch(pulse, epochChanged, json, tail)) {
+      rememberCursor(itemId, tail)
       want(itemJob(pulse))
     }
     if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged)) {
@@ -392,6 +438,32 @@ class SyncEngine(
     }
     watchingLive = pulse.liveTurnId?.takeIf { conversationId.isNotEmpty() }
       ?.let { LiveTurnRef(it, conversationId, pulse.liveTurnIndex) }
+  }
+
+  /** A current pulse tail is not fetched. more, or a gap with no text, is one item GET. */
+  private fun itemNeedsFetch(pulse: PulseView, epochChanged: Boolean, json: String, tail: LiveTailSnapshot): Boolean {
+    val itemId = pulse.liveItemId ?: return false
+    val item = openItem(json, itemId) ?: return itemTailDiffers(pulse, epochChanged)
+    val held = tail.blocks.firstOrNull { it.id == itemId }
+    val gap = item.bool("gap")
+    val more = item.bool("more")
+    val text = if (item.field("text") == null) null else item.text("text")
+    if (more || (gap && text.isNullOrEmpty())) return true
+    if (held == null) return itemTailDiffers(pulse, epochChanged)
+    val revision = item.long("revision").takeIf { it > 0L } ?: pulse.liveItemRev
+    val announced = item.long("bytes").takeIf { it > 0L } ?: pulse.liveItemBytes
+    val heldBytes = utf8Size(held.body).toLong()
+    return held.revision != revision || held.bytes != announced || heldBytes != announced
+  }
+
+  private fun openItem(json: String, itemId: String): JsonValue.Obj? {
+    val items = parseJson(json)?.field("live")?.array("items") ?: return null
+    return items.firstOrNull { value -> value is JsonValue.Obj && value.text("id") == itemId } as? JsonValue.Obj
+  }
+
+  private fun rememberCursor(itemId: String, tail: LiveTailSnapshot) {
+    val body = tail.blocks.firstOrNull { it.id == itemId }?.body ?: return
+    if (body.isNotEmpty()) heldBodies[itemId] = body
   }
 
   private fun itemTailDiffers(pulse: PulseView, epochChanged: Boolean): Boolean {
@@ -554,12 +626,11 @@ class SyncEngine(
     if (storedLineReady(job.turnId, job.conversationId)) return true
     val row = dao.item(job.itemId)
     if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) return true
-    val prior = row?.body.orEmpty()
+    val remembered = heldBodies[job.itemId]
+    val prior = if (remembered != null && utf8Size(remembered) >= utf8Size(row?.body.orEmpty())) remembered else row?.body.orEmpty()
     val bytes = prior.toByteArray(Charsets.UTF_8)
-    // A matching suffix does not prove a rewrite before that suffix was preserved.
-    // Request a delta only for consecutive growth of a verified body.
-    var from = if (row?.epoch == job.epoch && row.bodyRevision == job.itemRevision - 1 &&
-      job.itemBytes > bytes.size && bytes.size >= TailCheckBytes) bytes.size else 0
+    // A matched cursor is enough. A revision jump with that cursor is still a suffix.
+    var from = if (job.itemBytes > bytes.size && bytes.size >= TailCheckBytes) bytes.size else 0
     while (true) {
       val query = if (from == 0) listOf("from" to "0")
         else listOf("from" to from.toString(), "check" to monitorHash(bytes, from - TailCheckBytes, TailCheckBytes))
@@ -570,7 +641,7 @@ class SyncEngine(
       val parsed = parseTail(answer.body) ?: return false
       if (parsed.id != job.itemId || parsed.rev < job.itemRevision) return false
       if (from > 0 && parsed.start != 0 &&
-        (!bodyPositionMatches(from, parsed.start) || parsed.rev != job.itemRevision || parsed.totalBytes <= from)) {
+        (!bodyPositionMatches(from, parsed.start) || parsed.totalBytes <= from)) {
         from = 0
         continue
       }
