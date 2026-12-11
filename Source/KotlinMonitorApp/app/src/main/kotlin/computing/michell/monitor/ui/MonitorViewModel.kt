@@ -615,7 +615,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       approvalDetail = session.approvalDetail(),
       assistantEndpoint = endpoint,
       capabilities = session.capabilities,
-      savedPairing = session.savedEndpoint() != null
+      savedPairing = session.savedEndpoint() != null,
+      tail = session.liveTail.value
     )
     var chosen = pendingMode
     if (chosen.isNotEmpty() && projected.view.mode == chosen) {

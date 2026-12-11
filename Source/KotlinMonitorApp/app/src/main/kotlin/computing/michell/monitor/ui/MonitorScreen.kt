@@ -28,6 +28,7 @@ import computing.michell.monitor.net.field
 import computing.michell.monitor.net.int
 import computing.michell.monitor.net.parseJson
 import computing.michell.monitor.net.parseMonitorTime
+import computing.michell.monitor.net.LiveTailSnapshot
 import computing.michell.monitor.net.parsePulse
 import computing.michell.monitor.net.promptConversation
 import computing.michell.monitor.net.text
@@ -161,12 +162,16 @@ fun projectMonitor(
   approvalDetail: String = "",
   assistantEndpoint: String = "",
   capabilities: Set<String> = emptySet(),
-  savedPairing: Boolean = false
+  savedPairing: Boolean = false,
+  tail: LiveTailSnapshot? = null
 ): MonitorUi {
   val kind = monitorLinkOf(link, paired, savedPairing)
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
+  if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous)) {
+    return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail)
+  }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
   val currentId = pulse?.conversationId ?: conversations.firstOrNull { it.current }?.id.orEmpty()
@@ -200,7 +205,7 @@ fun projectMonitor(
     if (pulsePath.isEmpty()) "" else plan?.documentText.orEmpty()
   )
   val storedTurns = turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) }
-  val live = liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images)
+  val live = overlayTail(liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images), tail, pulse, status.mode)
   val outbox = if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint)
   val displayedTurns = (storedTurns + listOfNotNull(live)).associateBy { it.id }
   val turnsByCommand = turns.filter { it.clientCommandId.isNotEmpty() }.associateBy { it.clientCommandId }
@@ -277,10 +282,127 @@ fun projectMonitor(
     hostGeneration = hostGeneration,
     generation = previous.generation + 1,
     linkKind = kind,
-    capabilities = if (capabilities.isEmpty()) previous.capabilities else capabilities
+    capabilities = if (capabilities.isEmpty()) previous.capabilities else capabilities,
+    pulseTurnCount = pulse?.turnCount ?: previous.pulseTurnCount,
+    listEtagConversations = pulse?.listConversations ?: previous.listEtagConversations,
+    listEtagPlans = pulse?.listPlans ?: previous.listEtagPlans,
+    listEtagTasks = pulse?.listTasks ?: previous.listEtagTasks,
+    openBehind = tailBehind(tail, pulse),
+    gapFetchOpen = tail?.gapOpen == true && pulse?.liveTurnId != null,
+    tailMatchesRunning = tail?.matchesRunning != false
   )
   val storedPlan = StoredPlan(projected.planPath, projected.planTitle, projected.planRows, projected.selectedPlan, projected.planBody)
   return withCachedPlan(projected, storedPlan)
+}
+
+private fun historyChanged(pulse: computing.michell.monitor.net.PulseView, previous: MonitorUi): Boolean {
+  if (previous.pulseTurnCount < 0) return true
+  return pulse.conversationId != previous.conversationId ||
+    pulse.turnCount != previous.pulseTurnCount ||
+    pulse.listConversations != previous.listEtagConversations ||
+    pulse.listPlans != previous.listEtagPlans ||
+    pulse.listTasks != previous.listEtagTasks
+}
+
+private fun tailBehind(tail: LiveTailSnapshot?, pulse: computing.michell.monitor.net.PulseView?): Boolean {
+  if (tail == null || pulse?.liveTurnId.isNullOrEmpty()) return false
+  return tail.gapOpen || !tail.matchesRunning
+}
+
+/** Status, the open turn, approval and the plan item name. Stored turns stay as they were. */
+private fun projectOpenItem(
+  previous: MonitorUi,
+  pulse: computing.michell.monitor.net.PulseView,
+  status: PulseStatus,
+  root: JsonValue,
+  tail: LiveTailSnapshot,
+  kind: MonitorLink,
+  seenAtMs: Long,
+  pulseJson: String,
+  approvalDetail: String
+): MonitorUi {
+  val plan = root.field("plan")
+  val planItem = plan?.text("item").orEmpty()
+  val planRunning = status.planRunning || plan?.bool("running") == true
+  val notice = approvalNotice(pulseJson, approvalDetail)
+  val approval = when {
+    notice == null -> null
+    notice.toolId == previous.approval?.toolId && previous.approval.summary.isNotEmpty() -> previous.approval
+    else -> notice
+  }
+  val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode)
+  val planElapsed = if (planRunning) {
+    planRunElapsedMs(status.statusText).takeIf { it >= 0L } ?: planRunElapsedMs(status.activity)
+  } else -1L
+  val keepPlanSample = planRunning && pulse.epoch == previous.hostEpoch && pulse.planPath == previous.planPath &&
+    (previous.planRunning || previous.view.planRunning)
+  return previous.copy(
+    view = wireView(status, null, pulse.planPath.ifEmpty { previous.planPath }).copy(planTitle = previous.view.planTitle),
+    live = live,
+    planRunning = planRunning,
+    planItem = planItem.ifEmpty { previous.planItem },
+    planPath = pulse.planPath.ifEmpty { previous.planPath },
+    approval = approval,
+    approvalOpen = approval != null,
+    banner = if (kind == MonitorLink.Connected) status.errorText else previous.banner,
+    disconnected = kind != MonitorLink.Connected,
+    linkKind = kind,
+    linkBanner = linkBannerOf(kind),
+    sendWhileOffline = kind == MonitorLink.Stopped || kind == MonitorLink.Retrying,
+    reconnectable = kind == MonitorLink.Connected || kind == MonitorLink.Retrying,
+    statusBusy = status.present && status.busy,
+    activityStartedMs = activityStartMs(status.activitySince, status.serverTime, seenAtMs),
+    planRunElapsedMs = if (planElapsed >= 0L) planElapsed else if (keepPlanSample) previous.planRunElapsedMs else -1L,
+    planRunSampleMs = if (planElapsed >= 0L) seenAtMs else if (keepPlanSample) previous.planRunSampleMs else -1L,
+    hostCursor = pulse.rev,
+    conversationTitle = pulse.conversationTitle.ifEmpty { previous.conversationTitle },
+    generation = previous.generation + 1,
+    openBehind = tailBehind(tail, pulse),
+    gapFetchOpen = tail.gapOpen,
+    tailMatchesRunning = tail.matchesRunning,
+    pulseTurnCount = pulse.turnCount,
+    listEtagConversations = pulse.listConversations,
+    listEtagPlans = pulse.listPlans,
+    listEtagTasks = pulse.listTasks,
+    reachedLive = kind == MonitorLink.Connected
+  )
+}
+
+private fun overlayTail(
+  room: WireTurn?,
+  tail: LiveTailSnapshot?,
+  pulse: computing.michell.monitor.net.PulseView?,
+  mode: String
+): WireTurn? {
+  if (tail == null || pulse?.liveTurnId.isNullOrEmpty() || tail.turnId != pulse.liveTurnId) return room
+  val blocks = tail.blocks.map { block ->
+    val old = room?.blocks?.firstOrNull { it.blockId == block.id }
+    val body = if (block.body.isNotEmpty() || old == null) block.body else old.body
+    WireBlock(
+      kind = block.kind.ifEmpty { old?.kind ?: "note" },
+      blockId = block.id,
+      title = block.title.ifEmpty { old?.title.orEmpty() },
+      toolName = block.toolName.ifEmpty { old?.toolName.orEmpty() },
+      toolId = old?.toolId.orEmpty(),
+      body = body,
+      running = block.state.equals("running", ignoreCase = true),
+      ok = !block.state.equals("failed", ignoreCase = true) && !block.state.equals("error", ignoreCase = true),
+      durationMs = old?.durationMs ?: 0,
+      images = old?.images ?: emptyList(),
+      revision = block.revision.toInt()
+    )
+  }
+  return WireTurn(
+    turnIndex = pulse.liveTurnIndex,
+    id = pulse.liveTurnId.orEmpty(),
+    mode = mode.ifEmpty { room?.mode.orEmpty() },
+    createdAt = room?.createdAt.orEmpty(),
+    promptPreview = room?.promptPreview.orEmpty(),
+    errorText = room?.errorText.orEmpty(),
+    prompt = room?.prompt.orEmpty(),
+    live = true,
+    blocks = if (blocks.isEmpty()) room?.blocks.orEmpty() else blocks
+  )
 }
 
 /**

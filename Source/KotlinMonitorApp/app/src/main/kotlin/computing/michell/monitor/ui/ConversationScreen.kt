@@ -485,7 +485,7 @@ fun ActivityStatus(
     else -> heldPromptActivity(pending, phase)
   }
   val statusStyle = MaterialTheme.typography.bodySmall
-  val chip = monitorChip(ui.linkKind, ui.statusBusy)
+  val chip = monitorChip(ui.linkKind, ui.statusBusy, ui.openBehind || ui.gapFetchOpen)
   val connectionText = statusConnectionLabel(chip.label, ui.banner)
   // The link is plain on the left. Notices are toasts, not a second chip.
   // The model wears the rounded mark; a touch opens credit usage. Progress stays right.

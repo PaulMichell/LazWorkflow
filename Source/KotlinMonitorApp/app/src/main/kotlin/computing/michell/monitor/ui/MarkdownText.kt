@@ -67,6 +67,9 @@ fun MarkdownText(
 ) {
   val resolved = style ?: tightTranscriptStyle()
   val held = remember { mutableStateOf<MarkdownParse?>(null) }
+  // Only the open block passes the previous parse. The string is the same one
+  // already parsed, after the same normalisation, so a suffix hits the prefix check.
+  // A scrolled-away row is not composed, so it keeps the string and parses when visible.
   val blocks = remember(source, live) {
     val next = extendMonitorMarkdown(if (live) held.value else null, source)
     if (live) held.value = next

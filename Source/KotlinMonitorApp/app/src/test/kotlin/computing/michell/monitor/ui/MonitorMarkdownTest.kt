@@ -9,6 +9,16 @@ import org.junit.Test
 
 class MonitorMarkdownTest {
   @Test
+  fun aSuffixKeepsTheParsedPrefix() {
+    val first = extendMonitorMarkdown(null, "Hello **there**")
+    val second = extendMonitorMarkdown(first, "Hello **there** world")
+    val full = extendMonitorMarkdown(null, "Hello **there** world")
+    assertTrue(second.source.startsWith(first.source))
+    assertEquals(full.blocks, second.blocks)
+    assertEquals("Hello there world", second.blocks.flatMap { block -> block.spans }.joinToString("") { span -> span.text })
+  }
+
+  @Test
   fun newConversationNoteRendersBoldWithoutMarkers() {
     val text = "New conversation started in **Build**. Previous conversation moved to History."
     assertEquals(

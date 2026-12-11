@@ -21,6 +21,14 @@ import org.junit.Test
 
 class ConnectionChipTest {
   @Test
+  fun liveWaitsUntilTheAppliedTailMatches() {
+    assertEquals(ChipCatchingUp, monitorChip(computing.michell.monitor.ui.model.MonitorLink.Connected, false, openBehind = true).label)
+    assertEquals(ChipBusy, monitorChip(computing.michell.monitor.ui.model.MonitorLink.Connected, true, openBehind = true).label)
+    assertEquals(ChipOffline, monitorChip(computing.michell.monitor.ui.model.MonitorLink.Stopped, false, openBehind = true).label)
+    assertEquals(ChipLive, monitorChip(computing.michell.monitor.ui.model.MonitorLink.Connected, false, openBehind = false).label)
+  }
+
+  @Test
   fun aSavedPairingWithoutAnActiveSessionShowsDisconnected() {
     val inactive = computing.michell.monitor.net.LinkState.Unpaired
     assertEquals(ChipDisconnected, monitorChip(monitorLinkOf(inactive, false, savedPairing = true), false).label)

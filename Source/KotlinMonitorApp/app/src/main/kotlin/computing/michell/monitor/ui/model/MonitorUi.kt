@@ -84,7 +84,13 @@ data class MonitorUi(
   val planReceived: Long = 0,
   val planTotal: Long = 0,
   val planIncomplete: Boolean = false,
-  val linkKind: MonitorLink = MonitorLink.Stopped
+  val linkKind: MonitorLink = MonitorLink.Stopped,
+  val pulseTurnCount: Int = -1,
+  val listEtagConversations: String = "",
+  val listEtagPlans: String = "",
+  val listEtagTasks: String = "",
+  val gapFetchOpen: Boolean = false,
+  val tailMatchesRunning: Boolean = true
 )
 
 fun emptyView(): WireView {

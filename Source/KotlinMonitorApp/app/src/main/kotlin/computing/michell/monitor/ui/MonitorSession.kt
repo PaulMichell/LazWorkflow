@@ -18,6 +18,8 @@ import computing.michell.monitor.net.RetryWake
 import computing.michell.monitor.net.connectEndpoint
 import computing.michell.monitor.net.SaveQuestion
 import computing.michell.monitor.net.LinkState
+import computing.michell.monitor.net.LiveTail
+import computing.michell.monitor.net.LiveTailSnapshot
 import computing.michell.monitor.net.MonitorHttp
 import computing.michell.monitor.net.PairingStore
 import computing.michell.monitor.net.monitorEndpoint
@@ -75,6 +77,9 @@ class MonitorSession internal constructor(
   val link: StateFlow<LinkState> = linkState.asStateFlow()
   private val pulseState = MutableStateFlow("")
   val pulseJson: StateFlow<String> = pulseState.asStateFlow()
+  private val tailHolder = LiveTail()
+  private val tailState = MutableStateFlow(LiveTailSnapshot.Empty)
+  val liveTail: StateFlow<LiveTailSnapshot> = tailState.asStateFlow()
   private val seenState = MutableStateFlow(0L)
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
   @Volatile var pulseReceivedAtMs: Long = 0L
@@ -363,6 +368,7 @@ class MonitorSession internal constructor(
             }
           }
           pulseReceivedAtMs = message.receivedAtMs
+          tailState.value = tailHolder.apply(message.json)
           pulseState.value = message.json
           connectingState.value = false
           WatchBridge.publish(message.json)
@@ -403,6 +409,8 @@ class MonitorSession internal constructor(
       commands = null
       connectingState.value = false
       pulseReceivedAtMs = 0L
+      tailHolder.clear()
+      tailState.value = LiveTailSnapshot.Empty
       pulseState.value = ""
       seenState.value = 0L
       stopPendingState.value = false

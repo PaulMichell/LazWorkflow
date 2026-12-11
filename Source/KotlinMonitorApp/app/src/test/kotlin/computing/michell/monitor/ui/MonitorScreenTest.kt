@@ -12,6 +12,8 @@ import computing.michell.monitor.data.TurnRow
 import computing.michell.monitor.data.host
 import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.net.LinkState
+import computing.michell.monitor.net.LiveTail
+import computing.michell.monitor.net.LiveTailSnapshot
 import computing.michell.monitor.net.LiveTurnOutcome
 import computing.michell.monitor.net.parseMonitorTime
 import computing.michell.monitor.ui.model.LinkPhase
@@ -167,11 +169,42 @@ class MonitorScreenTest {
       engine.close()
     }
   }
+
+  @Test
+  fun theOpenTailPaintsBeforeRoom() {
+    val engine = FakeEngine()
+    try {
+      engine.turn("t-live", LiveTurnOutcome, "Explain")
+      engine.item("think", "thinking", "running", "Thinking…", "", "")
+      val tail = LiveTail()
+      val firstJson = tailPulse("Hello", 5, 0, false, "3.2")
+      val first = engine.projectJson(firstJson, tail.apply(firstJson))
+      assertEquals("Hello", thought(first))
+      assertEquals("3.2", first.planItem)
+      val secondJson = tailPulse(" world", 11, 5, false, "3.3")
+      val second = engine.projectJson(secondJson, tail.apply(secondJson), first)
+      assertEquals("Hello world", thought(second))
+      assertEquals("3.3", second.planItem)
+      assertEquals(first.turns, second.turns)
+      assertFalse(second.openBehind)
+      val gapJson = tailPulse("", 40, 0, true, "3.3")
+      val waiting = engine.projectJson(gapJson, tail.apply(gapJson), second)
+      assertEquals("Hello world", thought(waiting))
+      assertTrue(waiting.openBehind || waiting.gapFetchOpen)
+      assertEquals(ChipCatchingUp, monitorChip(waiting.linkKind, waiting.statusBusy, waiting.openBehind || waiting.gapFetchOpen).label)
+    } finally {
+      engine.close()
+    }
+  }
 }
 
 private const val ServerTime = "2026-11-24T10:15:02.120Z"
 private const val ActivitySince = "2026-11-24T10:11:36.004Z"
 private const val Endpoint = "10.0.0.8:56122"
+
+private fun tailPulse(text: String, bytes: Int, start: Int, gap: Boolean, item: String): String {
+  return """{"epoch":"epoch","rev":9,"status":{"available":true,"busy":false,"sending":false,"plan_running":false,"mode":"build","phase":"tool","status_text":"Ready","activity":"Thinking…","can_send":true,"can_steer":false,"can_stop":false},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":{"turn_id":"t-live","turn_index":1,"rev":2,"item":{"id":"think","kind":"thinking","state":"running","rev":2,"bytes":$bytes},"items":[{"id":"think","kind":"thinking","state":"running","title":"Thinking…","revision":2,"bytes":$bytes,"start":$start,"text":"$text","gap":$gap,"more":false}]},"plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":"$item"},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":null}"""
+}
 
 private fun thought(ui: MonitorUi): String {
   val rows = conversationRows(ui.turns, ui.live, ui.view.sending, true, true)
@@ -185,7 +218,7 @@ private fun chip(engine: FakeEngine, link: LinkState, nowMs: Long = 0L, paired: 
   engine.link = link
   engine.paired = paired
   val ui = engine.project(nowMs = nowMs)
-  return monitorChip(ui.linkKind, ui.statusBusy).label
+  return monitorChip(ui.linkKind, ui.statusBusy, ui.openBehind || ui.gapFetchOpen).label
 }
 
 private class FakeEngine {
@@ -230,6 +263,10 @@ private class FakeEngine {
 
   fun project(seenAt: Long = this.seenAt, nowMs: Long = seenAt): MonitorUi {
     return projectMonitor(dao, pulse, link, seenAt, paired, MonitorUi(showThinking = true, showTools = true), nowMs)
+  }
+
+  fun projectJson(json: String, tail: LiveTailSnapshot, previous: MonitorUi = MonitorUi(showThinking = true, showTools = true)): MonitorUi {
+    return projectMonitor(dao, json, link, 1L, paired, previous, tail = tail)
   }
 
   fun close() {

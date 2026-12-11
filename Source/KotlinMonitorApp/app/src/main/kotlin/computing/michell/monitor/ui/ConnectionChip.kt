@@ -47,9 +47,13 @@ fun linkSyncing(
  * Live, Busy, Reconnecting, Offline, Unpaired or Pin changed.
  * Busy is the pulse flag. A clock does not clear it and does not change the label.
  */
-fun monitorChip(link: MonitorLink, busy: Boolean): ConnectionChip {
+fun monitorChip(link: MonitorLink, busy: Boolean, openBehind: Boolean = false): ConnectionChip {
   val label = when (link) {
-    MonitorLink.Connected -> if (busy) ChipBusy else ChipLive
+    MonitorLink.Connected -> when {
+      busy -> ChipBusy
+      openBehind -> ChipCatchingUp
+      else -> ChipLive
+    }
     MonitorLink.Retrying -> ChipReconnecting
     MonitorLink.Stopped -> ChipOffline
     MonitorLink.Disconnected -> ChipDisconnected
