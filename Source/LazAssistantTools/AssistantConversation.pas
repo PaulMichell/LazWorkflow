@@ -8,7 +8,7 @@ Unit AssistantConversation;
 
   Size note: exceeds the 1000 line preference. The turn cache, shell config, and
   archive swap are one store. The identity sidecar is part of that swap.
-  Reviewed 2026-10-29: no separate archive unit. }
+  Reviewed 2026-12-11: the prior-conversation row text stays with this list. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -110,7 +110,6 @@ Type
     Function ReadIdentityAt(Const Path: String; Out Id, Epoch: String; Out Cursor: Int64): Boolean;
     Function WriteIdentityAt(Const Path, Id, Epoch: String; Cursor: Int64): Boolean;
     Function MoveIdentityFile(Const FromPath, ToPath: String): Boolean;
-    Function TitleFromIndexFile(Const IdxFile: String): String;
     Procedure CollectConversationFiles(Files: TStrings);
   Public
     Constructor Create;
@@ -172,6 +171,8 @@ Function NewConversationTurnId: String;
 Function NewMonitorConversationId: String;
 Function MonitorConversationIdIsValid(Const ConversationId: String): Boolean;
 Function IsoNowUtc: String;
+/// Prior-conversation row: local date and time of the first turn, then the first line of its prompt.
+Function ConversationHistoryCaption(Const CreatedAt, Prompt: String): String;
 Function ProjectAssistantRoot: String;
 /// Test hook. The next generated archive id uses this value once, then the clock. Empty clears it.
 Procedure SetNextArchiveIdForTest(Const ArchiveId: String);
@@ -1274,15 +1275,155 @@ Begin
     FLastError := 'Could not move the conversation identity.';
 End;
 
-Function TAssistantConversationStore.TitleFromIndexFile(Const IdxFile: String): String;
+Function FirstPromptLine(Const Prompt: String): String;
+Const
+  LineLimit = 160;
+Var
+  StartAt, StopAt: Integer;
+Begin
+  Result := '';
+  StartAt := 1;
+  While StartAt <= Length(Prompt) Do
+    Begin
+      While (StartAt <= Length(Prompt)) And (Prompt[StartAt] In [' ', #9]) Do
+        Inc(StartAt);
+      StopAt := StartAt;
+      While (StopAt <= Length(Prompt)) And Not (Prompt[StopAt] In [#10, #13]) Do
+        Inc(StopAt);
+      Result := Trim(Copy(Prompt, StartAt, StopAt - StartAt));
+      If Result <> '' Then
+        Begin
+          If Length(Result) > LineLimit Then
+            Result := Copy(Result, 1, LineLimit - 1) + '…';
+          Exit;
+        End;
+      If (StopAt <= Length(Prompt)) And (Prompt[StopAt] = #13) Then
+        Inc(StopAt);
+      If (StopAt <= Length(Prompt)) And (Prompt[StopAt] = #10) Then
+        Inc(StopAt);
+      StartAt := StopAt;
+    End;
+End;
+
+Function HistoryStampText(Const CreatedAt: String): String;
+Var
+  When: TDateTime;
+Begin
+  Result := '';
+  If Trim(CreatedAt) = '' Then
+    Exit;
+  Try
+    When := ISO8601ToDate(Trim(CreatedAt), True);
+  Except
+    Exit;
+  End;
+  If When <= 0 Then
+    Exit;
+  Result := FormatDateTime('yyyy-mm-dd hh:nn', UniversalTimeToLocal(When));
+End;
+
+Function ConversationHistoryCaption(Const CreatedAt, Prompt: String): String;
+Var
+  Stamp, Line: String;
+Begin
+  Stamp := HistoryStampText(CreatedAt);
+  Line := FirstPromptLine(Prompt);
+  If (Stamp <> '') And (Line <> '') Then
+    Result := Stamp + ' ' + Line
+  Else
+    Result := Stamp + Line;
+End;
+
+Function JsonStringFirstLine(Const Escaped: String): String;
+Var
+  I, Code: Integer;
+Begin
+  Result := '';
+  I := 1;
+  While I <= Length(Escaped) Do
+    Begin
+      If Escaped[I] = '"' Then
+        Exit;
+      If Escaped[I] = '\' Then
+        Begin
+          If I >= Length(Escaped) Then
+            Break;
+          Case Escaped[I + 1] Of
+            'n', 'r': Exit;
+            't': Result := Result + ' ';
+            '"', '\', '/': Result := Result + Escaped[I + 1];
+            'u':
+              Begin
+                If (I + 5 > Length(Escaped)) Or Not TryStrToInt('$' + Copy(Escaped, I + 2, 4), Code) Then
+                  Break;
+                If (Code >= 32) And (Code < 127) Then
+                  Result := Result + Chr(Code);
+                Inc(I, 4);
+              End;
+          Else
+            Result := Result + Escaped[I + 1];
+          End;
+          Inc(I, 2);
+        End
+      Else
+        Begin
+          Result := Result + Escaped[I];
+          Inc(I);
+        End;
+      If Length(Result) >= 159 Then
+        Exit(Copy(Result, 1, 159) + '…');
+    End;
+  If Result <> '' Then
+    Result := Result + '…';
+End;
+
+Function PromptFirstLineFromFile(Const Path: String): String;
+Const
+  PrefixBytes = 16384;
+  Marker = '"prompt":"';
+Var
+  Stream: TFileStream;
+  Raw: RawByteString;
+  Count, At: Integer;
+  Text: String;
+Begin
+  Result := '';
+  Raw := '';
+  If (Path = '') Or (Not FileExistsUTF8(Path)) Or FileIsSymlink(Path) Then
+    Exit;
+  Stream := Nil;
+  Try
+    Try
+      Stream := TFileStream.Create(Path, fmOpenRead Or fmShareDenyNone);
+      Count := Stream.Size;
+      If Count > PrefixBytes Then
+        Count := PrefixBytes;
+      SetLength(Raw, Count);
+      If Count > 0 Then
+        Stream.ReadBuffer(Raw[1], Count);
+    Except
+      Exit;
+    End;
+  Finally
+    Stream.Free;
+  End;
+  SetCodePage(Raw, CP_UTF8, False);
+  Text := Raw;
+  At := Pos(Marker, Text);
+  If At < 1 Then
+    Exit;
+  Result := Trim(JsonStringFirstLine(Copy(Text, At + Length(Marker), MaxInt)));
+End;
+
+Procedure ReadIndexFirstFields(Const IdxFile: String; Out CreatedAt, Preview: String);
 Var
   SL: TStringList;
   Data: TJSONData;
   Obj: TJSONObject;
-  Preview, Created: String;
 Begin
-  Result := '';
-  If (IdxFile = '') Or (Not FileExistsUTF8(IdxFile)) Then
+  CreatedAt := '';
+  Preview := '';
+  If (IdxFile = '') Or (Not FileExistsUTF8(IdxFile)) Or FileIsSymlink(IdxFile) Then
     Exit;
   SL := TStringList.Create;
   Data := Nil;
@@ -1295,22 +1436,28 @@ Begin
       If Data Is TJSONObject Then
         Begin
           Obj := TJSONObject(Data);
+          CreatedAt := Trim(Obj.Get('created_at', ''));
           Preview := Trim(Obj.Get('prompt_preview', ''));
-          Created := Trim(Obj.Get('created_at', ''));
-          If Preview <> '' Then
-            Result := Preview
-          Else If Created <> '' Then
-            Result := Created
-          Else
-            Result := ExtractFileName(IdxFile);
         End;
     Except
-      Result := '';
+      CreatedAt := '';
+      Preview := '';
     End;
   Finally
     Data.Free;
     SL.Free;
   End;
+End;
+
+Function ArchiveHistoryCaption(Const ConvPath, IdxPath: String): String;
+Var
+  CreatedAt, Preview, Line: String;
+Begin
+  ReadIndexFirstFields(IdxPath, CreatedAt, Preview);
+  Line := PromptFirstLineFromFile(ConvPath);
+  If Line = '' Then
+    Line := Preview;
+  Result := ConversationHistoryCaption(CreatedAt, Line);
 End;
 
 Function TAssistantConversationStore.HasTurns: Boolean;
@@ -1575,8 +1722,9 @@ Function TAssistantConversationStore.ListHistory(Items: TObjectList): Boolean;
 Var
   Rec: TDirectoryScan;
   Code: LongInt;
-  Name, Stem, ArchId, ConvPath, IdxPath, Title: String;
+  Name, Stem, ArchId, ConvPath, IdxPath, Title, Prompt: String;
   Item: TConversationHistoryItem;
+  Turn: TConversationTurn;
   I: Integer;
   Sorted: TStringList;
   Lines: TStringList;
@@ -1599,7 +1747,19 @@ Begin
   Item.ArchiveId := '';
   Item.IsCurrent := True;
   Item.TurnCount := TurnCount;
-  Item.Title := HistoryTitleForCurrent;
+  Prompt := '';
+  If (IndexCount > 0) And GetTurn(0, Turn) Then
+    Prompt := Turn.Prompt;
+  If (IndexCount > 0) And (Trim(Prompt) = '') And Assigned(IndexEntry(0)) Then
+    Prompt := IndexEntry(0).PromptPreview;
+  If IndexCount > 0 Then
+    Begin
+      Item.Title := ConversationHistoryCaption(IndexEntry(0).CreatedAt, Prompt);
+      If Item.Title = '' Then
+        Item.Title := 'Current';
+    End
+  Else
+    Item.Title := 'Current (empty)';
   If IndexCount > 0 Then
     Item.CreatedAt := IndexEntry(0).CreatedAt
   Else
@@ -1647,7 +1807,7 @@ Begin
         Item := TConversationHistoryItem.Create;
         Item.ArchiveId := ArchId;
         Item.IsCurrent := False;
-        Title := TitleFromIndexFile(IdxPath);
+        Title := ArchiveHistoryCaption(ConvPath, IdxPath);
         If Title = '' Then
           Title := ArchId;
         Item.Title := Title;
@@ -1667,8 +1827,6 @@ Begin
               Lines.Free;
             End;
           End;
-        If Item.TurnCount > 0 Then
-          Item.Title := Format('%s (%d)', [Item.Title, Item.TurnCount]);
         Items.Add(Item);
       End;
   Finally

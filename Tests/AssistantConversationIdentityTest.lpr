@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation;
+  Interfaces, Classes, SysUtils, DateUtils, Contnrs, FileUtil, LazFileUtils, fpjson, jsonparser, AssistantConversation;
 
 Var
   FailCount: Integer;
@@ -160,9 +160,50 @@ Begin
   End;
 End;
 
+Procedure TestHistoryListShowsFirstLine;
+Var
+  Root, Stamp, Found: String;
+  Store: TAssistantConversationStore;
+  Items: TObjectList;
+  Hist: TConversationHistoryItem;
+  I: Integer;
+Begin
+  Stamp := FormatDateTime('yyyy-mm-dd hh:nn', UniversalTimeToLocal(ISO8601ToDate('2026-01-01T00:00:00Z', True)));
+  Check('caption is the stamp and the first line',
+    ConversationHistoryCaption('2026-01-01T00:00:00Z', 'First line' + LineEnding + 'Second line') = Stamp + ' First line');
+  Check('caption does not include the second line',
+    Pos('Second line', ConversationHistoryCaption('2026-01-01T00:00:00Z', 'First line' + LineEnding + 'Second line')) = 0);
+  Check('caption without a prompt is the stamp', ConversationHistoryCaption('2026-01-01T00:00:00Z', '') = Stamp);
+  Root := MakeTempRoot;
+  SetNextArchiveIdForTest('20200101T000000002');
+  Store := TAssistantConversationStore.Create;
+  Items := TObjectList.Create(True);
+  Try
+    Store.SetProjectRoot(ExcludeTrailingPathDelimiter(Root));
+    Check('history sample appended', AppendSample(Store, 'Open the plan' + LineEnding + 'and continue'));
+    Check('history sample archived', Store.StartNewConversation);
+    Check('history lists', Store.ListHistory(Items));
+    Found := '';
+    For I := 0 To Items.Count - 1 Do
+      Begin
+        Hist := TConversationHistoryItem(Items[I]);
+        If Assigned(Hist) And (Hist.ArchiveId = '20200101T000000002') Then
+          Found := Hist.Title;
+      End;
+    Check('prior row is the stamp and first line', Found = Stamp + ' Open the plan');
+    Check('prior row omits the second line', Pos('and continue', Found) = 0);
+    Check('prior row omits the turn count', Pos('(1)', Found) = 0);
+  Finally
+    Items.Free;
+    Store.Free;
+    SetNextArchiveIdForTest('');
+  End;
+End;
+
 Begin
   FailCount := 0;
   TestNewConversationHasAStableId;
+  TestHistoryListShowsFirstLine;
   TestArchiveKeepsTheId;
   If FailCount = 0 Then
     WriteLn('AssistantConversationIdentityTest passed')
