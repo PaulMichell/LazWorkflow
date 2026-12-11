@@ -208,7 +208,7 @@ fun projectMonitor(
     if (pulsePath.isEmpty()) "" else plan?.documentText.orEmpty()
   )
   val storedTurns = keepClosedAnswer(
-    turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) },
+    turns.filter { it.id != liveId }.map { row -> wireTurn(row, loadTurnItems(dao, row.id), images, false) },
     tail, pulse?.liveTurnId, turns.associate { it.id to it.etag }
   )
   val live = overlayTail(liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images), tail, pulse, status.mode, dao)
@@ -468,7 +468,8 @@ private fun tailNeedsRoom(block: LiveTailBlock): Boolean {
 /** A gap fetch lands in Room. The fast path must not keep painting the empty tail over it. */
 private fun longerText(tailBody: String, roomBody: String, previousBody: String): String {
   val held = if (tailBody.isNotEmpty()) tailBody else previousBody
-  return if (utf8Size(roomBody) > utf8Size(held)) roomBody else held
+  // Character length is enough. Measuring UTF-8 would copy a body that may already be huge.
+  return if (roomBody.length > held.length) roomBody else held
 }
 
 private fun overlayTail(
@@ -481,7 +482,7 @@ private fun overlayTail(
   if (tail == null || pulse?.liveTurnId.isNullOrEmpty() || tail.turnId != pulse.liveTurnId) return room
   val blocks = tail.blocks.map { block ->
     val old = room?.blocks?.firstOrNull { it.blockId == block.id }
-    val stored = if (dao != null && tailNeedsRoom(block)) dao.item(block.id)?.body.orEmpty() else ""
+    val stored = if (dao != null && tailNeedsRoom(block)) loadItemBody(dao, block.id) else ""
     val body = longerText(block.body, stored, old?.body.orEmpty())
     WireBlock(
       kind = block.kind.ifEmpty { old?.kind ?: "note" },
@@ -640,8 +641,35 @@ private fun liveTurn(
 ): WireTurn? {
   if (liveId.isNullOrEmpty()) return null
   if (row == null) return WireTurn(index, liveId, mode, "", "", "", live = true)
-  return wireTurn(row, dao.items(row.id), images, true)
+  return wireTurn(row, loadTurnItems(dao, row.id), images, true)
 }
+
+/** A stored answer can be larger than Android's cursor window. The outline still paints. */
+internal fun loadTurnItems(dao: MonitorDao, turnId: String): List<ItemRow> {
+  return try {
+    dao.items(turnId)
+  } catch (_: Exception) {
+    try {
+      dao.itemOutlines(turnId)
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+}
+
+internal fun loadItemBody(dao: MonitorDao, id: String): String {
+  return try {
+    dao.item(id)?.body.orEmpty()
+  } catch (_: Exception) {
+    try {
+      dao.itemBodyPrefix(id, DisplayBodyChars).orEmpty()
+    } catch (_: Exception) {
+      ""
+    }
+  }
+}
+
+private const val DisplayBodyChars = 100_000
 
 private fun wireTurn(row: TurnRow, items: List<ItemRow>, images: List<ImageRow>, live: Boolean): WireTurn {
   return WireTurn(

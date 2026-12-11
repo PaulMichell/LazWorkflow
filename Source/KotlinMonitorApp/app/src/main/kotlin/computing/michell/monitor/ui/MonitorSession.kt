@@ -202,6 +202,7 @@ class MonitorSession internal constructor(
     val route = routeForAttempt()
     val sockets = WifiSocketFactory(route ?: WifiSample { })
     scope.launch {
+      try {
       if (request.expiredToken != null) pollingAllowed.first { it }
       var failures = 0
       while (true) {
@@ -243,6 +244,12 @@ class MonitorSession internal constructor(
             return@launch
           }
         }
+      }
+      } catch (error: Exception) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        Log.e("RemoteMonitor", "Could not connect", error)
+        connectingState.value = false
+        if (feedbackState.value.isEmpty()) feedbackState.value = "Could not connect."
       }
     }
   }
@@ -366,21 +373,26 @@ class MonitorSession internal constructor(
     scope.launch {
       var firstPulse = true
       created.pulses.collect { message ->
-        if (!owned(attempt) {
-          if (firstPulse) {
-            firstPulse = false
-            runCatching {
-              if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
+        try {
+          if (!owned(attempt) {
+            if (firstPulse) {
+              firstPulse = false
+              runCatching {
+                if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
+              }
             }
-          }
-          pulseReceivedAtMs = message.receivedAtMs
-          val applied = tailHolder.apply(message.json)
-          tailState.value = applied
-          pulseState.value = message.json
-          connectingState.value = false
-          WatchBridge.publish(message.json)
-          engine.onPulse(message.json, applied)
-        }) return@collect
+            pulseReceivedAtMs = message.receivedAtMs
+            val applied = tailHolder.apply(message.json)
+            tailState.value = applied
+            pulseState.value = message.json
+            connectingState.value = false
+            WatchBridge.publish(message.json)
+            engine.onPulse(message.json, applied)
+          }) return@collect
+        } catch (error: Exception) {
+          if (error is kotlinx.coroutines.CancellationException) throw error
+          Log.e("RemoteMonitor", "Could not apply a pulse", error)
+        }
       }
     }
     scope.launch {

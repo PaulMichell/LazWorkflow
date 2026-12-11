@@ -617,6 +617,14 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private suspend fun projectLatest() {
+    try {
+      projectLatestNow()
+    } catch (error: Exception) {
+      Log.e("RemoteMonitor", "Could not project the screen", error)
+    }
+  }
+
+  private suspend fun projectLatestNow() {
     val attempt = session.attempt
     val connection = session.link.value
     val endpoint = configuredEndpoint()

@@ -85,11 +85,18 @@ abstract class MonitorDao {
   @Query("SELECT * FROM item WHERE turnId = :turnId ORDER BY ordinal, id")
   abstract fun items(turnId: String): List<ItemRow>
 
+  /** Same rows without the body. A body over the Android cursor window makes [items] throw. */
+  @Query("SELECT id, turnId, ordinal, kind, state, title, toolName, '' AS body, revision, epoch, byteLength, durationMs, bodyRevision FROM item WHERE turnId = :turnId ORDER BY ordinal, id")
+  abstract fun itemOutlines(turnId: String): List<ItemRow>
+
   @Query("SELECT * FROM item ORDER BY ordinal, id")
   abstract fun observeItems(): Flow<List<ItemRow>>
 
   @Query("SELECT * FROM item WHERE id = :id")
   abstract fun item(id: String): ItemRow?
+
+  @Query("SELECT substr(body, 1, :limit) FROM item WHERE id = :id")
+  abstract fun itemBodyPrefix(id: String, limit: Int): String?
 
   @Query("DELETE FROM item WHERE turnId = :turnId")
   abstract fun deleteItemsForTurn(turnId: String)
