@@ -222,6 +222,63 @@ class MonitorScreenTest {
       engine.close()
     }
   }
+
+  @Test
+  fun stopPendingFollowsTheTapUntilThePulseOrAFailedPost() {
+    assertFalse(nextStopPending(false, false, true, false))
+    assertTrue(nextStopPending(true, false, true, false))
+    assertTrue(nextStopPending(true, true, true, false))
+    assertFalse(nextStopPending(true, false, false, false))
+    assertFalse(nextStopPending(true, true, true, true))
+    assertTrue(nextStopPending(false, true, true, false))
+  }
+
+  @Test
+  fun liveItemsDrawCardsAndControlsBeforeCatalogueFetches() {
+    val database = openTestDatabase()
+    try {
+      val tail = LiveTail()
+      val json = controlPulse(item = "6.1", mode = "build", canStop = true, canSteer = true, summary = "Read the plan")
+      val ui = projectMonitor(
+        database.monitor(), json, LinkState.Connected(1L), 1L, true,
+        MonitorUi(showThinking = true, showTools = true), tail = tail.apply(json)
+      )
+      val rows = conversationRows(ui.turns, ui.live, ui.view.sending, true, true)
+      assertEquals(listOf("steer", "tool", "thinking"), rows.map { it.block?.kind })
+      assertEquals("Steer", rows[0].block?.title)
+      assertEquals("running", if (rows[0].block?.running == true) "running" else "done")
+      assertEquals("", rows[0].block?.body)
+      assertEquals("read_file", rows[1].block?.toolName)
+      assertEquals("", rows[1].block?.body)
+      assertEquals("Thinking…", rows[2].block?.title)
+      assertEquals("", rows[2].block?.body)
+      assertEquals("build", ui.view.mode)
+      assertTrue(ui.view.canStop)
+      assertTrue(ui.view.canSteer)
+      assertEquals("6.1", ui.planItem)
+      assertEquals("", ui.planBody)
+      assertTrue(ui.approvalOpen)
+      assertEquals("Read the plan", ui.approval?.summary)
+      assertTrue(ui.approval?.decisionsAccepted == true)
+      val detail = """{"id":"tool-1","tool_name":"read_file","summary":"Read Documents/Plan.md before editing","mode_caption":"Ask","decisions_accepted":true}"""
+      val refreshed = projectMonitor(
+        database.monitor(), json, LinkState.Connected(1L), 1L, true, ui, approvalDetail = detail, tail = tail.apply(json)
+      )
+      assertTrue(refreshed.approvalOpen)
+      assertEquals("Read Documents/Plan.md before editing", refreshed.approval?.summary)
+      assertEquals("Ask", refreshed.approval?.modeCaption)
+      val cleared = projectMonitor(
+        database.monitor(), controlPulse(item = "", mode = "inspect", canStop = false, canSteer = false, summary = ""),
+        LinkState.Connected(2L), 2L, true, refreshed, tail = LiveTailSnapshot.Empty
+      )
+      assertEquals("inspect", cleared.view.mode)
+      assertFalse(cleared.view.canStop)
+      assertFalse(cleared.view.canSteer)
+      assertEquals("", cleared.planItem)
+    } finally {
+      database.close()
+    }
+  }
 }
 
 private const val ServerTime = "2026-11-24T10:15:02.120Z"
@@ -238,6 +295,13 @@ private fun shownBodies(ui: MonitorUi): List<String> {
 
 private fun tailPulse(text: String, bytes: Int, start: Int, gap: Boolean, item: String): String {
   return """{"epoch":"epoch","rev":9,"status":{"available":true,"busy":false,"sending":false,"plan_running":false,"mode":"build","phase":"tool","status_text":"Ready","activity":"Thinking…","can_send":true,"can_steer":false,"can_stop":false},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":{"turn_id":"t-live","turn_index":1,"rev":2,"item":{"id":"think","kind":"thinking","state":"running","rev":2,"bytes":$bytes},"items":[{"id":"think","kind":"thinking","state":"running","title":"Thinking…","revision":2,"bytes":$bytes,"start":$start,"text":"$text","gap":$gap,"more":false}]},"plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":"$item"},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":null}"""
+}
+
+private fun controlPulse(item: String, mode: String, canStop: Boolean, canSteer: Boolean, summary: String): String {
+  val approval = if (summary.isEmpty()) "null" else
+    """{"id":"tool-1","tool_name":"read_file","summary":"$summary","mode":"Ask","decisions":true}"""
+  val items = """[{"id":"steer-1","kind":"steer","state":"running","title":"Steer","tool_name":"","revision":1,"bytes":0},{"id":"tool-1","kind":"tool","state":"running","title":"read_file","tool_name":"read_file","revision":1,"bytes":0},{"id":"think-1","kind":"thinking","state":"running","title":"Thinking…","tool_name":"","revision":1,"bytes":0}]"""
+  return """{"epoch":"epoch","rev":4,"status":{"available":true,"busy":true,"sending":true,"mode":"$mode","can_send":false,"can_steer":$canSteer,"can_stop":$canStop,"remote_approval":false},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":{"turn_id":"t-live","turn_index":1,"rev":3,"item":{"id":"think-1","kind":"thinking","state":"running","rev":1,"bytes":0},"items":$items},"plan":{"path":"Documents/Plan.md","etag":"p","running":true,"item":"$item"},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":$approval}"""
 }
 
 private fun thought(ui: MonitorUi): String {

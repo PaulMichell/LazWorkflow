@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import computing.michell.monitor.MonitorWatchService
+import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.net.ImageRequest
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.watchSnapshotOf
@@ -93,6 +94,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   private var saveCommandId = ""
   private var appVisible = false
   private var watchedPulse = ""
+  private var stopAttempt = 0
 
   init {
     session.onSaveQuestion = { question ->
@@ -119,7 +121,11 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       session.pulseJson.collect { publish() }
     }
     viewModelScope.launch {
-      session.stopPending.collect { pending -> uiState.update { it.copy(stopPending = pending) } }
+      session.pulseControls.collect { controls ->
+        uiState.update { current ->
+          current.copy(stopPending = nextStopPending(current.stopPending, controls.stopPending, controls.sending, false))
+        }
+      }
     }
     viewModelScope.launch {
       session.codeRequired.collect { required -> if (required) showSettings() }
@@ -392,7 +398,16 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun stop() {
-    viewModelScope.launch(Dispatchers.IO) { session.stop() }
+    val attempt = ++stopAttempt
+    uiState.update { it.copy(stopPending = true) }
+    viewModelScope.launch(Dispatchers.IO) {
+      val id = session.stop()
+      if (dao.outboxItem(id)?.state == OutboxSent) return@launch
+      withContext(Dispatchers.Main) {
+        if (attempt != stopAttempt) return@withContext
+        uiState.update { it.copy(stopPending = false) }
+      }
+    }
   }
 
   fun newConversation() = navigateOnDesktop("new_conversation")
@@ -683,6 +698,14 @@ private const val AddressKey = "address"
 private const val PortKey = "port"
 private const val CatalogueClearedKey = "old-monitor-cache-cleared"
 private const val PinnedKey = "pinned-conversations"
+
+/** Pending from the tap until a pulse says the stop is done, or the POST fails. */
+fun nextStopPending(showing: Boolean, pulseStopPending: Boolean, sending: Boolean, postFailed: Boolean): Boolean {
+  if (postFailed) return false
+  if (pulseStopPending) return true
+  if (!sending) return false
+  return showing
+}
 
 private fun clearCatalogue3Files(context: Context) {
   val preferences = context.getSharedPreferences(DisplayPreferenceFile, Context.MODE_PRIVATE)

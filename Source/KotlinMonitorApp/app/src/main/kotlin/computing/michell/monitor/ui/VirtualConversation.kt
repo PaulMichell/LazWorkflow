@@ -188,7 +188,9 @@ fun blockShown(block: WireBlock, showThinking: Boolean, showTools: Boolean): Boo
     // A running thought has a title before the first token. Hiding it left the turn looking empty.
     "thinking" -> showThinking && (block.body.isNotBlank() || block.running || block.deferred)
     "tool", "subagent" -> showTools
-    "user", "steer" -> block.body.isNotBlank() || block.images.isNotEmpty()
+    // A steer card is the title and state. The text can still be empty.
+    "steer" -> block.title.isNotEmpty() || block.running || block.body.isNotBlank() || block.images.isNotEmpty()
+    "user" -> block.body.isNotBlank() || block.images.isNotEmpty()
     else -> block.body.isNotEmpty() || block.title.isNotEmpty() || block.images.isNotEmpty()
   }
 }

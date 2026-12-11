@@ -232,7 +232,7 @@ fun projectMonitor(
     } else mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
   }
   val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
-  val notice = approvalNotice(pulseJson, approvalDetail)
+  val notice = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
   val hostEpoch = pulse?.epoch ?: previous.hostEpoch
   val hostGeneration = if (hostEpoch.isNotEmpty() && hostEpoch != previous.hostEpoch) previous.hostGeneration + 1 else previous.hostGeneration
   // The host appends the cumulative time after the per-task activity.
@@ -326,14 +326,9 @@ private fun projectOpenItem(
   approvalDetail: String
 ): MonitorUi {
   val plan = root.field("plan")
-  val planItem = plan?.text("item").orEmpty()
+  val planItem = if (plan == null) previous.planItem else plan.text("item")
   val planRunning = status.planRunning || plan?.bool("running") == true
-  val notice = approvalNotice(pulseJson, approvalDetail)
-  val approval = when {
-    notice == null -> null
-    notice.toolId == previous.approval?.toolId && previous.approval.summary.isNotEmpty() -> previous.approval
-    else -> notice
-  }
+  val approval = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
   val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode)
   val planElapsed = if (planRunning) {
     planRunElapsedMs(status.statusText).takeIf { it >= 0L } ?: planRunElapsedMs(status.activity)
@@ -345,7 +340,7 @@ private fun projectOpenItem(
     turns = keepClosedAnswer(previous.turns, tail, pulse.liveTurnId),
     live = live,
     planRunning = planRunning,
-    planItem = planItem.ifEmpty { previous.planItem },
+    planItem = planItem,
     planPath = pulse.planPath.ifEmpty { previous.planPath },
     approval = approval,
     approvalOpen = approval != null,
@@ -711,7 +706,7 @@ fun approvalDelivery(activeId: String, deliveredId: String, toolId: String, deci
   return decision
 }
 
-/** Pulse id opens the sheet. GET /v4/approval fills the summary and whether the phone may answer. */
+/** The pulse opens the sheet. GET /v4/approval refreshes the long summary; it does not gate the sheet. */
 fun approvalNotice(pulseJson: String, detailJson: String): ApprovalNotice? {
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
   val approval = root?.field("approval") as? JsonValue.Obj ?: return null
@@ -721,14 +716,34 @@ fun approvalNotice(pulseJson: String, detailJson: String): ApprovalNotice? {
   val detailId = detail?.text("id").orEmpty().ifEmpty { detail?.text("tool_id").orEmpty() }
   val same = detailId == id
   val remote = root.field("status")?.bool("remote_approval") == true
+  val detailSummary = if (same) detail?.text("summary").orEmpty() else ""
+  val detailMode = if (same) detail?.text("mode_caption").orEmpty() else ""
+  val detailDecisions = if (same) detail?.field("decisions_accepted") else null
+  val decisions = when (detailDecisions) {
+    JsonValue.Yes -> true
+    JsonValue.No -> false
+    else -> when (approval.field("decisions")) {
+      JsonValue.Yes -> true
+      JsonValue.No -> false
+      else -> remote
+    }
+  }
   return ApprovalNotice(
     active = true,
     toolId = id,
     toolName = approval.text("tool_name").ifEmpty { if (same) detail?.text("tool_name").orEmpty() else "" },
-    summary = if (same) detail?.text("summary").orEmpty() else "",
-    modeCaption = if (same) detail?.text("mode_caption").orEmpty() else "",
-    decisionsAccepted = if (same) detail?.bool("decisions_accepted") == true else remote
+    summary = detailSummary.ifEmpty { approval.text("summary") },
+    modeCaption = detailMode.ifEmpty { approval.text("mode").ifEmpty { approval.text("mode_caption") } },
+    decisionsAccepted = decisions
   )
+}
+
+/** Same request keeps a longer fetched summary. A new id, or a longer notice, replaces it. */
+fun mergedApproval(notice: ApprovalNotice?, previous: ApprovalNotice?): ApprovalNotice? {
+  if (notice == null) return null
+  val kept = previous?.takeIf { it.toolId == notice.toolId && it.summary.length > notice.summary.length }
+  if (kept == null) return notice
+  return notice.copy(summary = kept.summary, modeCaption = notice.modeCaption.ifEmpty { kept.modeCaption })
 }
 
 private fun shownConversationId(

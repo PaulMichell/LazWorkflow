@@ -84,8 +84,9 @@ class MonitorSession internal constructor(
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
   @Volatile var pulseReceivedAtMs: Long = 0L
     private set
-  private val stopPendingState = MutableStateFlow(false)
-  val stopPending: StateFlow<Boolean> = stopPendingState.asStateFlow()
+  private var controlSerial = 0L
+  private val controlState = MutableStateFlow(PulseControls())
+  val pulseControls: StateFlow<PulseControls> = controlState.asStateFlow()
   @Volatile var paired: Boolean = false
     private set
   @Volatile var capabilities: Set<String> = emptySet()
@@ -381,7 +382,7 @@ class MonitorSession internal constructor(
       created.heartbeats.collect { message ->
         owned(attempt) {
           seenState.value = message.receivedAtMs
-          stopPendingState.value = message.stopPending
+          noteControls(message.stopPending, message.sending)
           val state = created.state.value
           if (state is LinkState.Connected && state.at == message.at && created.heartbeats.replayCache.lastOrNull() === message) {
             engine.onHeartbeat(message.epoch, message.rev, message.at)
@@ -392,6 +393,11 @@ class MonitorSession internal constructor(
       }
     }
     if (pollingAllowed.value) created.start()
+  }
+
+  private fun noteControls(stopPending: Boolean, sending: Boolean) {
+    controlSerial += 1
+    controlState.value = PulseControls(stopPending, sending, controlSerial)
   }
 
   /** False when [detach] has retired this attempt. The check and [body] share that lock. */
@@ -414,7 +420,7 @@ class MonitorSession internal constructor(
       tailState.value = LiveTailSnapshot.Empty
       pulseState.value = ""
       seenState.value = 0L
-      stopPendingState.value = false
+      noteControls(false, false)
       images.also { images = null }
     }
     oldImages?.close()
@@ -443,6 +449,13 @@ class MonitorSession internal constructor(
     paired = false
   }
 }
+
+/** Latest pulse control flags. [serial] changes on every answer, including a same-revision stop. */
+data class PulseControls(
+  val stopPending: Boolean = false,
+  val sending: Boolean = false,
+  val serial: Long = 0L
+)
 
 private fun openPairingStore(application: Application): PairingStore? =
   runCatching { PairingStore(application) }.getOrNull()

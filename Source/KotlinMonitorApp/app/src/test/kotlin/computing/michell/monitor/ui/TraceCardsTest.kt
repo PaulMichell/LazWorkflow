@@ -61,4 +61,12 @@ class TraceCardsTest {
     assertTrue(blockShown(idle.copy(title = "Thinking", deferred = true), true, true))
     assertTrue(blockShown(idle.copy(body = "Actual thought"), true, true))
   }
+
+  @Test
+  fun anEmptySteerStillShowsItsTitle() {
+    val steer = WireBlock("steer", "s1", "Steer", "", "", "", true, true, 0, emptyList())
+    assertTrue(blockShown(steer, true, true))
+    assertTrue(blockShown(steer.copy(running = false), true, true))
+    assertFalse(blockShown(WireBlock("user", "u1", "User", "", "", "", false, true, 0, emptyList()), true, true))
+  }
 }

@@ -76,7 +76,8 @@ data class PulseMessage(
   val at: Long,
   val receivedAtMs: Long = System.currentTimeMillis(),
   val requestedAtNanos: Long = System.nanoTime(),
-  val stopPending: Boolean = false
+  val stopPending: Boolean = false,
+  val sending: Boolean = false
 )
 
 sealed class PulseFetch {
@@ -356,8 +357,12 @@ class PulseLoop(
         }
         rev = result.rev
         states.value = LinkState.Connected(now)
-        val stopPending = parseJson(result.json)?.field("status")?.bool("stop_pending") == true
-        val message = PulseMessage(epoch, rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending)
+        val status = parseJson(result.json)?.field("status")
+        val stopPending = status?.bool("stop_pending") == true
+        val sending = status?.bool("sending") == true
+        val message = PulseMessage(
+          epoch, rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending, sending = sending
+        )
         heartbeatFlow.tryEmit(message)
         if (changed) pulseFlow.tryEmit(message)
         return null
