@@ -6,7 +6,8 @@ package computing.michell.monitor.net
    pinning trust manager and one Wi-Fi socket factory. Images are another
    lane from openLane, not one of these three. The desktop speaks HTTPS/1.1
    only. A malformed pin is refused in the application interceptor, before
-   OkHttp opens a socket. */
+   OkHttp opens a socket. Each lane keeps its sockets between calls; the Wi-Fi
+   socket factory retires them when the route changes. */
 
 import android.annotation.SuppressLint
 import java.net.InetAddress
@@ -50,15 +51,21 @@ class MonitorHttp(
   /** A further lane. Item 6.5 uses this for images so a download cannot hold Stop. */
   fun openLane(readTimeoutMs: Long = ReadTimeoutMs): OkHttpClient = build(readTimeoutMs)
 
+  /** A Wi-Fi change. The next call on any lane opens a fresh socket. Safe on the main thread. */
+  fun routeChanged() {
+    (sockets as? WifiSocketFactory)?.routeChanged()
+  }
+
   @SuppressLint("BadHostnameVerifier")
   private fun build(readTimeoutMs: Long): OkHttpClient {
-    return OkHttpClient.Builder()
+    val client = OkHttpClient.Builder()
       .dispatcher(okhttp3.Dispatcher())
       .socketFactory(sockets)
       .apply {
         if (sockets is WifiSocketFactory) {
           dns(sockets.dns)
           addInterceptor(sockets.routing)
+          addNetworkInterceptor(sockets.retiring)
         }
       }
       .sslSocketFactory(ssl, trust)
@@ -73,6 +80,8 @@ class MonitorHttp(
       .retryOnConnectionFailure(false)
       .addInterceptor(MalformedPinInterceptor(pins))
       .build()
+    if (sockets is WifiSocketFactory) sockets.track(client.connectionPool)
+    return client
   }
 }
 

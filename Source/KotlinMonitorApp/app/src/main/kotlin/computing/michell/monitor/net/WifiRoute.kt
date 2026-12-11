@@ -9,13 +9,20 @@ import android.net.NetworkRequest
 import android.net.LinkProperties
 import android.net.wifi.WifiInfo
 import android.os.Build
+import okhttp3.Connection
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.Interceptor
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+import java.util.WeakHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.SocketFactory
+
+/** The route key when no Wi-Fi Network is bound and the process default route is used. */
+private const val NoRouteHandle = -1L
 
 data class RouteFacts(
   val wifi: Boolean,
@@ -184,27 +191,78 @@ class WifiRoute(private val connectivity: ConnectivityManager) : WifiSample {
 /**
  * The one socket factory shared by the pulse, read and command clients.
  * createSocket asks the sample again. It does not keep the previous Network.
+ *
+ * Lanes keep their sockets between calls. A pooled socket stays bound to the
+ * route it was opened on, so a route change starts a new route epoch: a sampled
+ * Network that differs from the last one, or [routeChanged] from a Wi-Fi
+ * callback. The next call in that epoch closes every idle pooled socket before
+ * OkHttp picks one, on that call's own thread, because closing TLS writes. A
+ * socket that was busy across the change is still in use then; it carries one
+ * more exchange with Connection: close and is not pooled again.
  */
 class WifiSocketFactory(private val sample: WifiSample) : SocketFactory() {
   private class CallRoute(val network: Network?)
   private val callRoute = ThreadLocal<CallRoute>()
+  private val callEpoch = ThreadLocal<Long>()
+  private val pools = CopyOnWriteArrayList<ConnectionPool>()
+  private val routeLock = Any()
+  private var lastRoute: Long? = null
+  private var routeEpoch = 0L
+  private var droppedEpoch = 0L
+  private val origins = WeakHashMap<Connection, Long>()
 
   internal val dns = object : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
       callRoute.get()?.network?.getAllByName(hostname)?.toList() ?: Dns.SYSTEM.lookup(hostname)
   }
 
+  /** A lane's connection pool. A route change closes its idle sockets. */
+  internal fun track(pool: ConnectionPool) {
+    pools.add(pool)
+  }
+
+  /** A Wi-Fi change. No socket is closed here: the caller may be the main thread. */
+  fun routeChanged() {
+    synchronized(routeLock) { routeEpoch += 1 }
+  }
+
+  /** The route epoch for this call. Idle sockets from an earlier epoch are closed first. */
+  private fun enterEpoch(route: Long): Long {
+    val epoch: Long
+    val drop: Boolean
+    synchronized(routeLock) {
+      if (lastRoute != null && lastRoute != route) routeEpoch += 1
+      lastRoute = route
+      epoch = routeEpoch
+      drop = droppedEpoch != epoch
+      droppedEpoch = epoch
+    }
+    if (drop) for (pool in pools) pool.evictAll()
+    return epoch
+  }
+
   internal val routing = Interceptor { chain ->
     val route = sample as? WifiRoute
-    if (route == null) chain.proceed(chain.request())
+    val network = route?.sample()
+    callEpoch.set(enterEpoch(network?.networkHandle ?: NoRouteHandle))
+    if (route != null) callRoute.set(CallRoute(network))
+    try {
+      chain.proceed(chain.request())
+    } finally {
+      callRoute.remove()
+      callEpoch.remove()
+    }
+  }
+
+  /** Network interceptor. The first exchange on a socket records its epoch. */
+  internal val retiring = Interceptor { chain ->
+    val epoch = callEpoch.get()
+    val connection = chain.connection()
+    if (epoch == null || connection == null) chain.proceed(chain.request())
     else {
-      callRoute.set(CallRoute(route.sample()))
-      try {
-        // A pooled socket from the old route would bypass this call's network selection.
-        chain.proceed(chain.request().newBuilder().header("Connection", "close").build())
-      } finally {
-        callRoute.remove()
-      }
+      val origin = synchronized(origins) { origins.getOrPut(connection) { epoch } }
+      if (origin == epoch) chain.proceed(chain.request())
+      else chain.proceed(chain.request().newBuilder().header("Connection", "close").build())
     }
   }
 

@@ -328,7 +328,11 @@ class MonitorSession internal constructor(
     sender.noteLink(false)
     created.useToken(token)
     loop = created
-    val wake = networkWake.listen(created::wifiChanged)
+    // Retire pooled sockets first, so the pulse that wifiChanged starts opens a fresh one.
+    val wake = networkWake.listen {
+      http.routeChanged()
+      created.wifiChanged()
+    }
     wifiObserver = try {
       val routeWatch = route?.observeChanges(networkWake::changed)
       AutoCloseable {

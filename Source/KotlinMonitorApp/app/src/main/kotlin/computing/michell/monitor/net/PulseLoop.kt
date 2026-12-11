@@ -437,8 +437,8 @@ private fun requestPulse(
       }
     }
     .build()
-  // The desktop can close the HTTP/1.1 socket after answering a pulse.
-  val builder = Request.Builder().url(target).header("Connection", "close").get()
+  // The host keeps the connection, so pulses reuse one TLS socket. A cancelled call drops its socket.
+  val builder = Request.Builder().url(target).get()
   if (query.token.isNotEmpty()) builder.header("Authorization", "Bearer ${query.token}")
   return try {
     val call = client.newCall(builder.build())

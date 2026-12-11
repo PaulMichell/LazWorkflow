@@ -25,6 +25,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -196,6 +197,67 @@ class MonitorHttpTest {
     )))
   }
 
+  @Test(timeout = 20_000)
+  fun tenPulsesUseOneConnection() {
+    withHttps(WifiSocketFactory { }) { server, pin, http ->
+      http.pins.set(server.hostName, server.port, pin)
+      repeat(10) { server.enqueue(MockResponse().setBody(ValidPulse)) }
+      repeat(10) {
+        val fetched = requestPulse(http.client.pulse, server.url("/"), PulseQuery(it.toLong(), "e", 50, "token"))
+        assertTrue("pulse ${it + 1}: $fetched", fetched is PulseFetch.Ok)
+      }
+      assertEquals(1, takeConnections(server, 10))
+    }
+  }
+
+  @Test(timeout = 20_000)
+  fun aWifiChangeRetiresTheIdlePulseSocket() {
+    withHttps(WifiSocketFactory { }) { server, pin, http ->
+      http.pins.set(server.hostName, server.port, pin)
+      val wake = RetryWake()
+      val subscription = wake.listen(http.client::routeChanged)
+      try {
+        repeat(4) { server.enqueue(MockResponse().setBody(ValidPulse)) }
+        val url = server.url("/")
+        repeat(2) { assertTrue(requestPulse(http.client.pulse, url, PulseQuery(0, "e", 50, "token")) is PulseFetch.Ok) }
+        wake.changed()
+        repeat(2) { assertTrue(requestPulse(http.client.pulse, url, PulseQuery(1, "e", 50, "token")) is PulseFetch.Ok) }
+      } finally {
+        subscription.close()
+      }
+      assertEquals(1, takeConnections(server, 2))
+      assertEquals("the pulse after the change opens a socket", 1, takeConnections(server, 1))
+      assertEquals(0, takeConnections(server, 1))
+    }
+  }
+
+  @Test(timeout = 20_000)
+  fun aWifiChangeDuringALongPollOpensAFreshSocket() {
+    withHttps(WifiSocketFactory { }) { server, pin, http ->
+      http.pins.set(server.hostName, server.port, pin)
+      // The first pulse answers. The second has no queued answer, so the server holds it like a long poll.
+      server.enqueue(MockResponse().setBody(ValidPulse))
+      val loop = PulseLoop(httpPulseSource(http.client.pulse, server.url("/"), {}))
+      val wake = RetryWake()
+      val subscription = wake.listen {
+        http.client.routeChanged()
+        loop.wifiChanged()
+      }
+      try {
+        loop.useToken("token")
+        loop.start()
+        assertEquals(1, takeConnections(server, 1))
+        assertEquals("the held pulse reuses the socket", 0, takeConnections(server, 1))
+        wake.changed()
+        server.enqueue(MockResponse().setBody(ValidPulse))
+        assertEquals("the pulse after the change opens a socket", 1, takeConnections(server, 1))
+      } finally {
+        subscription.close()
+        loop.close()
+      }
+    }
+  }
+
   @Test
   fun pairingsAreStoredByEndpoint() {
     val store = PairingStore(MemoryPairingMap())
@@ -254,7 +316,21 @@ private fun release(http: MonitorHttp) {
   }
 }
 
-private fun withHttps(body: (MockWebServer, String, Fixture) -> Unit) {
+private const val ValidPulse = """{"epoch":"e","rev":1,"status":{},"conversation":{},"plan":{}}"""
+
+/** Requests on this server that opened a connection. MockWebServer numbers requests per socket from zero. */
+private fun takeConnections(server: MockWebServer, requests: Int): Int {
+  var opened = 0
+  repeat(requests) {
+    val request = server.takeRequest(2, TimeUnit.SECONDS)
+    assertNotNull("request ${it + 1} of $requests was not seen", request)
+    assertFalse("the pulse asks the host to close", request!!.getHeader("Connection").equals("close", ignoreCase = true))
+    if (request.sequenceNumber == 0) opened += 1
+  }
+  return opened
+}
+
+private fun withHttps(sockets: SocketFactory = SocketFactory.getDefault(), body: (MockWebServer, String, Fixture) -> Unit) {
   val held = HeldCertificate.Builder()
     .commonName("localhost")
     .addSubjectAlternativeName("localhost")
@@ -263,7 +339,7 @@ private fun withHttps(body: (MockWebServer, String, Fixture) -> Unit) {
   val server = MockWebServer()
   server.useHttps(handshake.sslSocketFactory(), false)
   val pins = MapPins()
-  val http = MonitorHttp(pins, SocketFactory.getDefault())
+  val http = MonitorHttp(pins, sockets)
   server.start()
   try {
     body(server, sha256Hex(held.certificate.encoded), Fixture(pins, http))
