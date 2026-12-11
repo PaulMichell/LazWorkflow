@@ -71,14 +71,9 @@ Begin
       If (FActiveConnectionId = '') Or (Not AccountUsageRegistered(FActiveBackend)) Then
         Exit;
       { A plan run used to wait until it halted. Refresh on the message cadence instead. }
-      Due := FAccountUsageWanted;
-      If Not Due Then
-        If FSending Or FPlanAgentRunning Then
-          Due := Showing And ((FAccountUsageAttemptAt <= 0) Or
-            ((Now - FAccountUsageAttemptAt) >= EncodeTime(0, 0, 15, 0)))
-        Else
-          Due := Showing And ((FAccountUsageAttemptId <> FActiveConnectionId) Or
-            ((Now - FAccountUsageAttemptAt) >= EncodeTime(0, 3, 0, 0)));
+      { Showing is false for a docked assistant that is on screen. Do not use it as the gate. }
+      Due := AccountUsageRefreshDue(FAccountUsageWanted, FSending Or FPlanAgentRunning, FAccountUsageAttemptId,
+        FActiveConnectionId, FAccountUsageAttemptAt, Now, FPlanStatusCaption <> '');
       If Not Due Then
         Exit;
       StartAccountUsageWorker;
@@ -193,7 +188,7 @@ Begin
     StatusFooter.SetCentreText(FContextStatusText);
     StatusFooter.SetCentreHint(FContextStatusHint);
     If FPlanStatusCaption <> '' Then
-      StatusFooter.SetUsageText(FPlanStatusCaption)
+      StatusFooter.SetUsageText(AccountUsageBarText(FPlanStatusCaption))
     Else
       StatusFooter.SetUsageText('Credits');
     UsageHint := 'Click for plan usage';

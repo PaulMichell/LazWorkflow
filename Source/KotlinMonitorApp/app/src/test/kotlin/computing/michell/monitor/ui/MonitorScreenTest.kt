@@ -149,6 +149,13 @@ class MonitorScreenTest {
   }
 
   @Test
+  fun theCreditBarLeadsWithThePercent() {
+    assertEquals("25% used", usageBarText("Credits used: 25%"))
+    assertEquals("5h 88% left", usageBarText("5h 88% left"))
+    assertEquals("", usageBarText("  "))
+  }
+
+  @Test
   fun theHostClockIsNotPaintedBesideThePhoneClock() {
     val engine = FakeEngine()
     try {

@@ -417,6 +417,13 @@ fun foldBlockKey(conversationGeneration: Int, turnId: String, blockId: String, b
 const val CreditUsageUnknown = "Plan usage has not been reported for this connection yet."
 
 /** Same body as the desktop Credits click. An empty pair is the not-reported sentence. */
+/** The bar shows the number first. "Credits used: 25%" would otherwise clip to Credits. */
+fun usageBarText(caption: String): String {
+  val prefix = "Credits used: "
+  val text = caption.trim()
+  return if (text.startsWith(prefix)) text.removePrefix(prefix).trim() + " used" else text
+}
+
 fun creditUsageBody(caption: String, hint: String): String {
   var body = caption
   if (hint.isNotEmpty()) {
@@ -487,8 +494,10 @@ fun ActivityStatus(
   val statusStyle = MaterialTheme.typography.bodySmall
   val chip = monitorChip(ui.linkKind, ui.statusBusy, ui.openBehind || ui.gapFetchOpen)
   val connectionText = statusConnectionLabel(chip.label, ui.banner)
-  // The link is plain on the left. Notices are toasts, not a second chip.
-  // The model wears the rounded mark; a touch opens credit usage. Progress stays right.
+  val usageFigure = usageBarText(ui.view.usageCaption)
+  val centreText = usageFigure.ifEmpty { model }
+  // The link is plain on the left. The allowance figure replaces the model while a read exists.
+  // A touch still opens the longer credit report. Progress stays right.
   Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     Text(
       connectionText,
@@ -502,14 +511,14 @@ fun ActivityStatus(
       Modifier
         .weight(1f)
         .clickable(
-          enabled = model.isNotEmpty(),
+          enabled = centreText.isNotEmpty(),
           onClickLabel = "Show credit usage"
         ) { usageOpen = true },
       contentAlignment = Alignment.Center
     ) {
-      if (model.isNotEmpty()) {
+      if (centreText.isNotEmpty()) {
         Text(
-          model,
+          centreText,
           color = QuietText,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -532,7 +541,7 @@ fun ActivityStatus(
       modifier = if (planActivity.isEmpty()) Modifier.weight(1f) else Modifier.padding(start = 4.dp)
     )
   }
-  if (usageOpen && model.isNotEmpty()) {
+  if (usageOpen && centreText.isNotEmpty()) {
     CreditUsagePopup(model, creditUsageBody(ui.view.usageCaption, ui.view.usageHint)) {
       usageOpen = false
     }

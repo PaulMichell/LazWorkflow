@@ -5,7 +5,7 @@ Unit AssistantAccountUsage;
   Size note: exceeds the 1000 line preference. OpenRouter, Codex and Grok
   share one snapshot and one registry; the Grok fetch stays here so the
   credential and HTTP bounds are not copied into a second unit.
-  Reviewed 2026-12-08: the Credits click decision stays beside the caption.
+  Reviewed 2026-12-11: the refresh decision stays beside the caption.
   It does not query, and no second service was added.
 
   grok is registered. The desktop OAuth token has grok-cli:access, which is
@@ -107,6 +107,13 @@ Function AccountUsageReportsPlan(Const Backend, ApiBase: String): Boolean;
 /// Dialog text and whether the click should start or follow a plan-usage read. Does not query.
 Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, AttemptId: String;
   WorkerRunning, SlotOpen: Boolean): TAccountUsageClick;
+/// True when the one-second timer should start another plan-usage read. Does not query.
+/// A missing figure, a running turn, and a running plan retry every 15 seconds.
+/// A quiet window with a figure retries every 60 seconds. Wanted is always due.
+Function AccountUsageRefreshDue(Wanted, Active: Boolean; Const AttemptId, ConnectionId: String;
+  AttemptAt, NowTime: TDateTime; HasCaption: Boolean): Boolean;
+/// Short status text. The number leads, so a narrow bar does not hide it behind "Credits".
+Function AccountUsageBarText(Const Caption: String): String;
 /// Last known plan summary for this connection, or empty. Not a turn-usage line.
 Function AccountUsagePlanText(Const ConnectionId: String): String;
 /// Caption the status bar shows, then the longer hint. Empty when this connection has no plan figure.
@@ -330,6 +337,26 @@ Begin
   Else
     Result.Body := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
       'Reading plan usage for the active connection. The Credits item will update when the read finishes.';
+End;
+
+Function AccountUsageRefreshDue(Wanted, Active: Boolean; Const AttemptId, ConnectionId: String;
+  AttemptAt, NowTime: TDateTime; HasCaption: Boolean): Boolean;
+Begin
+  If Wanted Or (AttemptAt <= 0) Or (AttemptId <> ConnectionId) Then
+    Exit(True);
+  If Not HasCaption Or Active Then
+    Result := (NowTime - AttemptAt) >= EncodeTime(0, 0, 15, 0)
+  Else
+    Result := (NowTime - AttemptAt) >= EncodeTime(0, 1, 0, 0);
+End;
+
+Function AccountUsageBarText(Const Caption: String): String;
+Const
+  CreditsUsed = 'Credits used: ';
+Begin
+  Result := Caption;
+  If Copy(Caption, 1, Length(CreditsUsed)) = CreditsUsed Then
+    Result := Copy(Caption, Length(CreditsUsed) + 1, MaxInt) + ' used';
 End;
 
 Constructor TAccountUsageSlot.Create;

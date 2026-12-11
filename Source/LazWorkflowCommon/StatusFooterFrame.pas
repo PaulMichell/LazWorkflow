@@ -670,17 +670,18 @@ Begin
     GroupWidth := MeasureGroup(fiModel, fiUsage);
     { Preserve context/allowance first. Fitting produces the actual painted
       text before centring, so ellipsis slack never skews the midpoint. }
+    { Keep the allowance figure. Shorten and drop the other centre items first. }
     ShortenMiddle(fiModel);
     ShortenMiddle(fiEffort);
     ShortenMiddle(fiPermissions);
-    ShortenMiddle(fiUsage);
     ShortenMiddle(fiCentre);
+    ShortenMiddle(fiUsage);
     { Only omit an item when even the ellipses and their gaps cannot fit. }
     OmitMiddle(fiModel);
     OmitMiddle(fiEffort);
     OmitMiddle(fiPermissions);
-    OmitMiddle(fiUsage);
     OmitMiddle(fiCentre);
+    OmitMiddle(fiUsage);
     For Item := fiModel To fiUsage Do
       Begin
         FitItem(Item, Widths[Item]);

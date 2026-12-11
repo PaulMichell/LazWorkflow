@@ -489,6 +489,29 @@ Begin
   Check('footer test does not call transport', TransportCalls = 0);
 End;
 
+Procedure TestRefreshDue;
+Var
+  NowTime: TDateTime;
+Begin
+  NowTime := EncodeDate(2026, 12, 11) + EncodeTime(12, 0, 0, 0);
+  Check('a wanted read is due at once', AccountUsageRefreshDue(True, False, 'conn-1', 'conn-1', NowTime, NowTime, True));
+  Check('no attempt yet is due', AccountUsageRefreshDue(False, False, '', 'conn-1', 0, NowTime, False));
+  Check('a changed connection is due', AccountUsageRefreshDue(False, False, 'old', 'conn-1', NowTime, NowTime, True));
+  Check('a missing figure retries after 15 seconds',
+    AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 0, 15, 0), False));
+  Check('a missing figure waits out the 15 seconds',
+    Not AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 0, 14, 0), False));
+  Check('a running turn retries a known figure after 15 seconds',
+    AccountUsageRefreshDue(False, True, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 0, 15, 0), True));
+  Check('a quiet figure waits a minute',
+    Not AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 0, 30, 0), True));
+  Check('a quiet figure retries after a minute',
+    AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 1, 0, 0), True));
+  CheckText('the bar leads with the percent', AccountUsageBarText('Credits used: 25%'), '25% used');
+  CheckText('another caption is unchanged', AccountUsageBarText('5h 88% left'), '5h 88% left');
+  Check('refresh decision does not call transport', TransportCalls = 0);
+End;
+
 Begin
   FailCount := 0;
   TransportCalls := 0;
@@ -503,6 +526,7 @@ Begin
     TestCannotReportClick;
     TestUsageClickRead;
     TestFooterAfterRead;
+    TestRefreshDue;
     Check('fixture never called transport', TransportCalls = 0);
   Finally
     SetAccountUsageCompatibleTransport(Nil, Nil);
