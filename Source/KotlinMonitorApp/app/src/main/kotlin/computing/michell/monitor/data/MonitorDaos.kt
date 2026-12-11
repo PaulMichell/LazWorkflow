@@ -70,6 +70,9 @@ abstract class MonitorDao {
   @Query("SELECT COUNT(*) FROM turn WHERE host = :endpoint AND conversationId = :conversationId AND outcome != :excludedOutcome")
   abstract fun countStoredTurns(endpoint: String, conversationId: String, excludedOutcome: String): Int
 
+  @Query("SELECT COUNT(item.id) FROM item INNER JOIN turn ON turn.id = item.turnId WHERE turn.host = :endpoint AND turn.conversationId = :conversationId AND turn.outcome != :excludedOutcome")
+  abstract fun countStoredItems(endpoint: String, conversationId: String, excludedOutcome: String): Int
+
   @Query("SELECT * FROM turn WHERE id = :id")
   abstract fun turn(id: String): TurnRow?
 

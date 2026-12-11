@@ -172,7 +172,8 @@ fun projectMonitor(
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
-    !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous)) {
+    !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
+    !closedTurnMissing(previous, tail, pulse.liveTurnId)) {
     return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
@@ -288,6 +289,7 @@ fun projectMonitor(
     linkKind = kind,
     capabilities = if (capabilities.isEmpty()) previous.capabilities else capabilities,
     pulseTurnCount = pulse?.turnCount ?: previous.pulseTurnCount,
+    conversationEtag = pulse?.conversationEtag ?: previous.conversationEtag,
     listEtagConversations = pulse?.listConversations ?: previous.listEtagConversations,
     listEtagPlans = pulse?.listPlans ?: previous.listEtagPlans,
     listEtagTasks = pulse?.listTasks ?: previous.listEtagTasks,
@@ -303,6 +305,7 @@ private fun historyChanged(pulse: computing.michell.monitor.net.PulseView, previ
   if (previous.pulseTurnCount < 0) return true
   return pulse.conversationId != previous.conversationId ||
     pulse.turnCount != previous.pulseTurnCount ||
+    pulse.conversationEtag != previous.conversationEtag ||
     pulse.listConversations != previous.listEtagConversations ||
     pulse.listPlans != previous.listEtagPlans ||
     pulse.listTasks != previous.listEtagTasks
@@ -317,8 +320,31 @@ private fun storedTurnsGrew(
 ): Boolean {
   if (endpoint.isEmpty() || conversationId.isEmpty()) return false
   if (previous.conversationId.isNotEmpty() && conversationId != previous.conversationId) return false
+  val closed = previous.turns.filter { turn -> !turn.live }
   val stored = dao.countStoredTurns(endpoint, conversationId, LiveTurnOutcome)
-  return stored > previous.turns.count { turn -> !turn.live }
+  if (stored > closed.size) return true
+  return dao.countStoredItems(endpoint, conversationId, LiveTurnOutcome) > closed.sumOf { turn -> turn.blocks.size }
+}
+
+private fun closedTurnMissing(previous: MonitorUi, tail: LiveTailSnapshot, liveTurnId: String?): Boolean {
+  val closedId = when {
+    tail.closedTurnId.isNotEmpty() && tail.closedTurnId != liveTurnId -> tail.closedTurnId
+    tail.frozen && tail.turnId.isNotEmpty() && tail.turnId != liveTurnId -> tail.turnId
+    else -> return false
+  }
+  return previous.turns.none { it.id == closedId }
+}
+
+/** A slow history load must still paint when a newer pulse arrived. A stale empty snapshot must not. */
+internal fun shouldApplyProjection(latestPulse: Boolean, projected: MonitorUi, current: MonitorUi): Boolean {
+  if (latestPulse) return true
+  if (projected.turns.size > current.turns.size) return true
+  val projectedText = projected.turns.sumOf { turn -> turn.blocks.sumOf { block -> block.body.length } }
+  val currentText = current.turns.sumOf { turn -> turn.blocks.sumOf { block -> block.body.length } }
+  if (projectedText > currentText) return true
+  val projectedLive = projected.live?.blocks?.sumOf { it.body.length } ?: 0
+  val currentLive = current.live?.blocks?.sumOf { it.body.length } ?: 0
+  return projectedLive > currentLive
 }
 
 private fun tailBehind(tail: LiveTailSnapshot?, pulse: computing.michell.monitor.net.PulseView?): Boolean {
@@ -398,6 +424,7 @@ private fun projectOpenItem(
     gapFetchOpen = tail.gapOpen,
     tailMatchesRunning = tail.matchesRunning,
     pulseTurnCount = pulse.turnCount,
+    conversationEtag = pulse.conversationEtag,
     listEtagConversations = pulse.listConversations,
     listEtagPlans = pulse.listPlans,
     listEtagTasks = pulse.listTasks,

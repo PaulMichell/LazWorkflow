@@ -19,6 +19,7 @@ import computing.michell.monitor.net.parseMonitorTime
 import computing.michell.monitor.ui.model.LinkPhase
 import computing.michell.monitor.ui.model.MonitorLink
 import computing.michell.monitor.ui.model.MonitorUi
+import computing.michell.monitor.ui.model.WireTurn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -185,6 +186,41 @@ class MonitorScreenTest {
     } finally {
       engine.close()
     }
+  }
+
+  @Test
+  fun aChangedConversationEtagLoadsTurnsThatArrivedAfterTheFirstPulse() {
+    val engine = FakeEngine()
+    try {
+      engine.turn("t-old", "", "Earlier")
+      val firstJson = tailPulse("Hi", 2, 0, false, "").replace("\"etag\":\"etag\"", "\"etag\":\"e1\"")
+      val first = projectMonitor(
+        engine.dao(), firstJson, LinkState.Connected(1L), 1L, true,
+        MonitorUi(showThinking = true, showTools = true), assistantEndpoint = Endpoint,
+        tail = LiveTail().apply(firstJson)
+      )
+      assertTrue(first.turns.any { it.prompt == "Earlier" })
+      engine.turn("t-new", "", "Later")
+      engine.dao().replaceItem(ItemRow("answer-new", "t-new", 0, "answer", "done", "Reply", "", "Fresh answer", 1L, "epoch", 13L))
+      val secondJson = firstJson.replace("\"etag\":\"e1\"", "\"etag\":\"e2\"")
+      val second = projectMonitor(
+        engine.dao(), secondJson, LinkState.Connected(1L), 1L, true, first,
+        assistantEndpoint = Endpoint, tail = LiveTail().apply(secondJson)
+      )
+      assertTrue(second.turns.any { it.prompt == "Later" })
+      assertTrue(second.turns.any { turn -> turn.blocks.any { it.body == "Fresh answer" } })
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
+  fun aStaleProjectionStillPaintsARicherTranscript() {
+    val older = MonitorUi(turns = listOf(WireTurn(1, "t-old", "build", "", "Earlier", "", prompt = "Earlier")))
+    val richer = older.copy(turns = older.turns + WireTurn(2, "t-new", "build", "", "Later", "", prompt = "Later"))
+    assertTrue(shouldApplyProjection(false, richer, older))
+    assertFalse(shouldApplyProjection(false, older, richer))
+    assertTrue(shouldApplyProjection(true, older, richer))
   }
 
   @Test

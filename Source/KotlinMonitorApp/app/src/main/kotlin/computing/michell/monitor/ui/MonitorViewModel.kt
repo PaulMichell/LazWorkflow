@@ -652,7 +652,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val shown = if (chosen.isEmpty()) projected else projected.copy(view = projected.view.copy(mode = chosen))
     withContext(Dispatchers.Main) {
       if (session.attempt !== attempt || !attempt.isActive || session.link.value::class != connection::class ||
-        configuredEndpoint() != endpoint || session.paired != paired || session.pulseJson.value != pulseJson) return@withContext
+        configuredEndpoint() != endpoint || session.paired != paired) return@withContext
+      if (!shouldApplyProjection(session.pulseJson.value == pulseJson, shown, uiState.value)) return@withContext
       if (connection is LinkState.Connected) reviewedId = ""
       uiState.update { current ->
         // A projection from an older pulse must not reopen a finished approval.
