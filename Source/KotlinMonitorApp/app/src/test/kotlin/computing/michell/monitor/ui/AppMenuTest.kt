@@ -158,6 +158,14 @@ class AppMenuTest {
   }
 
   @Test
+  fun openListScrollsTheSelectionIntoViewWithoutMovingItFirst() {
+    assertEquals(0, menuSelectionScroll(0, 56, 48, 400, 800))
+    assertEquals(0, menuSelectionScroll(2, 56, 48, 400, 800))
+    assertEquals(184, menuSelectionScroll(10, 56, 48, 400, 800))
+    assertEquals(100, menuSelectionScroll(10, 56, 48, 400, 100))
+  }
+
+  @Test
   fun currentRowClosesWithoutSending() {
     assertEquals(MenuTap.CloseOnly, menuTap("plan", "plan", true))
     assertEquals(MenuTap.CloseAndSend, menuTap("build", "plan", true))

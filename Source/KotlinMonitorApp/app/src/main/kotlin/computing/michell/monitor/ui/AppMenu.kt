@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -135,6 +136,17 @@ data class MenuFlyoutPoint(val x: Int, val y: Int)
 
 /** The check is the host id. A tap must not paint a new one before the next frame. */
 fun menuCheckedId(hostId: String): String = hostId
+
+/**
+ * Scroll offset that brings the selected row into the open list without moving it to the first line.
+ * Zero when that row already fits in the first screen.
+ */
+fun menuSelectionScroll(selectedIndex: Int, headerPx: Int, rowPx: Int, viewportPx: Int, maxScroll: Int): Int {
+  if (selectedIndex < 0 || rowPx <= 0 || viewportPx <= 0) return 0
+  val bottom = headerPx + (selectedIndex + 1) * rowPx
+  if (bottom <= viewportPx) return 0
+  return (bottom - viewportPx).coerceIn(0, maxScroll.coerceAtLeast(0))
+}
 
 /** Caption of the checked row. Empty when the host id is not in the list. An empty id can match. */
 fun menuCurrentCaption(section: MenuSectionModel): String {
@@ -463,6 +475,15 @@ private fun MenuFlyout(
   onPlan: (String) -> Unit,
   onConversation: (String) -> Unit
 ) {
+  val scroll = rememberScrollState()
+  val density = LocalDensity.current
+  val selected = section.rows.indexOfFirst { row -> row.id == menuCheckedId(section.currentId) }
+  LaunchedEffect(selected, section.rows.size, scroll.maxValue, scroll.viewportSize) {
+    val rowPx = with(density) { 48.dp.roundToPx() }
+    val headerPx = with(density) { 56.dp.roundToPx() }
+    val target = menuSelectionScroll(selected, headerPx, rowPx, scroll.viewportSize, scroll.maxValue)
+    if (target != scroll.value) scroll.scrollTo(target)
+  }
   Surface(
     modifier = Modifier.width(width).heightIn(max = maxHeight).menuLeftSwipeToClose(onDismissFlyout),
     shape = MenuFlyoutShape,
@@ -470,7 +491,7 @@ private fun MenuFlyout(
     shadowElevation = 8.dp,
     tonalElevation = 2.dp
   ) {
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+    Column(Modifier.verticalScroll(scroll).padding(vertical = 4.dp)) {
       Text(
         section.label,
         style = MaterialTheme.typography.labelLarge,

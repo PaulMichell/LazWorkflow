@@ -173,6 +173,10 @@ Function MonitorConversationIdIsValid(Const ConversationId: String): Boolean;
 Function IsoNowUtc: String;
 /// Prior-conversation row: local date and time of the first turn, then the first line of its prompt.
 Function ConversationHistoryCaption(Const CreatedAt, Prompt: String): String;
+/// Digits of a created-at stamp or archive id, so both orders compare as one date.
+Function ConversationHistorySortKey(Const CreatedAt, ArchiveId: String): String;
+/// Newest date first. The open conversation stays at its date; it is not moved to the front.
+Procedure SortConversationHistory(Items: TObjectList);
 Function ProjectAssistantRoot: String;
 /// Test hook. The next generated archive id uses this value once, then the clock. Empty clears it.
 Procedure SetNextArchiveIdForTest(Const ArchiveId: String);
@@ -1322,6 +1326,43 @@ Begin
   Result := FormatDateTime('yyyy-mm-dd hh:nn', UniversalTimeToLocal(When));
 End;
 
+Function ConversationHistorySortKey(Const CreatedAt, ArchiveId: String): String;
+Var
+  Text: String;
+  Index: Integer;
+Begin
+  Text := Trim(CreatedAt);
+  If Text = '' Then
+    Text := ArchiveId;
+  Result := '';
+  For Index := 1 To Length(Text) Do
+    If Text[Index] In ['0'..'9'] Then
+      Result := Result + Text[Index];
+  If Result = '' Then
+    Result := '0';
+End;
+
+Function CompareConversationHistory(Item1, Item2: Pointer): Integer;
+Var
+  LeftItem, RightItem: TConversationHistoryItem;
+  LeftKey, RightKey: String;
+Begin
+  LeftItem := TConversationHistoryItem(Item1);
+  RightItem := TConversationHistoryItem(Item2);
+  LeftKey := ConversationHistorySortKey(LeftItem.CreatedAt, LeftItem.ArchiveId);
+  RightKey := ConversationHistorySortKey(RightItem.CreatedAt, RightItem.ArchiveId);
+  Result := CompareStr(RightKey, LeftKey);
+  If Result <> 0 Then
+    Exit;
+  Result := CompareStr(RightItem.ArchiveId, LeftItem.ArchiveId);
+End;
+
+Procedure SortConversationHistory(Items: TObjectList);
+Begin
+  If Assigned(Items) Then
+    Items.Sort(@CompareConversationHistory);
+End;
+
 Function ConversationHistoryCaption(Const CreatedAt, Prompt: String): String;
 Var
   Stamp, Line: String;
@@ -1763,7 +1804,7 @@ Begin
   If IndexCount > 0 Then
     Item.CreatedAt := IndexEntry(0).CreatedAt
   Else
-    Item.CreatedAt := '';
+    Item.CreatedAt := IsoNowUtc;
   Items.Add(Item);
 
   Sorted := TStringList.Create;
@@ -1807,11 +1848,11 @@ Begin
         Item := TConversationHistoryItem.Create;
         Item.ArchiveId := ArchId;
         Item.IsCurrent := False;
+        ReadIndexFirstFields(IdxPath, Item.CreatedAt, Prompt);
         Title := ArchiveHistoryCaption(ConvPath, IdxPath);
         If Title = '' Then
           Title := ArchId;
         Item.Title := Title;
-        Item.CreatedAt := ArchId;
         Item.TurnCount := 0;
         If FileExistsUTF8(IdxPath) Then
           Begin
@@ -1832,6 +1873,7 @@ Begin
   Finally
     Sorted.Free;
   End;
+  SortConversationHistory(Items);
   Result := True;
 End;
 

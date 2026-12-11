@@ -200,11 +200,41 @@ Begin
   End;
 End;
 
+Procedure TestHistoryKeepsCurrentAtItsDate;
+Var
+  Items: TObjectList;
+  CurrentItem, Newer, Older: TConversationHistoryItem;
+Begin
+  Items := TObjectList.Create(True);
+  Try
+    CurrentItem := TConversationHistoryItem.Create;
+    CurrentItem.IsCurrent := True;
+    CurrentItem.CreatedAt := '2020-01-01T00:00:00Z';
+    CurrentItem.Title := 'old current';
+    Newer := TConversationHistoryItem.Create;
+    Newer.CreatedAt := '2026-06-01T00:00:00Z';
+    Newer.ArchiveId := '20260601T000000000';
+    Older := TConversationHistoryItem.Create;
+    Older.CreatedAt := '2019-01-01T00:00:00Z';
+    Older.ArchiveId := '20190101T000000000';
+    Items.Add(CurrentItem);
+    Items.Add(Older);
+    Items.Add(Newer);
+    SortConversationHistory(Items);
+    Check('newest archive stays first', TConversationHistoryItem(Items[0]).ArchiveId = '20260601T000000000');
+    Check('current stays at its date', TConversationHistoryItem(Items[1]).IsCurrent);
+    Check('older archive stays last', TConversationHistoryItem(Items[2]).ArchiveId = '20190101T000000000');
+  Finally
+    Items.Free;
+  End;
+End;
+
 Begin
   FailCount := 0;
   TestNewConversationHasAStableId;
   TestHistoryListShowsFirstLine;
   TestArchiveKeepsTheId;
+  TestHistoryKeepsCurrentAtItsDate;
   If FailCount = 0 Then
     WriteLn('AssistantConversationIdentityTest passed')
   Else

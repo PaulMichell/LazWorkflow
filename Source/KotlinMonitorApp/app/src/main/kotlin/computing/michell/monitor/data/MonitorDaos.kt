@@ -1,6 +1,6 @@
 package computing.michell.monitor.data
 
-/* Cache queries. Replace is by primary key. Lists come back in display order.
+/* Cache queries. Replace is by primary key. Conversations come back newest first.
    The configured-assistant queries return one endpoint. Retention runs in one
    transaction for that endpoint only, so a dropped conversation's images are
    gone before the byte budget is applied. (c) 2026 Michell Computing.
@@ -34,13 +34,13 @@ abstract class MonitorDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   abstract fun replaceConversation(row: ConversationRow)
 
-  @Query("SELECT * FROM conversation ORDER BY updatedAt, id")
+  @Query("SELECT * FROM conversation ORDER BY updatedAt DESC, id DESC")
   abstract fun conversations(): List<ConversationRow>
 
-  @Query("SELECT * FROM conversation WHERE host = :endpoint ORDER BY updatedAt, id")
+  @Query("SELECT * FROM conversation WHERE host = :endpoint ORDER BY updatedAt DESC, id DESC")
   abstract fun conversationsForAssistant(endpoint: String): List<ConversationRow>
 
-  @Query("SELECT * FROM conversation ORDER BY updatedAt, id")
+  @Query("SELECT * FROM conversation ORDER BY updatedAt DESC, id DESC")
   abstract fun observeConversations(): Flow<List<ConversationRow>>
 
   @Query("SELECT * FROM conversation WHERE host = :endpoint AND id = :id")

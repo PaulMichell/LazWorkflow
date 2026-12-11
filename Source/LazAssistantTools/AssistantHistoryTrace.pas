@@ -26,7 +26,9 @@ Function Seam_BuildConversationMarkdownExport(Form: TProjectAssistantForm): Stri
 Function Seam_DefaultExportFileName(Form: TProjectAssistantForm): String;
 Procedure Seam_UpdateHistoryActions(Form: TProjectAssistantForm);
 Procedure Seam_RefreshHistoryCombo(Form: TProjectAssistantForm);
+Procedure Seam_HistoryComboDropDown(Form: TProjectAssistantForm);
 Procedure Seam_RefreshConversationList(Form: TProjectAssistantForm);
+Procedure Seam_ScrollConversationSelection(Form: TProjectAssistantForm);
 Procedure Seam_ShowLastConversationTurn(Form: TProjectAssistantForm);
 Procedure Seam_ShowConversationTurn(Form: TProjectAssistantForm; TurnIndex: Integer; Navigate: Boolean);
 Function Seam_ConversationListTurnIndex(Form: TProjectAssistantForm; ListIndex: Integer): Integer;
@@ -35,7 +37,7 @@ Procedure Seam_EnsureConversationStore(Form: TProjectAssistantForm);
 Implementation
 
 Uses
-  SysUtils, DateUtils, Contnrs, ComCtrls, Dialogs, ExtCtrls, Forms, Clipbrd,
+  SysUtils, DateUtils, Contnrs, ComCtrls, Dialogs, ExtCtrls, Forms, Clipbrd, LCLIntf,
   WorkflowLog, AssistantConversation, AssistantTrace, AssistantTraceView, AssistantEvents, AssistantImages,
   AssistantPlan, AssistantTools, AssistantService, AssistantTurnFinish, AssistantConfig, AssistantSessionObserve,
   AssistantCodexContext, AssistantWorkTarget, LazFileUtils, FileUtil, LCLType;
@@ -602,12 +604,84 @@ Begin
     End;
 End;
 
+Procedure ScrollListSelectionIntoView(List: TCustomListBox);
+Var
+  Index, RowHeight, VisibleRows, Top: Integer;
+Begin
+  If (List = Nil) Or (List.ItemIndex < 0) Or (List.Items.Count = 0) Then
+    Exit;
+  Index := List.ItemIndex;
+  RowHeight := List.ItemHeight;
+  If RowHeight < 1 Then
+    RowHeight := List.Canvas.TextHeight('Ag') + 4;
+  If RowHeight < 1 Then
+    RowHeight := 18;
+  VisibleRows := List.ClientHeight Div RowHeight;
+  If VisibleRows < 1 Then
+    VisibleRows := 1;
+  Top := List.TopIndex;
+  If Top < 0 Then
+    Top := 0;
+  If (Index >= Top) And (Index < Top + VisibleRows) Then
+    Exit;
+  If Index < Top Then
+    List.TopIndex := Index
+  Else
+    List.TopIndex := Index - VisibleRows + 1;
+End;
+
+Procedure ScrollComboSelectionIntoView(Combo: TComboBox);
+{$IFDEF WINDOWS}
+Const
+  ComboGetTopIndex = $015B;
+  ComboSetTopIndex = $015C;
+  ComboGetMinVisible = $1702;
+Var
+  Index, VisibleRows, Top: Integer;
+{$ENDIF}
+Begin
+  {$IFDEF WINDOWS}
+  If (Combo = Nil) Or (Not Combo.HandleAllocated) Or (Combo.ItemIndex < 0) Then
+    Exit;
+  Index := Combo.ItemIndex;
+  VisibleRows := SendMessage(Combo.Handle, ComboGetMinVisible, 0, 0);
+  If VisibleRows < 1 Then
+    VisibleRows := 8;
+  Top := SendMessage(Combo.Handle, ComboGetTopIndex, 0, 0);
+  If Top < 0 Then
+    Top := 0;
+  If (Index >= Top) And (Index < Top + VisibleRows) Then
+    Exit;
+  If Index < Top Then
+    Top := Index
+  Else
+    Top := Index - VisibleRows + 1;
+  If Top < 0 Then
+    Top := 0;
+  SendMessage(Combo.Handle, ComboSetTopIndex, Top, 0);
+  {$ELSE}
+  If Combo = Nil Then
+    Exit;
+  {$ENDIF}
+End;
+
+Procedure Seam_HistoryComboDropDown(Form: TProjectAssistantForm);
+Begin
+  ScrollComboSelectionIntoView(Form.HistoryCombo);
+End;
+
+Procedure Seam_ScrollConversationSelection(Form: TProjectAssistantForm);
+Begin
+  ScrollListSelectionIntoView(Form.ConversationList);
+End;
+
 Procedure Seam_RefreshConversationList(Form: TProjectAssistantForm);
 Var
-  I, SeqNo, KeepTurnIndex: Integer;
+  I, SeqNo, KeepTurnIndex, OldCount, OldTop, Delta, Top: Integer;
   Entry: TConversationIndexEntry;
   Line, Preview: String;
   SelectIdx: Integer;
+  ScrollOnOpen: Boolean;
 Begin
   With Form Do
     Begin
@@ -618,13 +692,30 @@ Begin
     If KeepTurnIndex < 0 Then
       KeepTurnIndex := ConversationListTurnIndex(ConversationList.ItemIndex);
     SelectIdx := -1;
+    OldCount := ConversationList.Items.Count;
+    OldTop := ConversationList.TopIndex;
+    ScrollOnOpen := FConversationListScrollOnOpen;
+    FConversationListScrollOnOpen := False;
     FIgnoreConversationListChange := True;
     ConversationList.Items.BeginUpdate;
     Try
       ConversationList.Clear;
-      { Oldest first so new turns append at the bottom (grow down).
+      { Newest first. The open turn stays at its date; a refresh does not pin it to the top.
         Objects store TurnIndex+1 (never 0/Nil) for O(1) memory retrieval. }
-      For I := 0 To ProjectAssistantConversation.IndexCount - 1 Do
+      If FSending And (Not FTurnRecorded) And (FLiveUser <> '') Then
+        Begin
+          Preview := FLiveUser;
+          Preview := StringReplace(Preview, #13#10, ' ', [rfReplaceAll]);
+          Preview := StringReplace(Preview, #10, ' ', [rfReplaceAll]);
+          If Length(Preview) > 120 Then
+            Preview := Copy(Preview, 1, 119) + '…';
+          SeqNo := ProjectAssistantConversation.IndexCount + 1;
+          Line := IntToStr(SeqNo) + ' - ' + Preview + ' …';
+          ConversationList.Items.AddObject(Line, TObject(PtrUInt(LiveConversationMarker + 1)));
+          If (KeepTurnIndex = LiveConversationMarker) Or FViewingLive Then
+            SelectIdx := 0;
+        End;
+      For I := ProjectAssistantConversation.IndexCount - 1 DownTo 0 Do
         Begin
           Entry := ProjectAssistantConversation.IndexEntry(I);
           If Not Assigned(Entry) Then
@@ -640,21 +731,6 @@ Begin
           If Entry.TurnIndex = KeepTurnIndex Then
             SelectIdx := ConversationList.Items.Count - 1;
         End;
-      { In-flight prompt at the bottom while the model runs — omit once the turn
-        is recorded so the list never shows live + completed duplicates. }
-      If FSending And (Not FTurnRecorded) And (FLiveUser <> '') Then
-        Begin
-          Preview := FLiveUser;
-          Preview := StringReplace(Preview, #13#10, ' ', [rfReplaceAll]);
-          Preview := StringReplace(Preview, #10, ' ', [rfReplaceAll]);
-          If Length(Preview) > 120 Then
-            Preview := Copy(Preview, 1, 119) + '…';
-          SeqNo := ProjectAssistantConversation.IndexCount + 1;
-          Line := IntToStr(SeqNo) + ' - ' + Preview + ' …';
-          ConversationList.Items.AddObject(Line, TObject(PtrUInt(LiveConversationMarker + 1)));
-          If (KeepTurnIndex = LiveConversationMarker) Or FViewingLive Then
-            SelectIdx := ConversationList.Items.Count - 1;
-        End;
     Finally
       ConversationList.Items.EndUpdate;
       FIgnoreConversationListChange := False;
@@ -662,11 +738,22 @@ Begin
     If ConversationList.Items.Count > 0 Then
       Begin
         If SelectIdx < 0 Then
-          SelectIdx := ConversationList.Items.Count - 1;
+          SelectIdx := 0;
         FIgnoreConversationListChange := True;
         Try
           ConversationList.ItemIndex := SelectIdx;
-          ConversationList.TopIndex := SelectIdx;
+          If ScrollOnOpen Then
+            ScrollListSelectionIntoView(ConversationList)
+          Else If OldCount > 0 Then
+            Begin
+              Delta := ConversationList.Items.Count - OldCount;
+              Top := OldTop + Delta;
+              If Top < 0 Then
+                Top := 0;
+              If Top >= ConversationList.Items.Count Then
+                Top := ConversationList.Items.Count - 1;
+              ConversationList.TopIndex := Top;
+            End;
         Finally
           FIgnoreConversationListChange := False;
         End;

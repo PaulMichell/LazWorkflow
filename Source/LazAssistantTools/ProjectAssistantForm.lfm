@@ -143,6 +143,7 @@ object ProjectAssistantForm: TProjectAssistantForm
         Align = alClient
         TabIndex = 0
         TabOrder = 0
+        OnChange = SidebarPagesChange
         object HistorySheet: TTabSheet
           Caption = 'History'
           ClientHeight = 568
@@ -218,6 +219,7 @@ object ProjectAssistantForm: TProjectAssistantForm
             Style = csDropDownList
             TabOrder = 1
             OnChange = HistoryComboChange
+            OnDropDown = HistoryComboDropDown
           end
           object ExportHistoryButton: TButton
             AnchorSideLeft.Control = HistorySheet

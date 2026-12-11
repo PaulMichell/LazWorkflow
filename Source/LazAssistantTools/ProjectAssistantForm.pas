@@ -134,6 +134,8 @@ Type
     Procedure ReviewPlanItemClick(Sender: TObject);
     Procedure BuildTodoListSelectionChange(Sender: TObject; User: Boolean);
     Procedure HistoryComboChange(Sender: TObject);
+    Procedure HistoryComboDropDown(Sender: TObject);
+    Procedure SidebarPagesChange(Sender: TObject);
     Procedure SendActionExecute(Sender: TObject);
     Procedure StopActionExecute(Sender: TObject);
     Procedure NewConversationActionExecute(Sender: TObject);
@@ -331,6 +333,7 @@ Type
     FTraceView: TAssistantTraceView;
     FRefreshingChat: Boolean;
     FIgnoreConversationListChange: Boolean;
+    FConversationListScrollOnOpen: Boolean;
     FThinkingSliceStart: Integer;
     FDisplayTraceJson: String;
     FDisplayEventsFile: String;
@@ -633,7 +636,7 @@ Type
     Procedure FillMonitorPlanChoices(Paths, Captions: TStrings);
     /// Same rows and limit as RefreshTargetChoices. No package row and no browse action.
     Procedure FillMonitorTargetChoices(Paths, Captions: TStrings; Out Current: String);
-    /// ListHistory titles, current row first, then newest archives. At most 40 rows.
+    /// ListHistory titles, newest date first. The open chat stays at its date. At most 40 rows.
     Procedure FillMonitorConversationChoices(Ids, Titles: TStrings; Out Current: String; Out Truncated: Boolean);
     /// Copies LoadAssistantTasks. NeedsNote uses AssistantTaskNeedsUserNote.
     Procedure FillMonitorTasks(Out Rows: TAssistantMonitorTaskRows);
@@ -1365,7 +1368,7 @@ Const
 Var
   Items: TObjectList;
   Hist: TConversationHistoryItem;
-  Index, Added, CurrentIndex: Integer;
+  Index, Added: Integer;
 Begin
   Current := '';
   Truncated := False;
@@ -1380,36 +1383,18 @@ Begin
   Try
     If Assigned(ProjectAssistantConversation) And (ProjectAssistantConversation.ProjectRoot <> '') Then
       ProjectAssistantConversation.ListHistory(Items);
-    CurrentIndex := -1;
-    For Index := 0 To Items.Count - 1 Do
-      Begin
-        Hist := TConversationHistoryItem(Items[Index]);
-        If Assigned(Hist) And Hist.IsCurrent Then
-          Begin
-            CurrentIndex := Index;
-            Current := Hist.ArchiveId;
-            Break;
-          End;
-      End;
     Added := 0;
-    If CurrentIndex >= 0 Then
-      Begin
-        Hist := TConversationHistoryItem(Items[CurrentIndex]);
-        Ids.Add(Hist.ArchiveId);
-        Titles.Add(Hist.Title);
-        Inc(Added);
-      End;
     For Index := 0 To Items.Count - 1 Do
       Begin
-        If Index = CurrentIndex Then
-          Continue;
         Hist := TConversationHistoryItem(Items[Index]);
         If Not Assigned(Hist) Then
           Continue;
+        If Hist.IsCurrent Then
+          Current := Hist.ArchiveId;
         If Added >= ChoiceLimit Then
           Begin
             Truncated := True;
-            Break;
+            Continue;
           End;
         Ids.Add(Hist.ArchiveId);
         Titles.Add(Hist.Title);
@@ -1891,6 +1876,7 @@ End;
 
 Procedure TProjectAssistantForm.FormShow(Sender: TObject);
 Begin
+  FConversationListScrollOnOpen := True;
   ApplyConversationFont;
   If Not FInputDropArmed Then
     Begin
@@ -2755,6 +2741,18 @@ End;
 Procedure TProjectAssistantForm.RefreshHistoryCombo;
 Begin
   Seam_RefreshHistoryCombo(Self);
+End;
+
+Procedure TProjectAssistantForm.HistoryComboDropDown(Sender: TObject);
+Begin
+  Seam_HistoryComboDropDown(Self);
+End;
+
+Procedure TProjectAssistantForm.SidebarPagesChange(Sender: TObject);
+Begin
+  If (SidebarPages = Nil) Or (SidebarPages.ActivePage <> HistorySheet) Then
+    Exit;
+  Seam_ScrollConversationSelection(Self);
 End;
 
 Procedure TProjectAssistantForm.UpdateHistoryActions;
