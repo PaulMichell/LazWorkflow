@@ -341,6 +341,20 @@ Begin
   Check('matching connection is the footer text', AccountUsageCaption(Snapshot, Snapshot.ConnectionId) = Snapshot.Caption);
 End;
 
+Procedure TestNoConnectionClick;
+Var
+  Click: TAccountUsageClick;
+Begin
+  { A running worker and a stored caption must not turn a missing connection into a read. }
+  Click := AccountUsageClick('', 'grok', '', 'Credits used: 25%', 'Weekly limit', 'old-id', True, True);
+  Check('empty connection warns', Click.Warning);
+  Check('empty connection does not start a read', Not Click.StartRead);
+  Check('empty connection does not follow up', Not Click.FollowUp);
+  CheckText('empty connection warning', Click.Body, 'No connection is active. Choose a connection before reading plan usage.');
+  Check('empty connection does not claim a connection', Pos('for this connection', Click.Body) = 0);
+  Check('empty connection decision does not call transport', TransportCalls = 0);
+End;
+
 Begin
   FailCount := 0;
   TransportCalls := 0;
@@ -351,6 +365,7 @@ Begin
     TestCodexResult;
     TestGrokBilling;
     TestFooterChoice;
+    TestNoConnectionClick;
     Check('fixture never called transport', TransportCalls = 0);
   Finally
     SetAccountUsageCompatibleTransport(Nil, Nil);
