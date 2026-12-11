@@ -171,7 +171,7 @@ fun projectMonitor(
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous)) {
-    return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail)
+    return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
@@ -220,11 +220,13 @@ fun projectMonitor(
         row.commandId in turnsByCommand || acceptedTurnId(row.argsJson) in displayedTurns)
   }
   val latestPromptId = currentOutbox.lastOrNull { it.type == "send" }?.commandId
+  val liveCommand = liveCommandId(root)
   val marks = currentOutbox.mapNotNull { row ->
     val acceptedId = acceptedTurnId(row.argsJson)
     val mark = outboxPrompt(row, acceptedId.isNotEmpty() && acceptedId == liveId,
       row.type == "send" && row.commandId == latestPromptId && row.createdAt >= latestTurnTime)
       ?: return@mapNotNull null
+    if (liveCommand.isNotEmpty() && mark.id == liveCommand) return@mapNotNull null
     mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
   }
   val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
@@ -309,6 +311,16 @@ private fun tailBehind(tail: LiveTailSnapshot?, pulse: computing.michell.monitor
   return tail.gapOpen || !tail.matchesRunning
 }
 
+/** The live turn's command id. Empty when the pulse has not named one. A projection only reads it. */
+private fun liveCommandId(root: JsonValue?): String {
+  return root?.field("live")?.text("client_command_id").orEmpty()
+}
+
+private fun outboxCommandIds(dao: MonitorDao, assistantEndpoint: String): Set<String> {
+  val rows = if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint)
+  return rows.map { it.commandId }.toSet()
+}
+
 /** Status, the open turn, approval and the plan item name. Stored turns stay as they were. */
 private fun projectOpenItem(
   previous: MonitorUi,
@@ -319,13 +331,21 @@ private fun projectOpenItem(
   kind: MonitorLink,
   seenAtMs: Long,
   pulseJson: String,
-  approvalDetail: String
+  approvalDetail: String,
+  dao: MonitorDao,
+  assistantEndpoint: String
 ): MonitorUi {
   val plan = root.field("plan")
   val planItem = if (plan == null) previous.planItem else plan.text("item")
   val planRunning = status.planRunning || plan?.bool("running") == true
   val approval = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
   val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode)
+  val liveCommand = liveCommandId(root)
+  val queued = outboxCommandIds(dao, assistantEndpoint)
+  val marks = previous.pendingPrompts.filter { mark ->
+    mark.id.isNotEmpty() && mark.id in queued && (liveCommand.isEmpty() || mark.id != liveCommand)
+  }
+  val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
   val planElapsed = if (planRunning) {
     planRunElapsedMs(status.statusText).takeIf { it >= 0L } ?: planRunElapsedMs(status.activity)
   } else -1L
@@ -340,6 +360,11 @@ private fun projectOpenItem(
     planPath = pulse.planPath.ifEmpty { previous.planPath },
     approval = approval,
     approvalOpen = approval != null,
+    pendingPrompt = waiting?.text.orEmpty(),
+    pendingKind = if (waiting == null) "" else "user",
+    pendingCommandId = waiting?.id.orEmpty(),
+    pendingPrompts = marks,
+    pendingEpoch = if (marks.map { it.id } == previous.pendingPrompts.map { it.id }) previous.pendingEpoch else previous.pendingEpoch + 1,
     banner = if (kind == MonitorLink.Connected) status.errorText else previous.banner,
     disconnected = kind != MonitorLink.Connected,
     linkKind = kind,

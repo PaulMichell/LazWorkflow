@@ -3,8 +3,8 @@ package computing.michell.monitor.ui
 /* Offline review and the pending prompt list (c) 2026 Michell Computing.
 
    Two prompts queued with the link down leave in order when the fake host
-   returns. Each pending mark clears when that turn appears. A stored
-   conversation opens with no host and no socket. */
+   returns. Each pending mark clears when the live turn carries that command
+   id. A projection does not. A stored conversation opens with no host and no socket. */
 
 import computing.michell.monitor.data.ConversationRow
 import computing.michell.monitor.data.HostRow
@@ -70,7 +70,10 @@ class OfflinePromptListTest {
       assertTrue(bodies[0].contains("one"))
       assertTrue(bodies[0].contains(first))
       dao.replaceTurn(TurnRow("t1", "c1", 1, "e1", "one", "build", 1L, "ok", 0, "", first, Endpoint))
-      ui = project(dao, pulse(canSend = false, live = "t1"), LinkState.Connected(1L), ui)
+      val held = project(dao, pulse(canSend = false, live = "t1"), LinkState.Connected(1L), ui)
+      assertEquals(listOf("one", "two"), held.pendingPrompts.map { it.text })
+      sender.onPulse(pulse(canSend = false, live = "t1", commandId = first))
+      ui = project(dao, pulse(canSend = false, live = "t1", commandId = first), LinkState.Connected(1L), held)
       assertEquals(listOf("two"), ui.pendingPrompts.map { it.text })
       assertEquals("", ui.banner)
       assertTrue(promptShown(ui, "one"))
@@ -80,7 +83,10 @@ class OfflinePromptListTest {
       assertTrue(bodies[1].contains("two"))
       assertTrue(bodies[1].contains(second))
       dao.replaceTurn(TurnRow("t2", "c1", 2, "e2", "two", "build", 2L, "ok", 0, "", second, Endpoint))
-      ui = project(dao, pulse(canSend = true, live = null), LinkState.Connected(2L), ui)
+      val named = project(dao, pulse(canSend = true, live = null), LinkState.Connected(2L), ui)
+      assertEquals(listOf("two"), named.pendingPrompts.map { it.text })
+      sender.onPulse(pulse(canSend = false, live = "t2", commandId = second))
+      ui = project(dao, pulse(canSend = false, live = "t2", commandId = second), LinkState.Connected(2L), named)
       assertTrue(ui.pendingPrompts.isEmpty())
       assertEquals("", ui.banner)
       assertTrue(visiblePendingMarks(ui).isEmpty())
@@ -152,8 +158,9 @@ private fun project(
   return projectMonitor(dao, pulseJson, link, 1L, true, previous)
 }
 
-private fun pulse(canSend: Boolean, live: String?): String {
-  val liveJson = if (live == null) "null" else """{"turn_id":"$live","turn_index":1,"rev":1,"item":null}"""
+private fun pulse(canSend: Boolean, live: String?, commandId: String = ""): String {
+  val command = if (commandId.isEmpty()) "" else ""","client_command_id":"$commandId""""
+  val liveJson = if (live == null) "null" else """{"turn_id":"$live","turn_index":1,"rev":1,"item":null$command}"""
   return """{"epoch":"e","rev":1,"server_time":"2026-11-24T10:15:02.120Z","status":{"available":true,"busy":false,"sending":false,"plan_running":false,"mode":"build","phase":"","status_text":"Ready","activity":"Ready","activity_since":"","can_send":$canSend,"can_steer":false,"can_stop":false,"can_change_mode":false,"remote_approval":false,"error_text":""},"conversation":{"id":"c1","title":"Notes","etag":"etag","turn_count":1},"live":$liveJson,"plan":{"path":"","etag":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
 }
 

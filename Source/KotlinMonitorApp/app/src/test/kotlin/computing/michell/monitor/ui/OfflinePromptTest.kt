@@ -109,7 +109,7 @@ class OfflinePromptTest {
   }
 
   @Test
-  fun anAcceptedPromptStaysVisibleUntilItsTurnSyncs() {
+  fun aProjectionDoesNotClearAPromptThePulseHasNotNamed() {
     val database = openTestDatabase()
     try {
       val dao = database.monitor()
@@ -134,8 +134,12 @@ class OfflinePromptTest {
       assertEquals(OutboxSent, dao.outboxItem("cmd-live")?.state)
       dao.replaceTurn(TurnRow("live-turn", "c1", 1, "e", "?FishAudioDrama3", "build", 3L, "", 0, "", "", "desk"))
       val synced = projectMonitor(dao, pulse(true, null), LinkState.Connected(3L), 3L, paired = true)
-      assertTrue(synced.pendingPrompts.isEmpty())
-      assertEquals(null, dao.outboxItem("cmd-live"))
+      val repeated = projectMonitor(dao, pulse(true, null), LinkState.Connected(4L), 4L, paired = true, previous = synced)
+      assertEquals(PromptDelivery.Received, repeated.pendingPrompts.single().delivery)
+      assertEquals(OutboxSent, dao.outboxItem("cmd-live")?.state)
+      val named = projectMonitor(dao, pulse(true, "live-turn", "cmd-live"), LinkState.Connected(5L), 5L, paired = true, previous = repeated)
+      assertTrue(named.pendingPrompts.isEmpty())
+      assertEquals(OutboxSent, dao.outboxItem("cmd-live")?.state)
     } finally {
       database.close()
     }
