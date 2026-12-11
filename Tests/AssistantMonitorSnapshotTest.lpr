@@ -27,6 +27,14 @@ Type
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
 
+  TSplitSource = Class(TMonitorSnapshotSource)
+    Body, PlanEtag: String;
+    Revision: QWord;
+    LiveFills, CatalogueFills: Integer;
+    Function FillLive(Snap: TMonitorSnapshot): Boolean; Override;
+    Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Override;
+  End;
+
   TReaderThread = Class(TThread)
     Procedure Execute; Override;
   End;
@@ -72,6 +80,30 @@ Begin
       RTLEventSetEvent(Held);
       RTLEventWaitFor(ReleaseBuild, 5000);
     End;
+  Result := True;
+End;
+
+Function TSplitSource.FillLive(Snap: TMonitorSnapshot): Boolean;
+Begin
+  Inc(LiveFills);
+  Snap.Available := True;
+  Snap.HasLive := True;
+  Snap.LiveTurnId := 'live';
+  Snap.StatusText := 'live';
+  SetLength(Snap.Items, 1);
+  Snap.Items[0].Id := 'item';
+  Snap.Items[0].Kind := 'answer';
+  Snap.Items[0].State := 'running';
+  Snap.Items[0].Revision := Revision;
+  Snap.Items[0].Body := Body;
+  Result := True;
+End;
+
+Function TSplitSource.FillCatalogue(Snap: TMonitorSnapshot): Boolean;
+Begin
+  Inc(CatalogueFills);
+  Snap.PlanPath := 'Documents/Plan.md';
+  Snap.PlanEtag := PlanEtag;
   Result := True;
 End;
 
@@ -278,6 +310,66 @@ Begin
   SetMonitorPublishWake(Nil);
 End;
 
+Procedure NoteFor(Ms: Integer; Catalogue: Boolean);
+Var
+  Start: QWord;
+Begin
+  Start := GetTickCount64;
+  While GetTickCount64 - Start < QWord(Ms) Do
+    Begin
+      If Catalogue Then
+        AssistantSessionObserve.AssistantSessionObserve(asnPlan)
+      Else
+        TouchAssistantMirror;
+      CheckSynchronize(15);
+    End;
+End;
+
+Procedure TestLiveSlot;
+Var
+  Source: TSplitSource;
+  StartedLive, StartedCatalogue, Before: Int64;
+Begin
+  Source := TSplitSource.Create;
+  Source.Body := 'aa';
+  Source.Revision := 1;
+  Source.PlanEtag := 'etag';
+  StartMonitorSnapshot(Source);
+  StartedLive := Source.LiveFills;
+  StartedCatalogue := Source.CatalogueFills;
+  NoteFor(250, False);
+  Check('live copy does not wait for the catalogue backstop', Source.LiveFills > StartedLive);
+  Check('transcript wakes do not fill the catalogue', Source.CatalogueFills = StartedCatalogue);
+  Before := MonitorSnapshotRev;
+  Source.Body := 'bb';
+  TouchAssistantMirror;
+  Pump(250);
+  Check('same revision and length does not publish', MonitorSnapshotRev = Before);
+  Source.Revision := 2;
+  Source.Body := 'bbb';
+  TouchAssistantMirror;
+  Pump(250);
+  Check('a token still publishes', MonitorSnapshotRev > Before);
+  Before := MonitorSnapshotRev;
+  StartedCatalogue := Source.CatalogueFills;
+  AssistantSessionObserve.AssistantSessionObserve(asnPlan);
+  Pump(400);
+  Check('a plan-file reread does not publish', (MonitorSnapshotRev = Before) And (Source.CatalogueFills > StartedCatalogue));
+  StopMonitorSnapshot;
+  StartedCatalogue := 0;
+  Source := TSplitSource.Create;
+  Source.Body := 'plan';
+  Source.Revision := 1;
+  Source.PlanEtag := 'etag';
+  StartMonitorSnapshot(Source);
+  StartedCatalogue := Source.CatalogueFills;
+  NoteFor(800, True);
+  Check('catalogue backstop holds plan notices', Source.CatalogueFills = StartedCatalogue);
+  NoteFor(500, True);
+  Check('catalogue backstop then fills', Source.CatalogueFills > StartedCatalogue);
+  StopMonitorSnapshot;
+End;
+
 Begin
   FailCount := 0;
   ReadersDone := False;
@@ -286,6 +378,7 @@ Begin
   TestReaders;
   TestApprovalDetailAdvancesRev;
   TestPlanTabReload;
+  TestLiveSlot;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorSnapshotTest passed')
   Else

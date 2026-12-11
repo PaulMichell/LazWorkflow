@@ -40,9 +40,12 @@ Type
     MetadataForm: TProjectAssistantForm;
     MetadataPlanAge: TDateTime;
     MetadataPlanSize: Int64;
+    Procedure ApplyCatalogueCache(Snap: TMonitorSnapshot);
+    Procedure ClearLive(Snap: TMonitorSnapshot);
   Public
     Destructor Destroy; Override;
-    Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
+    Function FillLive(Snap: TMonitorSnapshot): Boolean; Override;
+    Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Override;
   End;
 
 Var
@@ -67,11 +70,152 @@ Begin
   Inherited Destroy;
 End;
 
-Function TIdeSnapshotSource.Fill(Snap: TMonitorSnapshot): Boolean;
+Procedure TIdeSnapshotSource.ApplyCatalogueCache(Snap: TMonitorSnapshot);
+Begin
+  If Not Assigned(Metadata) Then
+    Exit;
+  Snap.ListConversations := Metadata.ListConversations;
+  Snap.ListPlans := Metadata.ListPlans;
+  Snap.ListTasks := Metadata.ListTasks;
+  Snap.PlanTitle := Metadata.PlanTitle;
+  Snap.PlanEtag := Metadata.PlanEtag;
+  Snap.PlanRowsJson := Metadata.PlanRowsJson;
+  Snap.PlanDocument := Metadata.PlanDocument;
+  Snap.PlansJson := Metadata.PlansJson;
+  Snap.TasksJson := Metadata.TasksJson;
+End;
+
+Procedure TIdeSnapshotSource.ClearLive(Snap: TMonitorSnapshot);
+Begin
+  Snap.Available := False;
+  Snap.Busy := False;
+  Snap.Sending := False;
+  Snap.PlanRunning := False;
+  Snap.SignedIn := False;
+  Snap.CanSend := False;
+  Snap.CanSteer := False;
+  Snap.CanStop := False;
+  Snap.CanChangeMode := False;
+  Snap.RemoteApproval := False;
+  Snap.StopPending := False;
+  Snap.Mode := '';
+  Snap.Phase := '';
+  Snap.StatusText := '';
+  Snap.Activity := '';
+  Snap.ActivitySince := '';
+  Snap.TurnStartedAt := '';
+  Snap.ElapsedMs := 0;
+  Snap.ErrorText := '';
+  Snap.UsageCaption := '';
+  Snap.UsageHint := '';
+  Snap.PlanPath := '';
+  Snap.PlanItem := '';
+  Snap.PlanItemRunning := False;
+  Snap.HasLive := False;
+  Snap.LiveTurnId := '';
+  Snap.LiveTurnIndex := 0;
+  Snap.Prompt := '';
+  Snap.ClientCommandId := '';
+  Snap.LiveRev := 0;
+  SetLength(Snap.Items, 0);
+End;
+
+{ Short IDE-thread copy. Does not list history, hash the plan, or read the plan document. }
+Function TIdeSnapshotSource.FillLive(Snap: TMonitorSnapshot): Boolean;
 Var
   Form: TProjectAssistantForm;
   View: TAssistantMonitorView;
   Turn: TAssistantMonitorTurn;
+  ErrorText: String;
+  Sent: TAssistantMonitorBlockArray;
+  Index: Integer;
+Begin
+  Result := True;
+  Sent := Nil;
+  Form := OpenProjectAssistantForm;
+  If Not Assigned(Form) Then
+    ClearLive(Snap)
+  Else
+    Begin
+      Form.FillMonitorView(View);
+      Snap.Available := View.Available;
+      Snap.Busy := View.Busy;
+      Snap.Sending := View.Sending;
+      Snap.PlanRunning := View.PlanRunning;
+      Snap.SignedIn := View.SignedIn;
+      Snap.CanSend := View.CanSend;
+      Snap.CanSteer := View.CanSteer;
+      Snap.CanStop := View.CanStop;
+      Snap.CanChangeMode := View.CanChangeMode;
+      Snap.RemoteApproval := View.RemoteApproval;
+      Snap.StopPending := View.Sending And Form.FUserCancelled;
+      Snap.Mode := View.Mode;
+      Snap.Phase := View.Phase;
+      Snap.StatusText := View.StatusText;
+      Snap.Activity := View.StatusText;
+      Snap.ActivitySince := '';
+      Snap.TurnStartedAt := View.StartedAt;
+      If View.Sending Then
+        Snap.ActivitySince := View.StartedAt;
+      Snap.ElapsedMs := View.ElapsedMs;
+      Snap.ErrorText := View.ErrorText;
+      Snap.UsageCaption := View.UsageCaption;
+      Snap.UsageHint := View.UsageHint;
+      Snap.PlanPath := View.PlanPath;
+      Snap.PlanItemRunning := View.PlanRunning;
+      Snap.PlanItem := '';
+      If View.PlanRunning Then
+        Snap.PlanItem := Form.FBuildWorkSectionTitle;
+      SetLength(Sent, Length(Snap.Items));
+      For Index := 0 To High(Snap.Items) Do
+        Begin
+          Sent[Index].BlockId := String(Snap.Items[Index].Id);
+          Sent[Index].Revision := Snap.Items[Index].Revision;
+          Sent[Index].Body := String(Snap.Items[Index].Body);
+        End;
+      If Form.FillMonitorLiveChanges(Sent, Turn, ErrorText) Then
+        Begin
+          Snap.HasLive := Turn.Id <> '';
+          Snap.LiveTurnId := Turn.Id;
+          Snap.LiveTurnIndex := Turn.TurnIndex;
+          Snap.Prompt := Turn.Prompt;
+          Snap.ClientCommandId := Turn.ClientCommandId;
+          If Snap.ClientCommandId = '' Then
+            Snap.ClientCommandId := Form.LiveClientCommandId;
+          CopyMonitorTurn(Turn, Snap);
+        End
+      Else
+        Begin
+          Snap.HasLive := False;
+          Snap.LiveTurnId := '';
+          Snap.Prompt := '';
+          Snap.ClientCommandId := '';
+          Snap.LiveRev := 0;
+          SetLength(Snap.Items, 0);
+        End;
+    End;
+  If Assigned(ProjectAssistantConversation) Then
+    Begin
+      Snap.ConversationId := ProjectAssistantConversation.MonitorConversationId;
+      Snap.ConversationTitle := ProjectAssistantConversation.MonitorTitle;
+      Snap.TurnCount := ProjectAssistantConversation.TurnCount;
+      Snap.ConversationEtag := HashText(Snap.ConversationId + '#' + IntToStr(Snap.TurnCount));
+    End;
+  ApplyCatalogueCache(Snap);
+  { The cached document belongs to the previous path. Do not publish it under a new one. }
+  If Assigned(Metadata) And (Snap.PlanPath <> Metadata.PlanPath) Then
+    Begin
+      Snap.PlanEtag := '';
+      Snap.PlanTitle := '';
+      Snap.PlanRowsJson := '';
+      Snap.PlanDocument := '';
+    End;
+End;
+
+{ Plan, identity, and list refresh. Not called for a transcript wake. }
+Function TIdeSnapshotSource.FillCatalogue(Snap: TMonitorSnapshot): Boolean;
+Var
+  Form: TProjectAssistantForm;
   ErrorText, Joined: String;
   History: TObjectList;
   Item: TConversationHistoryItem;
@@ -90,52 +234,6 @@ Var
 Begin
   Result := True;
   Form := OpenProjectAssistantForm;
-  If Assigned(Form) Then
-    Begin
-      Form.FillMonitorView(View);
-      Snap.Available := View.Available;
-      Snap.Busy := View.Busy;
-      Snap.Sending := View.Sending;
-      Snap.PlanRunning := View.PlanRunning;
-      Snap.SignedIn := View.SignedIn;
-      Snap.CanSend := View.CanSend;
-      Snap.CanSteer := View.CanSteer;
-      Snap.CanStop := View.CanStop;
-      Snap.CanChangeMode := View.CanChangeMode;
-      Snap.RemoteApproval := View.RemoteApproval;
-      Snap.StopPending := View.Sending And Form.FUserCancelled;
-      Snap.Mode := View.Mode;
-      Snap.Phase := View.Phase;
-      Snap.StatusText := View.StatusText;
-      Snap.Activity := View.StatusText;
-      Snap.TurnStartedAt := View.StartedAt;
-      If View.Sending Then
-        Snap.ActivitySince := View.StartedAt;
-      Snap.ElapsedMs := View.ElapsedMs;
-      Snap.ErrorText := View.ErrorText;
-      Snap.UsageCaption := View.UsageCaption;
-      Snap.UsageHint := View.UsageHint;
-      Snap.PlanPath := View.PlanPath;
-      Snap.PlanItemRunning := View.PlanRunning;
-      If View.PlanRunning Then
-        Snap.PlanItem := Form.FBuildWorkSectionTitle;
-      If Form.FillMonitorTurn(MonitorLiveTurnIndex, Turn, ErrorText) Then
-        Begin
-          Snap.HasLive := Turn.Id <> '';
-          Snap.LiveTurnId := Turn.Id;
-          Snap.LiveTurnIndex := Turn.TurnIndex;
-          Snap.Prompt := Turn.Prompt;
-          Snap.ClientCommandId := Turn.ClientCommandId;
-          CopyMonitorTurn(Turn, Snap);
-        End;
-    End;
-  If Assigned(ProjectAssistantConversation) Then
-    Begin
-      Snap.ConversationId := ProjectAssistantConversation.MonitorConversationId;
-      Snap.ConversationTitle := ProjectAssistantConversation.MonitorTitle;
-      Snap.TurnCount := ProjectAssistantConversation.TurnCount;
-      Snap.ConversationEtag := HashText(Snap.ConversationId + '#' + IntToStr(Snap.TurnCount));
-    End;
   Root := '';
   If Assigned(ProjectAssistantConversation) Then
     Root := ProjectAssistantConversation.ProjectRoot;
@@ -270,15 +368,7 @@ Begin
     End;
   MetadataRoot := Root;
   MetadataForm := Form;
-  Snap.ListConversations := Metadata.ListConversations;
-  Snap.ListPlans := Metadata.ListPlans;
-  Snap.ListTasks := Metadata.ListTasks;
-  Snap.PlanTitle := Metadata.PlanTitle;
-  Snap.PlanEtag := Metadata.PlanEtag;
-  Snap.PlanRowsJson := Metadata.PlanRowsJson;
-  Snap.PlanDocument := Metadata.PlanDocument;
-  Snap.PlansJson := Metadata.PlansJson;
-  Snap.TasksJson := Metadata.TasksJson;
+  ApplyCatalogueCache(Snap);
 End;
 
 Function AssistantMonitorListenerRunning: Boolean;

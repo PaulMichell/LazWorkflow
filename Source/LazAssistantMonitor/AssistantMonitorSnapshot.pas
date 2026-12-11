@@ -2,11 +2,11 @@ Unit AssistantMonitorSnapshot;
 
 { Immutable host snapshot for the remote monitor (c) 2026 Michell Computing.
 
-  The scheduler builds it 100 ms after a mirror wake or an observe notice, and
-  at least every second while changes keep arriving. A build that is already
-  running sets a dirty flag. The scheduler builds again after that build; the
-  IDE thread does not loop while changes keep arriving. HTTP threads only read
-  a published snapshot. No JSON is built here. }
+  A transcript wake copies the live slot at most 50 ms after the first dirty
+  wake, and again at once if that copy was already running. Plan, identity, and
+  list notices keep the one-second catalogue backstop. The IDE thread copies
+  the trace and retains each body under the snapshot lock. The publisher thread
+  must not read the trace. Encoders use the published string reference. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -19,7 +19,10 @@ Uses
   SysUtils, AssistantSessionObserve;
 
 Const
+  MonitorLiveDelayMs = 50;
+  { Catalogue coalesce. Transcript wakes use MonitorLiveDelayMs and do not slide. }
   MonitorSnapshotDelayMs = 100;
+  { Catalogue backstop for plan, identity, and list notices. Not used for transcript wakes. }
   MonitorSnapshotBackstopMs = 1000;
   { Idle wait. A change sets the wake event; the scheduler does not poll. }
   MonitorSnapshotIdleWaitMs = 60000;
@@ -74,7 +77,9 @@ Type
 
   TMonitorSnapshotSource = Class
   Public
-    Function Fill(Snap: TMonitorSnapshot): Boolean; Virtual; Abstract;
+    Function Fill(Snap: TMonitorSnapshot): Boolean; Virtual;
+    Function FillLive(Snap: TMonitorSnapshot): Boolean; Virtual;
+    Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Virtual;
   End;
 
 Procedure CopyMonitorTurn(Const Turn: TAssistantMonitorTurn; Snap: TMonitorSnapshot);
@@ -92,6 +97,11 @@ Implementation
 Uses
   Classes, SyncObjs, WorkflowLog;
 
+Const
+  { Conversation and task lists ride on session, target, and tasks notices. }
+  CatalogueNotices = [asnPlan, asnIdentity, asnTasks, asnSession, asnTarget];
+  LiveNotices = [asnTranscript, asnPhase, asnMode, asnStatus, asnApproval, asnError, asnSnapshot];
+
 Type
   TSnapshotScheduler = Class(TThread)
   Protected
@@ -104,19 +114,18 @@ Type
     WakeEvent: PRTLEvent;
     Scheduler: TSnapshotScheduler;
     PublishedSnap: TMonitorSnapshot;
-    Dirty: Boolean;
+    LiveDirty, CatalogueDirty: Boolean;
+    LiveOpen, CatalogueOpen: Boolean;
     PendingNotices: Set Of TAssistantSessionNoticeKind;
-    CoalesceOpen: Boolean;
-    FirstDirty, DueAt: QWord;
+    LiveFirst, LiveDue, CatalogueFirst, CatalogueDue: QWord;
     Building: Boolean;
     Stopping: Boolean;
-    Procedure NoteChange;
+    Procedure NoteLive;
+    Procedure NoteCatalogue;
     Procedure Hear(Kind: TAssistantSessionNoticeKind);
     Procedure Wake;
     Function DueWhileLocked: Boolean;
     Function WaitWhileLocked: Integer;
-    Function DueNow: Boolean;
-    Function NextWaitMs: Integer;
     Procedure Build;
     Procedure Publish(Snap: TMonitorSnapshot);
   End;
@@ -140,6 +149,27 @@ Procedure TMonitorSnapshot.Release;
 Begin
   If InterlockedDecrement(FRef) = 0 Then
     Destroy;
+End;
+
+Function TMonitorSnapshotSource.Fill(Snap: TMonitorSnapshot): Boolean;
+Begin
+  If Not Assigned(Snap) Then
+    Exit(False);
+  Result := True;
+End;
+
+Function TMonitorSnapshotSource.FillLive(Snap: TMonitorSnapshot): Boolean;
+Begin
+  Result := Fill(Snap);
+End;
+
+Function TMonitorSnapshotSource.FillCatalogue(Snap: TMonitorSnapshot): Boolean;
+Begin
+  { Do not call Fill. A combined build already ran FillLive, and Fill may wait.
+    Catalogue work is an override. }
+  If Not Assigned(Snap) Then
+    Exit(False);
+  Result := True;
 End;
 
 Function ItemState(Const Block: TAssistantMonitorBlock): String;
@@ -193,29 +223,102 @@ Begin
     End;
 End;
 
-Procedure CopyMonitorTurn(Const Turn: TAssistantMonitorTurn; Snap: TMonitorSnapshot);
+Procedure CopySnapshotContent(Source, Dest: TMonitorSnapshot);
 Var
   Index, ImageIndex: Integer;
 Begin
-  SetLength(Snap.Items, Length(Turn.Blocks));
-  For Index := 0 To High(Turn.Blocks) Do
+  Dest.Available := Source.Available;
+  Dest.Busy := Source.Busy;
+  Dest.Sending := Source.Sending;
+  Dest.PlanRunning := Source.PlanRunning;
+  Dest.SignedIn := Source.SignedIn;
+  Dest.CanSend := Source.CanSend;
+  Dest.CanSteer := Source.CanSteer;
+  Dest.CanStop := Source.CanStop;
+  Dest.CanChangeMode := Source.CanChangeMode;
+  Dest.RemoteApproval := Source.RemoteApproval;
+  Dest.StopPending := Source.StopPending;
+  Dest.Mode := Source.Mode;
+  Dest.Phase := Source.Phase;
+  Dest.StatusText := Source.StatusText;
+  Dest.Activity := Source.Activity;
+  Dest.ActivitySince := Source.ActivitySince;
+  Dest.TurnStartedAt := Source.TurnStartedAt;
+  Dest.ErrorText := Source.ErrorText;
+  Dest.UsageCaption := Source.UsageCaption;
+  Dest.UsageHint := Source.UsageHint;
+  Dest.ElapsedMs := Source.ElapsedMs;
+  Dest.ConversationId := Source.ConversationId;
+  Dest.ConversationTitle := Source.ConversationTitle;
+  Dest.ConversationEtag := Source.ConversationEtag;
+  Dest.TurnCount := Source.TurnCount;
+  Dest.HasLive := Source.HasLive;
+  Dest.LiveTurnId := Source.LiveTurnId;
+  Dest.LiveTurnIndex := Source.LiveTurnIndex;
+  Dest.Prompt := Source.Prompt;
+  Dest.ClientCommandId := Source.ClientCommandId;
+  Dest.LiveRev := Source.LiveRev;
+  Dest.PlanPath := Source.PlanPath;
+  Dest.PlanEtag := Source.PlanEtag;
+  Dest.PlanItem := Source.PlanItem;
+  Dest.PlanTitle := Source.PlanTitle;
+  Dest.PlanRowsJson := Source.PlanRowsJson;
+  Dest.PlanDocument := Source.PlanDocument;
+  Dest.PlanItemRunning := Source.PlanItemRunning;
+  Dest.ListConversations := Source.ListConversations;
+  Dest.ListPlans := Source.ListPlans;
+  Dest.ListTasks := Source.ListTasks;
+  Dest.PlansJson := Source.PlansJson;
+  Dest.TasksJson := Source.TasksJson;
+  Dest.ApprovalActive := Source.ApprovalActive;
+  Dest.ApprovalId := Source.ApprovalId;
+  Dest.ApprovalTool := Source.ApprovalTool;
+  Dest.ApprovalSummary := Source.ApprovalSummary;
+  Dest.ApprovalMode := Source.ApprovalMode;
+  Dest.ApprovalDecisions := Source.ApprovalDecisions;
+  SetLength(Dest.Items, Length(Source.Items));
+  For Index := 0 To High(Source.Items) Do
     Begin
-      Snap.Items[Index].Id := Turn.Blocks[Index].BlockId;
-      Snap.Items[Index].Kind := Turn.Blocks[Index].Kind;
-      Snap.Items[Index].State := ItemState(Turn.Blocks[Index]);
-      Snap.Items[Index].Title := Turn.Blocks[Index].Title;
-      Snap.Items[Index].ToolName := Turn.Blocks[Index].ToolName;
-      Snap.Items[Index].Revision := Turn.Blocks[Index].Revision;
-      Snap.Items[Index].DurationMs := Turn.Blocks[Index].DurationMs;
-      Snap.Items[Index].Body := Turn.Blocks[Index].Body;
-      SetLength(Snap.Items[Index].Images, Length(Turn.Blocks[Index].Images));
-      For ImageIndex := 0 To High(Turn.Blocks[Index].Images) Do
-        Begin
-          Snap.Items[Index].Images[ImageIndex].Id := Turn.Blocks[Index].Images[ImageIndex].Id;
-          Snap.Items[Index].Images[ImageIndex].Name := Turn.Blocks[Index].Images[ImageIndex].Name;
-        End;
+      Dest.Items[Index] := Source.Items[Index];
+      SetLength(Dest.Items[Index].Images, Length(Source.Items[Index].Images));
+      For ImageIndex := 0 To High(Source.Items[Index].Images) Do
+        Dest.Items[Index].Images[ImageIndex] := Source.Items[Index].Images[ImageIndex];
     End;
-  Snap.LiveRev := OutlineRevision(Snap.Items);
+End;
+
+{ Retains each body string under the snapshot lock. Call on the IDE thread. }
+Procedure CopyMonitorTurn(Const Turn: TAssistantMonitorTurn; Snap: TMonitorSnapshot);
+Var
+  Index, ImageIndex: Integer;
+  Locked: Boolean;
+Begin
+  Locked := Assigned(Publisher);
+  If Locked Then
+    EnterCriticalSection(Publisher.Lock);
+  Try
+    SetLength(Snap.Items, Length(Turn.Blocks));
+    For Index := 0 To High(Turn.Blocks) Do
+      Begin
+        Snap.Items[Index].Id := Turn.Blocks[Index].BlockId;
+        Snap.Items[Index].Kind := Turn.Blocks[Index].Kind;
+        Snap.Items[Index].State := ItemState(Turn.Blocks[Index]);
+        Snap.Items[Index].Title := Turn.Blocks[Index].Title;
+        Snap.Items[Index].ToolName := Turn.Blocks[Index].ToolName;
+        Snap.Items[Index].Revision := Turn.Blocks[Index].Revision;
+        Snap.Items[Index].DurationMs := Turn.Blocks[Index].DurationMs;
+        Snap.Items[Index].Body := Turn.Blocks[Index].Body;
+        SetLength(Snap.Items[Index].Images, Length(Turn.Blocks[Index].Images));
+        For ImageIndex := 0 To High(Turn.Blocks[Index].Images) Do
+          Begin
+            Snap.Items[Index].Images[ImageIndex].Id := Turn.Blocks[Index].Images[ImageIndex].Id;
+            Snap.Items[Index].Images[ImageIndex].Name := Turn.Blocks[Index].Images[ImageIndex].Name;
+          End;
+      End;
+    Snap.LiveRev := OutlineRevision(Snap.Items);
+  Finally
+    If Locked Then
+      LeaveCriticalSection(Publisher.Lock);
+  End;
 End;
 
 Function SameImages(Const Left, Right: Array Of TMonitorSnapshotImage): Boolean;
@@ -230,6 +333,7 @@ Begin
       Exit(False);
 End;
 
+{ Revision and length, not the body. A token still differs. A plan-file reread does not. }
 Function SameItems(Const Left, Right: Array Of TMonitorSnapshotItem): Boolean;
 Var
   Index: Integer;
@@ -241,7 +345,7 @@ Begin
     If (Left[Index].Id <> Right[Index].Id) Or (Left[Index].Kind <> Right[Index].Kind) Or
       (Left[Index].State <> Right[Index].State) Or (Left[Index].Title <> Right[Index].Title) Or
       (Left[Index].ToolName <> Right[Index].ToolName) Or (Left[Index].Revision <> Right[Index].Revision) Or
-      (Left[Index].DurationMs <> Right[Index].DurationMs) Or (Left[Index].Body <> Right[Index].Body) Or
+      (Length(Left[Index].Body) <> Length(Right[Index].Body)) Or (Left[Index].DurationMs <> Right[Index].DurationMs) Or
       (Not SameImages(Left[Index].Images, Right[Index].Images)) Then
       Exit(False);
 End;
@@ -284,25 +388,61 @@ Begin
   Snap.ApprovalDecisions := Notice.DecisionsAccepted;
 End;
 
-Procedure TMonitorSnapshotPublisher.NoteChange;
+Procedure SeedFromPublished(Dest: TMonitorSnapshot);
+Begin
+  If Not Assigned(Publisher) Or Not Assigned(Dest) Then
+    Exit;
+  EnterCriticalSection(Publisher.Lock);
+  Try
+    If Assigned(Publisher.PublishedSnap) Then
+      CopySnapshotContent(Publisher.PublishedSnap, Dest);
+  Finally
+    LeaveCriticalSection(Publisher.Lock);
+  End;
+End;
+
+Procedure TMonitorSnapshotPublisher.NoteLive;
+Var
+  NowTick: QWord;
+Begin
+  NowTick := GetTickCount64;
+  EnterCriticalSection(Lock);
+  Try
+    LiveDirty := True;
+    { A copy already running publishes again as soon as it finishes. Do not add another delay. }
+    If Building Then
+      LiveDue := NowTick
+    Else If Not LiveOpen Then
+      Begin
+        LiveOpen := True;
+        LiveFirst := NowTick;
+        LiveDue := NowTick + MonitorLiveDelayMs;
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  RTLEventSetEvent(WakeEvent);
+End;
+
+Procedure TMonitorSnapshotPublisher.NoteCatalogue;
 Var
   NowTick, Soon, Backstop: QWord;
 Begin
   NowTick := GetTickCount64;
   EnterCriticalSection(Lock);
   Try
-    Dirty := True;
-    If Not CoalesceOpen Then
+    CatalogueDirty := True;
+    If Not CatalogueOpen Then
       Begin
-        CoalesceOpen := True;
-        FirstDirty := NowTick;
+        CatalogueOpen := True;
+        CatalogueFirst := NowTick;
       End;
     Soon := NowTick + MonitorSnapshotDelayMs;
-    Backstop := FirstDirty + MonitorSnapshotBackstopMs;
+    Backstop := CatalogueFirst + MonitorSnapshotBackstopMs;
     If Soon < Backstop Then
-      DueAt := Soon
+      CatalogueDue := Soon
     Else
-      DueAt := Backstop;
+      CatalogueDue := Backstop;
   Finally
     LeaveCriticalSection(Lock);
   End;
@@ -317,55 +457,49 @@ Begin
   Finally
     LeaveCriticalSection(Lock);
   End;
-  NoteChange;
+  If Kind In CatalogueNotices Then
+    NoteCatalogue;
+  NoteLive;
 End;
 
 Procedure TMonitorSnapshotPublisher.Wake;
 Begin
-  NoteChange;
+  NoteLive;
 End;
 
 Function TMonitorSnapshotPublisher.DueWhileLocked: Boolean;
+Var
+  NowTick: QWord;
 Begin
-  Result := Dirty And (GetTickCount64 >= DueAt);
+  NowTick := GetTickCount64;
+  Result := (LiveDirty And (NowTick >= LiveDue)) Or (CatalogueDirty And (NowTick >= CatalogueDue));
 End;
 
 Function TMonitorSnapshotPublisher.WaitWhileLocked: Integer;
 Var
   NowTick: QWord;
-Begin
-  If Not Dirty Then
-    Result := MonitorSnapshotIdleWaitMs
-  Else
-    Begin
-      NowTick := GetTickCount64;
-      If NowTick >= DueAt Then
-        Result := 0
-      Else If DueAt - NowTick > 1000 Then
-        Result := 1000
-      Else
-        Result := Integer(DueAt - NowTick);
-    End;
-End;
+  Wait, Candidate: Integer;
 
-Function TMonitorSnapshotPublisher.DueNow: Boolean;
-Begin
-  EnterCriticalSection(Lock);
-  Try
-    Result := DueWhileLocked;
-  Finally
-    LeaveCriticalSection(Lock);
+  Procedure Consider(IsDirty: Boolean; Due: QWord);
+  Begin
+    If Not IsDirty Then
+      Exit;
+    If NowTick >= Due Then
+      Candidate := 0
+    Else If Due - NowTick > 1000 Then
+      Candidate := 1000
+    Else
+      Candidate := Integer(Due - NowTick);
+    If Candidate < Wait Then
+      Wait := Candidate;
   End;
-End;
 
-Function TMonitorSnapshotPublisher.NextWaitMs: Integer;
 Begin
-  EnterCriticalSection(Lock);
-  Try
-    Result := WaitWhileLocked;
-  Finally
-    LeaveCriticalSection(Lock);
-  End;
+  NowTick := GetTickCount64;
+  Wait := MonitorSnapshotIdleWaitMs;
+  Consider(LiveDirty, LiveDue);
+  Consider(CatalogueDirty, CatalogueDue);
+  Result := Wait;
 End;
 
 Procedure TMonitorSnapshotPublisher.Publish(Snap: TMonitorSnapshot);
@@ -395,61 +529,96 @@ Procedure TMonitorSnapshotPublisher.Build;
 Var
   Next, Current: TMonitorSnapshot;
   NextRev: Int64;
+  DoLive, DoCatalogue: Boolean;
+  NowTick: QWord;
 Begin
   If Not Assigned(Source) Or Stopping Then
     Exit;
+  NowTick := GetTickCount64;
+  DoLive := False;
+  DoCatalogue := False;
+  EnterCriticalSection(Lock);
+  Try
+    DoLive := LiveDirty And (NowTick >= LiveDue);
+    DoCatalogue := CatalogueDirty And (NowTick >= CatalogueDue);
+    If DoLive Or DoCatalogue Then
+      Begin
+        If DoLive Then
+          Begin
+            LiveDirty := False;
+            LiveOpen := False;
+          End;
+        If DoCatalogue Then
+          Begin
+            CatalogueDirty := False;
+            CatalogueOpen := False;
+          End;
+        Building := True;
+      End;
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  If Not (DoLive Or DoCatalogue) Then
+    Exit;
   Next := TMonitorSnapshot.Create;
-  EnterCriticalSection(Lock);
   Try
-    Next.Notices := PendingNotices;
-    PendingNotices := [];
-    Dirty := False;
-    CoalesceOpen := False;
-    Building := True;
-  Finally
-    LeaveCriticalSection(Lock);
-  End;
-  Try
-    Source.Fill(Next);
-    ApplyApproval(Next);
-  Except
-    On E: Exception Do
-      Begin
-        WorkflowLogger.Warning('AssistantMonitor', 'snapshot build failed: ' + E.Message);
-        Next.Release;
-        Next := Nil;
+    Try
+      SeedFromPublished(Next);
+      EnterCriticalSection(Lock);
+      Try
+        Next.Notices := PendingNotices;
+        If DoLive Then
+          PendingNotices := PendingNotices - LiveNotices;
+        If DoCatalogue Then
+          PendingNotices := PendingNotices - CatalogueNotices;
+      Finally
+        LeaveCriticalSection(Lock);
       End;
-  End;
-  If Assigned(Next) Then
-    Current := PublishedMonitorSnapshot
-  Else
-    Current := Nil;
-  Try
-    If Assigned(Next) And SameSnapshot(Current, Next) Then
-      Next.Release
-    Else If Assigned(Next) Then
-      Begin
-        EnterCriticalSection(Lock);
-        Try
-          If Assigned(PublishedSnap) Then
-            NextRev := PublishedSnap.Rev + 1
-          Else
-            NextRev := 1;
-        Finally
-          LeaveCriticalSection(Lock);
+      If DoLive Then
+        Source.FillLive(Next);
+      If DoCatalogue Then
+        Source.FillCatalogue(Next);
+      ApplyApproval(Next);
+    Except
+      On E: Exception Do
+        Begin
+          WorkflowLogger.Warning('AssistantMonitor', 'snapshot build failed: ' + E.Message);
+          Next.Release;
+          Next := Nil;
         End;
-        Next.Rev := NextRev;
-        Publish(Next);
-      End;
+    End;
+    If Assigned(Next) Then
+      Current := PublishedMonitorSnapshot
+    Else
+      Current := Nil;
+    Try
+      If Assigned(Next) And SameSnapshot(Current, Next) Then
+        Next.Release
+      Else If Assigned(Next) Then
+        Begin
+          EnterCriticalSection(Lock);
+          Try
+            If Assigned(PublishedSnap) Then
+              NextRev := PublishedSnap.Rev + 1
+            Else
+              NextRev := 1;
+          Finally
+            LeaveCriticalSection(Lock);
+          End;
+          Next.Rev := NextRev;
+          Publish(Next);
+        End;
+    Finally
+      If Assigned(Current) Then
+        Current.Release;
+    End;
   Finally
-    If Assigned(Current) Then
-      Current.Release;
-  End;
-  EnterCriticalSection(Lock);
-  Try
-    Building := False;
-  Finally
-    LeaveCriticalSection(Lock);
+    EnterCriticalSection(Lock);
+    Try
+      Building := False;
+    Finally
+      LeaveCriticalSection(Lock);
+    End;
   End;
 End;
 
@@ -472,6 +641,7 @@ Begin
       End;
       If Terminated Then
         Exit;
+      { The copy runs on the IDE thread. This thread must not read the trace. }
       If WaitMs = 0 Then
         Synchronize(@Publisher.Build)
       Else
@@ -520,7 +690,9 @@ Begin
       Source.Free;
       Exit;
     End;
-  { AnsiString reference counts are atomic only when this is set. }
+  { AnsiString reference counts are atomic only when this is set. The IDE copy
+    retains each body under the snapshot lock so a later encode uses that
+    reference and does not read the trace. }
   IsMultiThread := True;
   Publisher := TMonitorSnapshotPublisher.Create;
   InitCriticalSection(Publisher.Lock);
@@ -530,10 +702,12 @@ Begin
   SetAssistantSessionListener(@Publisher.Hear);
   { Schedule the first snapshot, then publish it once so callers see revision one.
     Further changes stay with the scheduler. A rebuild does not loop on this thread. }
-  Publisher.NoteChange;
+  Publisher.NoteLive;
+  Publisher.NoteCatalogue;
   EnterCriticalSection(Publisher.Lock);
   Try
-    Publisher.DueAt := Publisher.FirstDirty;
+    Publisher.LiveDue := Publisher.LiveFirst;
+    Publisher.CatalogueDue := Publisher.CatalogueFirst;
   Finally
     LeaveCriticalSection(Publisher.Lock);
   End;

@@ -613,7 +613,7 @@ Type
     Procedure FillMonitorIdentity(Out ConversationId, ProjectRoot, Title: String);
     /// Reads a stored turn, or the live turn when TurnIndex is LiveConversationMarker. Does not change the selection.
     Function FillMonitorTurn(TurnIndex: Integer; Out Turn: TAssistantMonitorTurn; Out ErrorText: String): Boolean;
-    { Live turn only. Copies a block body when its length or running flag differs from SentBlocks.
+    { Live turn only. Copies a block body only when its revision differs from SentBlocks.
       A known image keeps its missing flag. A new image is checked once. }
     Function FillMonitorLiveChanges(Const SentBlocks: Array Of TAssistantMonitorBlock; Out Turn: TAssistantMonitorTurn;
       Out ErrorText: String): Boolean;
@@ -8785,9 +8785,9 @@ Var
   Seen: TStringList;
   Known: TAssistantMonitorImage;
 
-  Function SameFace(Const Left: TAssistantMonitorBlock; Const Right: TTraceBlock): Boolean;
+  Function SameRevision(Const Left: TAssistantMonitorBlock; Const Right: TTraceBlock): Boolean;
   Begin
-    Result := (Length(Left.Body) = Length(Right.Body)) And (Left.Running = Right.Running);
+    Result := Left.Revision = Right.Revision;
   End;
 
   Function KnownImage(Const ImageId: String; Out Image: TAssistantMonitorImage): Boolean;
@@ -8845,6 +8845,7 @@ Begin
   If FSending Then
     Turn.DurationMs := CurrentStreamDurationMs;
   Turn.PromptPreview := ShortPreview(Turn.Prompt);
+  Turn.ClientCommandId := LiveClientCommandId;
   SetLength(Turn.Images, 0);
   If Not Assigned(FTrace) Then
     Begin
@@ -8892,7 +8893,7 @@ Begin
           If SentBlocks[J].BlockId = Block.ID Then
             Begin
               Found := True;
-              If SameFace(SentBlocks[J], Block) Then
+              If SameRevision(SentBlocks[J], Block) Then
                 Turn.Blocks[I].Body := SentBlocks[J].Body
               Else
                 Turn.Blocks[I].Body := Block.Body;
