@@ -622,6 +622,8 @@ Type
       Out ErrorText: String): Boolean;
     { Marks a sending turn with one answer block so a live copy has a body to read. }
     Procedure ArmMonitorLiveCopyProbe(Const BlockId, Body: String);
+    { Gives the probe turn's user block one image reference. Call after ArmMonitorLiveCopyProbe. }
+    Procedure ArmMonitorLiveCopyImage(Const ImageId, ImageName: String);
     /// False until the open conversation has been loaded. A phone resume waits for this.
     Function MonitorScreenReady: Boolean;
     /// Copies BuildSections. Does not write the plan file.
@@ -8773,6 +8775,17 @@ Begin
     Trace.Free;
     Seen.Free;
   End;
+End;
+
+Procedure TProjectAssistantForm.ArmMonitorLiveCopyImage(Const ImageId, ImageName: String);
+Var
+  Refs: TTraceImageRefArray;
+Begin
+  SetLength(Refs, 1);
+  Refs[0] := Default(TTraceImageRef);
+  Refs[0].Id := ImageId;
+  Refs[0].Name := ImageName;
+  FTrace.SetUserImageRefs(Refs);
 End;
 
 Procedure TProjectAssistantForm.ArmMonitorLiveCopyProbe(Const BlockId, Body: String);

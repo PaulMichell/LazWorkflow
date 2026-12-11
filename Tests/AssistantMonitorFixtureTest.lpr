@@ -631,6 +631,7 @@ Begin
   End;
   Try
     Check('the live copy does not call the plan hash or the history list', MonitorLiveCopySkippedCatalogue);
+    Check('a live image is checked for presence once across twenty more live copies', MonitorLiveCopyImageChecks(20) = 1);
   Except
     On E: Exception Do
       Check('the live copy does not call the plan hash or the history list (' + E.Message + ')', False);

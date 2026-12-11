@@ -28,9 +28,12 @@ Const
   MonitorSnapshotIdleWaitMs = 60000;
 
 Type
+  { Missing is the display-file check made when the image first appeared. The next live copy hands it back to the
+    form, so the file is not stat'ed again. The codec does not send the pixel size. }
   TMonitorSnapshotImage = Record
     Id: AnsiString;
     Name: AnsiString;
+    Missing: Boolean;
   End;
 
   TMonitorSnapshotItem = Record
@@ -313,6 +316,7 @@ Begin
           Begin
             Snap.Items[Index].Images[ImageIndex].Id := Turn.Blocks[Index].Images[ImageIndex].Id;
             Snap.Items[Index].Images[ImageIndex].Name := Turn.Blocks[Index].Images[ImageIndex].Name;
+            Snap.Items[Index].Images[ImageIndex].Missing := Turn.Blocks[Index].Images[ImageIndex].Missing;
           End;
       End;
     Snap.LiveRev := OutlineRevision(Snap.Items);

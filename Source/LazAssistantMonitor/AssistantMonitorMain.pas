@@ -25,6 +25,8 @@ Function AssistantMonitorListenerRunning: Boolean;
 Function AssistantMonitorStartError: String;
 { One sending live copy. True when it did not hash the plan file or list history. }
 Function MonitorLiveCopySkippedCatalogue: Boolean;
+{ Display-file presence checks made by one live copy of a turn with one image, then Copies more copies. }
+Function MonitorLiveCopyImageChecks(Copies: Integer): Integer;
 
 Implementation
 
@@ -32,7 +34,7 @@ Uses
   Classes, Contnrs, Dialogs, LazFileUtils, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
   AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
   AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost,
-  AssistantMonitorCodec;
+  AssistantMonitorCodec, AssistantImages;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
@@ -130,7 +132,7 @@ Var
   Turn: TAssistantMonitorTurn;
   ErrorText: String;
   Sent: TAssistantMonitorBlockArray;
-  Index: Integer;
+  Index, ImageIndex: Integer;
 Begin
   Result := True;
   Sent := Nil;
@@ -174,6 +176,14 @@ Begin
           Sent[Index].BlockId := String(Snap.Items[Index].Id);
           Sent[Index].Revision := Snap.Items[Index].Revision;
           Sent[Index].Body := String(Snap.Items[Index].Body);
+          { Hand back each image's presence, so the form stats a display file only when the image first appears. }
+          SetLength(Sent[Index].Images, Length(Snap.Items[Index].Images));
+          For ImageIndex := 0 To High(Snap.Items[Index].Images) Do
+            Begin
+              Sent[Index].Images[ImageIndex].Id := String(Snap.Items[Index].Images[ImageIndex].Id);
+              Sent[Index].Images[ImageIndex].Name := String(Snap.Items[Index].Images[ImageIndex].Name);
+              Sent[Index].Images[ImageIndex].Missing := Snap.Items[Index].Images[ImageIndex].Missing;
+            End;
         End;
       If Form.FillMonitorLiveChanges(Sent, Turn, ErrorText) Then
         Begin
@@ -580,6 +590,35 @@ Begin
       History.Free;
     End;
     Result := (AssistantPlanHashCallCount = 1) And (ConversationListHistoryCallCount = 1);
+  Finally
+    Form.Free;
+  End;
+End;
+
+Function MonitorLiveCopyImageChecks(Copies: Integer): Integer;
+Var
+  Form: TProjectAssistantForm;
+  Source: TIdeSnapshotSource;
+  Snap: TMonitorSnapshot;
+  Index: Integer;
+Begin
+  Result := -1;
+  Form := TProjectAssistantForm.Create(Nil);
+  Try
+    Form.ArmMonitorLiveCopyProbe('item-live', 'latest body');
+    Form.ArmMonitorLiveCopyImage('image-live', 'screen.png');
+    Source := TIdeSnapshotSource.Create;
+    Snap := TMonitorSnapshot.Create;
+    Try
+      ResetAssistantImageDisplayPresentCallCount;
+      { The snapshot keeps its items between copies, as the publisher seeds each build from the last one. }
+      For Index := 0 To Copies Do
+        Source.FillLive(Snap);
+      Result := AssistantImageDisplayPresentCallCount;
+    Finally
+      Snap.Release;
+      Source.Free;
+    End;
   Finally
     Form.Free;
   End;

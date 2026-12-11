@@ -101,6 +101,9 @@ Function ReleaseOrphanAssistantImageArchives(Const StoreDirectory: String; Conve
   Out ErrorText: String): Boolean;
 /// True when the display file is a regular file in the live image directory.
 Function AssistantImageDisplayPresent(Const StoreDirectory, ImageId, DisplayPath: String): Boolean;
+/// Calls to AssistantImageDisplayPresent since the last reset. Test hook for the monitor live copy.
+Function AssistantImageDisplayPresentCallCount: Integer;
+Procedure ResetAssistantImageDisplayPresentCallCount;
 /// MIME and pixel size from the still-image header. False when the bytes are not a known still image.
 Function MeasureStillImage(Const Data: TBytes; Out Mime: String; Out Width, Height: Integer): Boolean;
 
@@ -161,6 +164,19 @@ Uses
 Function PathInside(Const Root, Path: String): Boolean; Forward;
 Function ImagePathPrefix(Const ProjectRoot, ImageDirectory: String): String; Forward;
 Function EnsureStoreImages(Const ProjectRoot, StoreDirectory: String; Out Directory, ErrorText: String): Boolean; Forward;
+
+Var
+  DisplayPresentCalls: Integer;
+
+Function AssistantImageDisplayPresentCallCount: Integer;
+Begin
+  Result := DisplayPresentCalls;
+End;
+
+Procedure ResetAssistantImageDisplayPresentCallCount;
+Begin
+  DisplayPresentCalls := 0;
+End;
 
 Type
   TAssistantImageKind = (ikUnknown, ikPng, ikJpeg, ikGif, ikBmp, ikIco, ikXpm, ikTiff, ikPbm, ikPgm, ikPpm, ikWebp,
@@ -2718,6 +2734,7 @@ Var
 Begin
   Result := False;
   Directory := ExcludeTrailingPathDelimiter(StoreImagesDirectory(StoreDirectory));
+  Inc(DisplayPresentCalls);
   If (Directory = '') Or FileIsSymlink(Directory) Or Not DirectoryExistsUTF8(Directory) Then Exit;
   FileName := '';
   If StoredImageFileName(DisplayPath, FileName, ErrorText) And ImageNameAllowed(FileName) Then
