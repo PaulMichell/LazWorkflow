@@ -6761,18 +6761,21 @@ End;
 
 Procedure TProjectAssistantForm.StatusFooterUsageClick(Sender: TObject);
 Var
-  Body: String;
+  Decision: TAccountUsageClick;
+  DialogKind: TMsgDlgType;
 Begin
-  Body := FPlanStatusCaption;
-  If FPlanStatusHint <> '' Then
-    Begin
-      If Body <> '' Then
-        Body := Body + LineEnding + LineEnding;
-      Body := Body + FPlanStatusHint;
-    End;
-  If Trim(Body) = '' Then
-    Body := 'Plan usage has not been reported for this connection yet.';
-  RunAssistantModal(Body, mtInformation, [mbOK], 0);
+  Decision := AccountUsageClick(FActiveConnectionId, FActiveBackend, FAccountApiBase, FPlanStatusCaption,
+    FPlanStatusHint, FAccountUsageAttemptId, Assigned(FAccountUsageWorker) And (Not FAccountUsageWorker.Finished),
+    Assigned(FAccountUsageSlot) And (Not FAccountUsageSlot.IsClosed));
+  If Decision.FollowUp Then
+    FAccountUsageWanted := True;
+  If Decision.StartRead Then
+    StartAccountUsageWorker;
+  If Decision.Warning Then
+    DialogKind := mtWarning
+  Else
+    DialogKind := mtInformation;
+  RunAssistantModal(Decision.Body, DialogKind, [mbOK], 0);
 End;
 
 Procedure TProjectAssistantForm.StatusFooterRightClick(Sender: TObject);

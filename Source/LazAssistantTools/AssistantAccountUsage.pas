@@ -5,7 +5,8 @@ Unit AssistantAccountUsage;
   Size note: exceeds the 1000 line preference. OpenRouter, Codex and Grok
   share one snapshot and one registry; the Grok fetch stays here so the
   credential and HTTP bounds are not copied into a second unit.
-  Reviewed 2026-10: no second service hiding in this file.
+  Reviewed 2026-12-08: the Credits click decision stays beside the caption.
+  It does not query, and no second service was added.
 
   grok is registered. The desktop OAuth token has grok-cli:access, which is
   the credential Grok Build uses for GET /v1/billing?format=credits. That is
@@ -91,6 +92,21 @@ Type
 Function AccountUsageApplies(Const Snapshot: TAccountUsageSnapshot; Const ActiveConnectionId: String): Boolean;
 Function AccountUsageCaption(Const Snapshot: TAccountUsageSnapshot; Const ActiveConnectionId: String): String;
 Function AccountUsageHint(Const Snapshot: TAccountUsageSnapshot; Const ActiveConnectionId: String): String;
+
+Type
+  { Credits click. Does not open a socket, start a process, or read a key. }
+  TAccountUsageClick = Record
+    Warning: Boolean;
+    StartRead: Boolean;
+    FollowUp: Boolean;
+    Body: String;
+  End;
+
+/// False for an unregistered backend and for a custom OpenAI-compatible base. Does not open a socket.
+Function AccountUsageReportsPlan(Const Backend, ApiBase: String): Boolean;
+/// Dialog text and whether the click should start or follow a plan-usage read. Does not query.
+Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, AttemptId: String;
+  WorkerRunning, SlotOpen: Boolean): TAccountUsageClick;
 /// Last known plan summary for this connection, or empty. Not a turn-usage line.
 Function AccountUsagePlanText(Const ConnectionId: String): String;
 /// Caption the status bar shows, then the longer hint. Empty when this connection has no plan figure.
@@ -249,6 +265,71 @@ End;
 Function AccountUsageRegistered(Const BackendId: String): Boolean;
 Begin
   Result := Assigned(FindQuery(BackendId));
+End;
+
+Function AccountUsageReportsPlan(Const Backend, ApiBase: String): Boolean;
+Begin
+  Result := AccountUsageRegistered(Backend);
+  If Result And (Backend = 'openai-compatible') And (ApiBase <> AssistantOpenRouterApiBase) Then
+    Result := False;
+End;
+
+Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, AttemptId: String;
+  WorkerRunning, SlotOpen: Boolean): TAccountUsageClick;
+Var
+  Attempted: Boolean;
+Begin
+  Result.Warning := False;
+  Result.StartRead := False;
+  Result.FollowUp := False;
+  Result.Body := '';
+  { No query, process, or credential read. The form starts the worker after this returns. }
+  If ConnectionId = '' Then
+    Begin
+      Result.Warning := True;
+      Result.Body := 'No connection is active. Choose a connection before reading plan usage.';
+      Exit;
+    End;
+  If Not AccountUsageReportsPlan(Backend, ApiBase) Then
+    Begin
+      Result.Body := 'This connection does not report plan usage.';
+      Exit;
+    End;
+  If Not SlotOpen Then
+    Begin
+      Result.Warning := True;
+      Result.Body := 'Plan usage cannot be read right now.';
+      Exit;
+    End;
+  Attempted := AttemptId = ConnectionId;
+  If WorkerRunning And (Not Attempted) Then
+    Result.FollowUp := True;
+  If (Caption <> '') Or (Hint <> '') Then
+    Begin
+      Result.Body := Caption;
+      If Hint <> '' Then
+        Begin
+          If Result.Body <> '' Then
+            Result.Body := Result.Body + LineEnding + LineEnding;
+          Result.Body := Result.Body + Hint;
+        End;
+      If Not WorkerRunning Then
+        Result.StartRead := True;
+      Exit;
+    End;
+  If WorkerRunning Then
+    Begin
+      Result.Body := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
+        'A read of the active connection is already in progress.';
+      Exit;
+    End;
+  Result.StartRead := True;
+  If Attempted Then
+    Result.Body := 'Plan usage was not returned for this connection.' + LineEnding + LineEnding +
+      'Reading plan usage for the active connection. The Credits item will update when the read finishes.'
+  Else
+    Result.Body := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
+      'Reading plan usage for the active connection. The Credits item will update when the read finishes.';
 End;
 
 Constructor TAccountUsageSlot.Create;
