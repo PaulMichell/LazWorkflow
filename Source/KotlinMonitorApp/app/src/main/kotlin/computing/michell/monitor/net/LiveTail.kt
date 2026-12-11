@@ -35,9 +35,17 @@ data class LiveTailSnapshot(
   }
 }
 
+/** The bytes the phone will claim on the next pulse. Empty until an item is known. */
+data class HeldCursor(val id: String = "", val bytes: Int = 0, val check: String = "") {
+  companion object {
+    val Empty = HeldCursor()
+  }
+}
+
 /** Applies `live.items` text. A suffix appends. A gap replaces, or leaves the
     held body when the pulse sent no text. A mismatched start is not stitched. */
 class LiveTail {
+  private val gate = Any()
   private var epoch = ""
   private var turnId = ""
   private var turnIndex = 0
@@ -47,7 +55,9 @@ class LiveTail {
   private var closedBlocks = emptyList<LiveTailBlock>()
   private val blocks = LinkedHashMap<String, LiveTailBlock>()
 
-  fun clear() {
+  fun clear() = synchronized(gate) { clearUnlocked() }
+
+  private fun clearUnlocked() {
     epoch = ""
     turnId = ""
     turnIndex = 0
@@ -58,7 +68,33 @@ class LiveTail {
     blocks.clear()
   }
 
-  fun apply(json: String): LiveTailSnapshot {
+  /** Running item, including a known id whose body is still empty. */
+  fun heldCursor(): HeldCursor = synchronized(gate) {
+    val running = blocks[runningId] ?: return@synchronized HeldCursor.Empty
+    if (running.id.isEmpty()) return@synchronized HeldCursor.Empty
+    val encoded = running.body.toByteArray(StandardCharsets.UTF_8)
+    val check = if (encoded.size >= 64) monitorHash(encoded, encoded.size - 64, 64) else ""
+    HeldCursor(running.id, encoded.size, check)
+  }
+
+  /** A gap GET. A shorter body must not replace text the pulse already applied. */
+  fun acceptFetch(id: String, body: String, revision: Long, totalBytes: Long): LiveTailSnapshot = synchronized(gate) {
+    val previous = blocks[id] ?: return@synchronized snapshot()
+    if (body.isEmpty() || utf8Size(body) < utf8Size(previous.body)) return@synchronized snapshot()
+    val size = utf8Size(body).toLong()
+    val announced = maxOf(previous.bytes, totalBytes, size)
+    blocks[id] = previous.copy(
+      body = body,
+      bytes = announced,
+      revision = maxOf(previous.revision, revision),
+      gap = size < announced
+    )
+    snapshot()
+  }
+
+  fun apply(json: String): LiveTailSnapshot = synchronized(gate) { applyUnlocked(json) }
+
+  private fun applyUnlocked(json: String): LiveTailSnapshot {
     val root = parseJson(json) ?: return snapshot()
     val nextEpoch = root.text("epoch")
     val freshEpoch = nextEpoch.isNotEmpty() && epoch.isNotEmpty() && nextEpoch != epoch
@@ -128,7 +164,7 @@ class LiveTail {
     return snapshot(freshEpoch)
   }
 
-  fun snapshot(freshEpoch: Boolean = false): LiveTailSnapshot {
+  private fun snapshot(freshEpoch: Boolean = false): LiveTailSnapshot {
     val running = blocks[runningId]
     val gapOpen = freshEpoch || blocks.values.any { block -> block.gap }
     val matches = !freshEpoch && (runningId.isEmpty() || (running != null && !running.gap && utf8Size(running.body) >= running.bytes))

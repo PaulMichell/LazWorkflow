@@ -149,6 +149,38 @@ class MonitorScreenTest {
   }
 
   @Test
+  fun theHostClockIsNotPaintedBesideThePhoneClock() {
+    val engine = FakeEngine()
+    try {
+      val seen = parseMonitorTime(ServerTime)
+      engine.pulse(busy = true, activity = "Thinking…", liveId = null, itemKind = "thinking", seenAt = seen)
+      val ui = engine.project()
+      val phase = linkPhaseOf(ui.linkKind)
+      val doubled = ui.copy(view = ui.view.copy(phase = "Thinking… 1:05 (12:01)"))
+      assertEquals("Thinking… 3:26", screenActivity(doubled, phase, seen, false))
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
+  fun aGapTailPaintsTheRoomBodyWithoutWaitingForANewTurnCount() {
+    val engine = FakeEngine()
+    try {
+      engine.turn("t-live", LiveTurnOutcome, "Explain")
+      val json = tailPulse("", 11, 0, true, "")
+      val tail = LiveTail().apply(json)
+      val first = engine.projectJson(json, tail)
+      assertEquals("", first.live?.blocks?.single()?.body.orEmpty())
+      engine.item("think", "thinking", "running", "Thinking…", "", "Hello world")
+      val second = engine.projectJson(json, tail, first)
+      assertEquals("Hello world", second.live?.blocks?.single()?.body.orEmpty())
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
   fun eachChipStateComesFromTheLinkAndBusy() {
     val engine = FakeEngine()
     try {

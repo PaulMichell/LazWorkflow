@@ -28,6 +28,7 @@ import computing.michell.monitor.net.field
 import computing.michell.monitor.net.int
 import computing.michell.monitor.net.parseJson
 import computing.michell.monitor.net.parseMonitorTime
+import computing.michell.monitor.net.LiveTailBlock
 import computing.michell.monitor.net.LiveTailSnapshot
 import computing.michell.monitor.net.utf8Size
 import computing.michell.monitor.net.parsePulse
@@ -57,7 +58,7 @@ import computing.michell.monitor.ui.model.ideLinkLive
 import computing.michell.monitor.ui.model.idleActivity
 import computing.michell.monitor.ui.model.formatPlanRunElapsed
 import computing.michell.monitor.ui.model.planRunElapsedMs
-import computing.michell.monitor.ui.model.stripPlanRunSuffix
+import computing.michell.monitor.ui.model.activityWord
 
 /** True while the pulse says the host is in a run. The screen ticks this locally. */
 fun screenClockRunning(ui: MonitorUi): Boolean {
@@ -75,7 +76,7 @@ fun screenActivity(ui: MonitorUi, phase: LinkPhase, nowMs: Long, pending: Boolea
     if (pending) return PhaseWaiting
     return idleActivity(ui.view.statusText)
   }
-  val activity = stripPlanRunSuffix(ui.view.phase).ifEmpty { stripPlanRunSuffix(ui.view.statusText) }
+  val activity = activityWord(ui.view.phase).ifEmpty { activityWord(ui.view.statusText) }
   if (activity.isEmpty()) return ""
   return activity + activityClock(ui.activityStartedMs, nowMs)
 }
@@ -170,7 +171,8 @@ fun projectMonitor(
   val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
   val status = pulseStatus(root)
   val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
-  if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous)) {
+  if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
+    !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous)) {
     return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
@@ -209,7 +211,7 @@ fun projectMonitor(
     turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) },
     tail, pulse?.liveTurnId, turns.associate { it.id to it.etag }
   )
-  val live = overlayTail(liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images), tail, pulse, status.mode)
+  val live = overlayTail(liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images), tail, pulse, status.mode, dao)
   val outbox = if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint)
   val displayedTurns = (storedTurns + listOfNotNull(live)).associateBy { it.id }
   val turnsByCommand = turns.filter { it.clientCommandId.isNotEmpty() }.associateBy { it.clientCommandId }
@@ -306,6 +308,19 @@ private fun historyChanged(pulse: computing.michell.monitor.net.PulseView, previ
     pulse.listTasks != previous.listEtagTasks
 }
 
+/** The first pulse can arrive before Room has the turns. A later write must still paint them. */
+private fun storedTurnsGrew(
+  dao: MonitorDao,
+  endpoint: String,
+  conversationId: String,
+  previous: MonitorUi
+): Boolean {
+  if (endpoint.isEmpty() || conversationId.isEmpty()) return false
+  if (previous.conversationId.isNotEmpty() && conversationId != previous.conversationId) return false
+  val stored = dao.countStoredTurns(endpoint, conversationId, LiveTurnOutcome)
+  return stored > previous.turns.count { turn -> !turn.live }
+}
+
 private fun tailBehind(tail: LiveTailSnapshot?, pulse: computing.michell.monitor.net.PulseView?): Boolean {
   if (tail == null || pulse?.liveTurnId.isNullOrEmpty()) return false
   return tail.gapOpen || !tail.matchesRunning
@@ -339,7 +354,7 @@ private fun projectOpenItem(
   val planItem = if (plan == null) previous.planItem else plan.text("item")
   val planRunning = status.planRunning || plan?.bool("running") == true
   val approval = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
-  val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode)
+  val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode, dao)
   val liveCommand = liveCommandId(root)
   val queued = outboxCommandIds(dao, assistantEndpoint)
   val marks = previous.pendingPrompts.filter { mark ->
@@ -376,6 +391,7 @@ private fun projectOpenItem(
     planRunElapsedMs = if (planElapsed >= 0L) planElapsed else if (keepPlanSample) previous.planRunElapsedMs else -1L,
     planRunSampleMs = if (planElapsed >= 0L) seenAtMs else if (keepPlanSample) previous.planRunSampleMs else -1L,
     hostCursor = pulse.rev,
+    conversationId = pulse.conversationId.ifEmpty { previous.conversationId },
     conversationTitle = pulse.conversationTitle.ifEmpty { previous.conversationTitle },
     generation = previous.generation + 1,
     openBehind = tailBehind(tail, pulse),
@@ -443,16 +459,30 @@ private fun keepClosedAnswer(
   return turns + painted
 }
 
+private fun tailNeedsRoom(block: LiveTailBlock): Boolean {
+  if (block.gap) return true
+  if (block.body.isEmpty()) return block.bytes > 0L
+  return utf8Size(block.body).toLong() < block.bytes
+}
+
+/** A gap fetch lands in Room. The fast path must not keep painting the empty tail over it. */
+private fun longerText(tailBody: String, roomBody: String, previousBody: String): String {
+  val held = if (tailBody.isNotEmpty()) tailBody else previousBody
+  return if (utf8Size(roomBody) > utf8Size(held)) roomBody else held
+}
+
 private fun overlayTail(
   room: WireTurn?,
   tail: LiveTailSnapshot?,
   pulse: computing.michell.monitor.net.PulseView?,
-  mode: String
+  mode: String,
+  dao: MonitorDao? = null
 ): WireTurn? {
   if (tail == null || pulse?.liveTurnId.isNullOrEmpty() || tail.turnId != pulse.liveTurnId) return room
   val blocks = tail.blocks.map { block ->
     val old = room?.blocks?.firstOrNull { it.blockId == block.id }
-    val body = if (block.body.isNotEmpty() || old == null) block.body else old.body
+    val stored = if (dao != null && tailNeedsRoom(block)) dao.item(block.id)?.body.orEmpty() else ""
+    val body = longerText(block.body, stored, old?.body.orEmpty())
     WireBlock(
       kind = block.kind.ifEmpty { old?.kind ?: "note" },
       blockId = block.id,

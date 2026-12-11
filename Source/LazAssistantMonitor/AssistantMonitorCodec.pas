@@ -216,9 +216,11 @@ Begin
     Exit(False);
   If PhoneHoldsEnd(Item.Body, Item.Id, HeldId, HeldCheck, HeldBytes) Then
     Exit(False);
-  If (HeldId <> '') And (HeldId = String(Item.Id)) Then
-    Exit(True);
-  Result := Not SeenCurrent(Seen, Item.Id, Item.Revision, Length(Item.Body));
+  { Seen is what the host already wrote, not what the phone applied. A replaced
+    pulse would otherwise hide the text and leave the chat empty. }
+  If Length(Seen) < 0 Then
+    Exit(False);
+  Result := True;
 End;
 
 Function OutlineItem(Const Item: TMonitorSnapshotItem): String;

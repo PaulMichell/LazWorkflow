@@ -120,6 +120,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) {
       session.pulseJson.collect { publish() }
     }
+    viewModelScope.launch(Dispatchers.IO) {
+      session.liveTail.collect { publish() }
+    }
     viewModelScope.launch {
       session.pulseControls.collect { controls ->
         uiState.update { current ->

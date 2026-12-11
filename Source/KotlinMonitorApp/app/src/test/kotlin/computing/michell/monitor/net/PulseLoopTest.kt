@@ -294,6 +294,26 @@ class PulseLoopTest {
   }
 
   @Test
+  fun thePulseRequestCarriesTheHeldCursor() {
+    val server = MockWebServer()
+    server.start()
+    val client = OkHttpClient()
+    try {
+      server.enqueue(MockResponse().setBody(ValidPulse))
+      val base = "http://${server.hostName}:${server.port}/".toHttpUrl()
+      val fetched = requestPulse(client, base, PulseQuery(3, "old", 250, "secret-token", "think", 11, "abcd"))
+      assertTrue(fetched is PulseFetch.Ok)
+      assertEquals(
+        "/v4/pulse?after=3&epoch=old&interval=250&held_id=think&held_bytes=11&held_check=abcd",
+        server.takeRequest().path
+      )
+    } finally {
+      client.dispatcher.executorService.shutdown()
+      server.shutdown()
+    }
+  }
+
+  @Test
   fun disconnectCancelsASilentRequestAndRestartCanPublish() {
     val server = MockWebServer()
     server.start()

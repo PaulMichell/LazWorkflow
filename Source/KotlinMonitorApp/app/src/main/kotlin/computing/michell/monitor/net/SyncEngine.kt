@@ -107,6 +107,9 @@ class SyncEngine(
   /** When false, a scrolled-away reader does not pull item tails. */
   @Volatile var followHead: Boolean = true
 
+  /** Gap item text, so the in-memory tail can paint and claim those bytes on the next pulse. */
+  @Volatile var onLiveBody: (String, String, Long, Long) -> Unit = { _, _, _, _ -> }
+
   @Volatile var planScreenOpen: Boolean = false
     set(value) {
       field = value
@@ -650,7 +653,11 @@ class SyncEngine(
   private fun fetchItem(job: FetchJob): Boolean {
     if (storedLineReady(job.turnId, job.conversationId)) return true
     val row = dao.item(job.itemId)
-    if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) return true
+    if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) {
+      val held = row?.body.orEmpty()
+      if (held.isNotEmpty()) onLiveBody(job.itemId, held, row?.bodyRevision ?: job.itemRevision, row?.byteLength ?: utf8Size(held).toLong())
+      return true
+    }
     val remembered = heldBodies[job.itemId]
     val roomBody = row?.takeIf { it.epoch == job.epoch }?.body.orEmpty()
     val prior = if (remembered != null && utf8Size(remembered) >= utf8Size(roomBody)) remembered else roomBody
@@ -680,6 +687,7 @@ class SyncEngine(
         continue
       }
       inTransaction { applyItem(job, parsed, merged) }
+      onLiveBody(job.itemId, merged, parsed.rev, parsed.totalBytes)
       return true
     }
   }

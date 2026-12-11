@@ -304,10 +304,15 @@ class MonitorSession internal constructor(
     url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?, attempt: Long, newlyClaimed: Boolean
   ) {
     val presented = AtomicReference("")
-    val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
+    val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set), heldCursor = { tailHolder.heldCursor() })
     created.intervalMs = if (pollingAllowed.value) PulseIntervalWatchMs else PulseIntervalDefaultMs
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
+    engine.onLiveBody = { id, body, revision, total ->
+      owned(attempt) {
+        tailState.value = tailHolder.acceptFetch(id, body, revision, total)
+      }
+    }
     val sender = CommandSender(
       database, http.commands, url, endpoint, token,
       onSaveQuestion = { question -> scope.launch { onSaveQuestion(question) } },

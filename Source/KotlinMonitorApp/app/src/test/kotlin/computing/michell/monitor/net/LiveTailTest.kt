@@ -53,6 +53,19 @@ class LiveTailTest {
     assertEquals("held", outline.blocks.single().body)
     assertTrue(outline.matchesRunning)
   }
+
+  @Test
+  fun aFetchFillsAGapAndTheCursorClaimsThoseBytes() {
+    val tail = LiveTail()
+    val waiting = tail.apply(itemPulse("", bytes = 11, start = 0, gap = true))
+    assertTrue(waiting.gapOpen)
+    assertEquals(0, tail.heldCursor().bytes)
+    val filled = tail.acceptFetch("think", "hello world", 2, 11)
+    assertEquals("hello world", filled.blocks.single().body)
+    assertFalse(filled.gapOpen)
+    assertEquals("think", tail.heldCursor().id)
+    assertEquals(11, tail.heldCursor().bytes)
+  }
 }
 
 private fun itemPulse(text: String, bytes: Int, start: Int, gap: Boolean): String {

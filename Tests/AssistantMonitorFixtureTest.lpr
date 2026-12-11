@@ -338,6 +338,14 @@ Begin
     Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', 'turn-old', Seen);
     Check('closed_turn carries the finished turn id', Pos('"closed_turn":"turn-old"', Json) > 0);
     Check('a seen outline omits text', Pos('"bytes":0,"start"', Json) = 0);
+    Snap.Items[1].Body := 'hi';
+    Snap.Items[1].Revision := 7;
+    SetLength(Seen, 1);
+    Seen[0].Id := 'answer';
+    Seen[0].Revision := 7;
+    Seen[0].Bytes := Length(Snap.Items[1].Body);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Seen);
+    Check('a server seen list does not hide text the phone did not claim', Pos('"text":"hi"', Json) > 0);
   Finally
     Snap.Release;
   End;

@@ -14,6 +14,7 @@ const val PairedElsewhereLabel = "Paired elsewhere"
 
 private val ElapsedTail = Regex("""(\d+):(\d{2})(?::(\d{2}))?$""")
 private val PlanRunSuffix = Regex(""" \((\d+):(\d{2})(?::(\d{2}))?\)$""")
+private val EmbeddedClock = Regex(""" \d+:\d{2}(?::\d{2})?$""")
 private val WorkKinds = setOf("thinking", "answer", "tool", "subagent")
 
 fun linkBanner(banner: String): Boolean {
@@ -115,6 +116,9 @@ fun planRunElapsedMs(text: String): Long {
 }
 
 fun stripPlanRunSuffix(text: String): String = text.replace(PlanRunSuffix, "").trim()
+
+/** Progress word only. The host string may already contain the turn clock and the plan total. */
+fun activityWord(text: String): String = stripPlanRunSuffix(text).replace(EmbeddedClock, "").trim()
 
 fun planRunSuffix(startedMs: Long, nowMs: Long): String {
   if (startedMs <= 0L || nowMs < startedMs) return ""

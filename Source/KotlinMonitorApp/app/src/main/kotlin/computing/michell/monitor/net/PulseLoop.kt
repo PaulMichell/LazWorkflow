@@ -66,7 +66,10 @@ data class PulseQuery(
   val after: Long,
   val epoch: String,
   val intervalMs: Long,
-  val token: String
+  val token: String,
+  val heldId: String = "",
+  val heldBytes: Int = 0,
+  val heldCheck: String = ""
 )
 
 data class PulseMessage(
@@ -154,6 +157,7 @@ class VirtualClock(start: Long = 0L) : PulseClock {
 class PulseLoop(
   private val source: PulseSource,
   private val clock: PulseClock = SystemPulseClock(),
+  private val heldCursor: () -> HeldCursor = { HeldCursor.Empty },
   private val roll: () -> Int = { ThreadLocalRandom.current().nextInt(1000) }
 ) : AutoCloseable {
   private val states = MutableStateFlow<LinkState>(LinkState.Stopped)
@@ -297,9 +301,13 @@ class PulseLoop(
         clock.delayUntil(Long.MAX_VALUE) { running || !scope.isActive }
         continue
       }
+      val held = heldCursor()
       val (requestGeneration, seen, query) = synchronized(gate) {
         if (!running) return@synchronized null
-        Triple(generation, nudges, PulseQuery(rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token))
+        Triple(generation, nudges, PulseQuery(
+          rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token,
+          held.id, held.bytes, held.check
+        ))
       } ?: continue
       val requestedAt = System.nanoTime()
       val result = try {
@@ -421,6 +429,13 @@ private fun requestPulse(
     .addQueryParameter("after", query.after.toString())
     .addQueryParameter("epoch", query.epoch)
     .addQueryParameter("interval", query.intervalMs.toString())
+    .apply {
+      if (query.heldId.isNotEmpty()) {
+        addQueryParameter("held_id", query.heldId)
+        addQueryParameter("held_bytes", query.heldBytes.toString())
+        if (query.heldCheck.isNotEmpty()) addQueryParameter("held_check", query.heldCheck)
+      }
+    }
     .build()
   // The desktop can close the HTTP/1.1 socket after answering a pulse.
   val builder = Request.Builder().url(target).header("Connection", "close").get()
