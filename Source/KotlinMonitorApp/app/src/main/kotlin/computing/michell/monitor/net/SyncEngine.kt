@@ -26,6 +26,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 const val LiveTurnOutcome = "live"
+internal const val StoredCopyShorter = "Stored copy is shorter."
 const val DefaultFollowMs = 250L
 const val TurnPageBytes = 512 * 1024
 internal const val TaskCachePath = "\u0000tasks"
@@ -127,6 +128,7 @@ class SyncEngine(
   private val idle = lock.newCondition()
   private val pulses = ArrayDeque<PulseNotice>()
   private val heldBodies = HashMap<String, String>()
+  private val storedShortTries = HashMap<String, Int>()
   private val history = ArrayDeque<String>()
   private val pending = LinkedHashMap<String, FetchJob>()
   private val retries = LinkedHashMap<String, ReadRetry>()
@@ -376,6 +378,11 @@ class SyncEngine(
     if (epochChanged) {
       liveOutlineTurnId = ""
       liveOutlineRev = -1L
+      heldBodies.clear()
+      storedShortTries.clear()
+      heldTail = LiveTailSnapshot.Empty
+      heldTurnId = ""
+      queuedFlush = null
     }
     lock.withLock {
       latestPulse = pulse
@@ -645,7 +652,8 @@ class SyncEngine(
     val row = dao.item(job.itemId)
     if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) return true
     val remembered = heldBodies[job.itemId]
-    val prior = if (remembered != null && utf8Size(remembered) >= utf8Size(row?.body.orEmpty())) remembered else row?.body.orEmpty()
+    val roomBody = row?.takeIf { it.epoch == job.epoch }?.body.orEmpty()
+    val prior = if (remembered != null && utf8Size(remembered) >= utf8Size(roomBody)) remembered else roomBody
     val bytes = prior.toByteArray(Charsets.UTF_8)
     // A matched cursor is enough. A revision jump with that cursor is still a suffix.
     var from = if (job.itemBytes > bytes.size && bytes.size >= TailCheckBytes) bytes.size else 0
@@ -802,6 +810,17 @@ class SyncEngine(
       finishStoredTurn(turnId, job.conversationId)
       return
     }
+    val held = frozenTailBytes(turnId)
+    val stored = parsed.items.sumOf { utf8Size(it.body.orEmpty()) }
+    if (held > 0 && stored < held) {
+      val tries = (storedShortTries[turnId] ?: 0) + 1
+      storedShortTries[turnId] = tries
+      if (tries < 2) return
+      keepFrozenTail(turnId, job, parsed.etag)
+      finishStoredTurn(turnId, job.conversationId)
+      return
+    }
+    storedShortTries.remove(turnId)
     ensureConversation(job.conversationId)
     dao.deleteItemsForTurn(turnId)
     saveTurn(TurnRow(
@@ -826,6 +845,45 @@ class SyncEngine(
   private fun finishStoredTurn(turnId: String, conversationId: String) {
     if (awaitingStored[turnId]?.conversationId == conversationId) awaitingStored.remove(turnId)
     if (watchingLive?.id == turnId && watchingLive?.conversationId == conversationId) watchingLive = null
+  }
+
+  private fun frozenBlocks(turnId: String): List<LiveTailBlock> {
+    if (queuedFlush?.turnId == turnId) return queuedFlush?.tail?.blocks.orEmpty()
+    if (heldTail.closedTurnId == turnId && heldTail.closedBlocks.isNotEmpty()) return heldTail.closedBlocks
+    if (heldTail.turnId == turnId) return heldTail.blocks
+    return emptyList()
+  }
+
+  private fun frozenTailBytes(turnId: String): Int = frozenBlocks(turnId).sumOf { utf8Size(it.body) }
+
+  /** The stored line was short twice. Keep the words already read and say so quietly. */
+  private fun keepFrozenTail(turnId: String, job: FetchJob, etag: String) {
+    val blocks = frozenBlocks(turnId)
+    ensureConversation(job.conversationId)
+    ensureTurn(turnId, job.conversationId, job.turnIndex, "")
+    val existing = dao.turn(turnId) ?: return
+    saveTurn(existing.copy(etag = etag, outcome = "", errorText = StoredCopyShorter))
+    val roomBytes = dao.items(turnId).sumOf { utf8Size(it.body) }
+    val held = blocks.sumOf { utf8Size(it.body) }
+    if (held == 0 || roomBytes >= held) return
+    dao.deleteItemsForTurn(turnId)
+    blocks.forEachIndexed { index, block ->
+      if (block.body.isEmpty()) return@forEachIndexed
+      dao.replaceItem(ItemRow(
+        id = block.id,
+        turnId = turnId,
+        ordinal = index,
+        kind = block.kind.ifEmpty { "note" },
+        state = block.state.ifEmpty { "done" },
+        title = block.title,
+        toolName = block.toolName,
+        body = block.body,
+        revision = block.revision,
+        epoch = job.epoch,
+        byteLength = utf8Size(block.body).toLong(),
+        bodyRevision = block.revision
+      ))
+    }
   }
 
   private fun applyTurnPage(job: FetchJob, body: String) {

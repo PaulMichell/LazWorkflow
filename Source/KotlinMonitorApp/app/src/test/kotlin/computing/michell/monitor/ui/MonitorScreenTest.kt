@@ -196,11 +196,45 @@ class MonitorScreenTest {
       engine.close()
     }
   }
+
+  @Test
+  fun aClosedTurnKeepsTheTailUntilRoomIsAtLeastAsLong() {
+    val engine = FakeEngine()
+    try {
+      engine.turn("t-live", "ok", "Explain")
+      engine.item("think", "thinking", "done", "Thinking…", "", "Hi")
+      val tail = LiveTail()
+      tail.apply(tailPulse("Hello", 5, 0, false, "3.2"))
+      val frozen = tail.apply(closedPulse())
+      val kept = projectMonitor(
+        engine.dao(), closedPulse(), LinkState.Connected(1L), 1L, true,
+        MonitorUi(showThinking = true), tail = frozen
+      )
+      assertTrue(shownBodies(kept).contains("Hello"))
+      engine.item("think", "thinking", "done", "Thinking…", "", "Hello there")
+      val swapped = projectMonitor(
+        engine.dao(), closedPulse(), LinkState.Connected(1L), 1L, true,
+        MonitorUi(showThinking = true), tail = frozen
+      )
+      assertTrue(shownBodies(swapped).contains("Hello there"))
+      assertFalse(shownBodies(swapped).contains("Hello") && !shownBodies(swapped).contains("Hello there"))
+    } finally {
+      engine.close()
+    }
+  }
 }
 
 private const val ServerTime = "2026-11-24T10:15:02.120Z"
 private const val ActivitySince = "2026-11-24T10:11:36.004Z"
 private const val Endpoint = "10.0.0.8:56122"
+
+private fun closedPulse(): String {
+  return """{"epoch":"epoch","rev":10,"status":{"available":true,"busy":false,"sending":false,"plan_running":false,"mode":"build","phase":"tool","status_text":"Ready","activity":"Ready","can_send":true},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":null,"closed_turn":"t-live","plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":"3.2"},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":null}"""
+}
+
+private fun shownBodies(ui: MonitorUi): List<String> {
+  return conversationRows(ui.turns, ui.live, false, true, true).mapNotNull { it.block?.body }.filter { it.isNotEmpty() }
+}
 
 private fun tailPulse(text: String, bytes: Int, start: Int, gap: Boolean, item: String): String {
   return """{"epoch":"epoch","rev":9,"status":{"available":true,"busy":false,"sending":false,"plan_running":false,"mode":"build","phase":"tool","status_text":"Ready","activity":"Thinking…","can_send":true,"can_steer":false,"can_stop":false},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":{"turn_id":"t-live","turn_index":1,"rev":2,"item":{"id":"think","kind":"thinking","state":"running","rev":2,"bytes":$bytes},"items":[{"id":"think","kind":"thinking","state":"running","title":"Thinking…","revision":2,"bytes":$bytes,"start":$start,"text":"$text","gap":$gap,"more":false}]},"plan":{"path":"Documents/Plan.md","etag":"p","running":false,"item":"$item"},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":null}"""
@@ -272,6 +306,8 @@ private class FakeEngine {
   fun close() {
     database.close()
   }
+
+  fun dao(): MonitorDao = dao
 
   private fun turnIdFor(kind: String): String {
     return if (kind == "image") "t-pic" else "t-tool"

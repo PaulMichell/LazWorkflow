@@ -29,6 +29,7 @@ import computing.michell.monitor.net.int
 import computing.michell.monitor.net.parseJson
 import computing.michell.monitor.net.parseMonitorTime
 import computing.michell.monitor.net.LiveTailSnapshot
+import computing.michell.monitor.net.utf8Size
 import computing.michell.monitor.net.parsePulse
 import computing.michell.monitor.net.promptConversation
 import computing.michell.monitor.net.text
@@ -204,7 +205,10 @@ fun projectMonitor(
     if (pulsePath.isNotEmpty() && pulsePath == previous.planPath) previous.selectedPlan else -1,
     if (pulsePath.isEmpty()) "" else plan?.documentText.orEmpty()
   )
-  val storedTurns = turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) }
+  val storedTurns = keepClosedAnswer(
+    turns.filter { it.id != liveId }.map { row -> wireTurn(row, dao.items(row.id), images, false) },
+    tail, pulse?.liveTurnId, turns.associate { it.id to it.etag }
+  )
   val live = overlayTail(liveTurn(turns.firstOrNull { it.id == liveId }, liveId, pulse?.liveTurnIndex ?: 0, status.mode, dao, images), tail, pulse, status.mode)
   val outbox = if (assistantEndpoint.isEmpty()) dao.outbox() else dao.outboxForAssistant(assistantEndpoint)
   val displayedTurns = (storedTurns + listOfNotNull(live)).associateBy { it.id }
@@ -338,6 +342,7 @@ private fun projectOpenItem(
     (previous.planRunning || previous.view.planRunning)
   return previous.copy(
     view = wireView(status, null, pulse.planPath.ifEmpty { previous.planPath }).copy(planTitle = previous.view.planTitle),
+    turns = keepClosedAnswer(previous.turns, tail, pulse.liveTurnId),
     live = live,
     planRunning = planRunning,
     planItem = planItem.ifEmpty { previous.planItem },
@@ -366,6 +371,60 @@ private fun projectOpenItem(
     listEtagTasks = pulse.listTasks,
     reachedLive = kind == MonitorLink.Connected
   )
+}
+
+/** Keep the closed answer on screen until Room has an etag and at least as much text. */
+private fun keepClosedAnswer(
+  turns: List<WireTurn>,
+  tail: LiveTailSnapshot?,
+  liveTurnId: String?,
+  etags: Map<String, String> = emptyMap()
+): List<WireTurn> {
+  if (tail == null) return turns
+  val closedId = when {
+    tail.closedTurnId.isNotEmpty() && tail.closedTurnId != liveTurnId -> tail.closedTurnId
+    tail.frozen && tail.turnId.isNotEmpty() && tail.turnId != liveTurnId -> tail.turnId
+    else -> return turns
+  }
+  val blocks = if (tail.closedTurnId == closedId && tail.closedBlocks.isNotEmpty()) tail.closedBlocks else tail.blocks
+  if (blocks.isEmpty() || blocks.all { it.body.isEmpty() }) return turns
+  val held = blocks.sumOf { utf8Size(it.body) }
+  val index = turns.indexOfFirst { it.id == closedId }
+  val existing = if (index >= 0) turns[index] else null
+  val roomBytes = blocks.sumOf { block ->
+    utf8Size(existing?.blocks?.firstOrNull { it.blockId == block.id }?.body.orEmpty())
+  }
+  if (etags[closedId].orEmpty().isNotEmpty() && roomBytes >= held) return turns
+  val note = existing?.errorText.orEmpty()
+  val paintedBlocks = blocks.map { block ->
+    val old = existing?.blocks?.firstOrNull { it.blockId == block.id }
+    WireBlock(
+      kind = block.kind.ifEmpty { old?.kind ?: "note" },
+      blockId = block.id,
+      title = block.title.ifEmpty { old?.title.orEmpty() },
+      toolName = block.toolName.ifEmpty { old?.toolName.orEmpty() },
+      toolId = old?.toolId.orEmpty(),
+      body = block.body.ifEmpty { old?.body.orEmpty() },
+      running = false,
+      ok = !block.state.equals("failed", ignoreCase = true),
+      durationMs = old?.durationMs ?: 0,
+      images = old?.images ?: emptyList(),
+      revision = block.revision.toInt()
+    )
+  } + if (note.isEmpty()) emptyList() else listOf(WireBlock("note", "", "", "", "", note, false, true, 0, emptyList()))
+  val painted = WireTurn(
+    turnIndex = existing?.turnIndex ?: tail.turnIndex,
+    id = closedId,
+    mode = existing?.mode.orEmpty(),
+    createdAt = existing?.createdAt.orEmpty(),
+    promptPreview = existing?.promptPreview.orEmpty(),
+    errorText = note,
+    prompt = existing?.prompt.orEmpty(),
+    live = false,
+    blocks = paintedBlocks
+  )
+  if (index >= 0) return turns.toMutableList().also { it[index] = painted }
+  return turns + painted
 }
 
 private fun overlayTail(

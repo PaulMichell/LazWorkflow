@@ -31,6 +31,19 @@ class LiveTailTest {
   }
 
   @Test
+  fun aClosedTurnKeepsTheTailAndANewEpochDoesNotAppend() {
+    val tail = LiveTail()
+    tail.apply("""{"epoch":"e1","live":{"turn_id":"t","turn_index":1,"item":{"id":"think"},"items":[{"id":"think","kind":"thinking","state":"running","bytes":5,"start":0,"text":"hello","gap":false}]}}""")
+    val frozen = tail.apply("""{"epoch":"e1","closed_turn":"t","live":null}""")
+    assertTrue(frozen.frozen)
+    assertEquals("hello", frozen.closedBlocks.single().body)
+    val restarted = tail.apply("""{"epoch":"e2","live":{"turn_id":"t2","turn_index":1,"item":{"id":"think"},"items":[{"id":"think","kind":"thinking","state":"running","bytes":11,"start":5,"text":" world","gap":false}]}}""")
+    assertEquals("", restarted.blocks.single().body)
+    assertTrue(restarted.gapOpen)
+    assertEquals("", restarted.closedTurnId)
+  }
+
+  @Test
   fun anOutlineKeepsTheHeldBody() {
     val tail = LiveTail()
     tail.apply(itemPulse("held", bytes = 4, start = 0, gap = false))
