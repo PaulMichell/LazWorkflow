@@ -401,6 +401,20 @@ Begin
   CheckText(Backend + ' first click body', Click.Body, Expected);
 End;
 
+Procedure CheckInFlightRead(Const Backend, ApiBase: String);
+Var
+  Click: TAccountUsageClick;
+  Expected: String;
+Begin
+  Expected := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
+    'A read of the active connection is already in progress.';
+  Click := AccountUsageClick('conn-1', Backend, ApiBase, '', '', 'conn-1', True, True);
+  Check(Backend + ' in-flight read is information', Not Click.Warning);
+  Check(Backend + ' in-flight read does not start another', Not Click.StartRead);
+  Check(Backend + ' in-flight read does not follow up', Not Click.FollowUp);
+  CheckText(Backend + ' in-flight read body', Click.Body, Expected);
+End;
+
 Procedure TestUsageClickRead;
 Var
   Click: TAccountUsageClick;
@@ -409,12 +423,9 @@ Begin
   CheckFirstRead('grok', '');
   CheckFirstRead('codex', '');
   CheckFirstRead('openai-compatible', AssistantOpenRouterApiBase);
-  Expected := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
-    'A read of the active connection is already in progress.';
-  Click := AccountUsageClick('conn-1', 'grok', '', '', '', 'conn-1', True, True);
-  Check('in-flight read does not start another', Not Click.StartRead);
-  Check('matching attempt does not follow up', Not Click.FollowUp);
-  CheckText('in-flight read body', Click.Body, Expected);
+  CheckInFlightRead('grok', '');
+  CheckInFlightRead('codex', '');
+  CheckInFlightRead('openai-compatible', AssistantOpenRouterApiBase);
   Click := AccountUsageClick('conn-1', 'codex', '', '', '', 'other-id', True, True);
   Check('other attempt follows up', Click.FollowUp);
   Check('other attempt does not start a second read', Not Click.StartRead);
