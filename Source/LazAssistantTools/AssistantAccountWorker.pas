@@ -169,7 +169,11 @@ Begin
       If Terminated Then
         Exit;
       QueryOk := QueryWindowAccountUsage(Connection, RuntimePath, ProfileDir, Snapshot, ErrorText);
-      If Assigned(Slot) And Not Terminated And Not CodexAccountUsageCancelled Then
+      { A Grok session pauses the Codex app-server for the whole window. That pause must not drop the
+        billing figure, or the status item stays on the Credits placeholder. A paused Codex read is still
+        discarded so an unknown result cannot wipe a figure. }
+      If Assigned(Slot) And (Not Terminated) And
+        ((Connection.Backend <> 'codex') Or (Not CodexAccountUsageCancelled)) Then
         If Slot.StoreResult(Snapshot, QueryOk) Then
           WorkflowLogger.Warning('ProjectAssistant', 'Account usage query failed.');
     Except

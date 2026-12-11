@@ -146,7 +146,8 @@ Procedure Seam_SyncCodexUsageIdle(Form: TProjectAssistantForm);
 Begin
   With Form Do
     Begin
-    { A plan run or an open turn must not pause the credit read. The reader is not the live turn client. }
+    { A plan run or an open turn must not pause the credit read. The reader is not the live turn client.
+      False for every other backend: that pauses only the Codex app-server, not the Grok billing store. }
     SetCodexAccountUsageIdle(FActiveBackend = 'codex');
     End;
 End;

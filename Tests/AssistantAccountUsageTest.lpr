@@ -12,7 +12,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, DateUtils, AssistantConnections, AssistantAccountUsage, AssistantAccountWorker, GrokOAuth;
+  Interfaces, Classes, SysUtils, DateUtils, AssistantConnections, AssistantAccountUsage, AssistantAccountWorker,
+  AssistantCodexUsage, GrokOAuth;
 
 Var
   FailCount: Integer;
@@ -328,6 +329,60 @@ Begin
   End;
 End;
 
+Function FixturePlanUsage(Connection: TAssistantConnection; Const RuntimePath, ProfileDir: String;
+  Out Snapshot: TAccountUsageSnapshot; Out ErrorText: String): Boolean;
+Begin
+  ClearAccountUsageSnapshot(Snapshot);
+  ErrorText := '';
+  Result := True;
+  If Not Assigned(Connection) Then
+    Exit;
+  Snapshot.ConnectionId := Connection.Id;
+  Snapshot.Known := True;
+  Snapshot.Caption := 'Credits used: 12%';
+  Snapshot.Hint := 'Weekly limit: 12%';
+  Snapshot.FetchedAt := Now;
+End;
+
+Procedure TestPausedCodexDoesNotDropOtherFigures;
+Var
+  Worker: TAccountUsageWorker;
+  Slot: TAccountUsageSlot;
+Begin
+  CancelCodexAccountUsage;
+  Check('Codex reader pause is set', CodexAccountUsageCancelled);
+  Slot := TAccountUsageSlot.Create;
+  Try
+    Slot.SetActive('grok-1');
+    RegisterAccountUsageQuery('grok', @FixturePlanUsage);
+    Worker := TAccountUsageWorker.CreateForProject(Slot, 'grok-1', 'grok', '', '', '', '', '', '', '', '', '');
+    Try
+      Worker.Start;
+      Worker.WaitFor;
+      Check('Grok figure is stored while the Codex reader is paused', Worker.QueryOk And
+        (AccountUsageCaption(Slot.ReadSnapshot, 'grok-1') = 'Credits used: 12%'));
+      Check('stored Grok figure is published for the footer',
+        Pos('Credits used: 12%', AccountUsageSettingsText('grok-1')) > 0);
+    Finally
+      Worker.Free;
+    End;
+    Slot.SetActive('codex-1');
+    RegisterAccountUsageQuery('codex', @FixturePlanUsage);
+    Worker := TAccountUsageWorker.CreateForProject(Slot, 'codex-1', 'codex', '', '', '', '', '', '', '', 'runtime', 'profile');
+    Try
+      Worker.Start;
+      Worker.WaitFor;
+      Check('paused Codex read does not replace the figure', Worker.QueryOk And (Worker.Snapshot.Caption = 'Credits used: 12%') And
+        (AccountUsageCaption(Slot.ReadSnapshot, 'codex-1') = ''));
+    Finally
+      Worker.Free;
+    End;
+  Finally
+    Slot.Release;
+    SetCodexAccountUsageIdle(False);
+  End;
+End;
+
 Procedure TestFooterChoice;
 Var
   Snapshot: TAccountUsageSnapshot;
@@ -553,6 +608,7 @@ Begin
     SetAccountUsageCompatibleTransport(Nil, Nil);
   End;
   TestWorkerRequests;
+  TestPausedCodexDoesNotDropOtherFigures;
   If FailCount = 0 Then
     Begin
       WriteLn('All AssistantAccountUsage tests passed.');
