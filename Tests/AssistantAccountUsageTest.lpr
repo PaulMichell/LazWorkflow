@@ -355,6 +355,38 @@ Begin
   Check('empty connection decision does not call transport', TransportCalls = 0);
 End;
 
+Procedure CheckDoesNotReport(Const Title, Backend, ApiBase: String);
+Var
+  Click: TAccountUsageClick;
+Begin
+  Check(Title + ' is not a plan report', Not AccountUsageReportsPlan(Backend, ApiBase));
+  { A stored caption and a running worker must not turn this into a query or a not-yet message. }
+  Click := AccountUsageClick('conn-1', Backend, ApiBase, 'Credits used: 25%', 'Weekly limit', 'conn-1', True, True);
+  Check(Title + ' is information', Not Click.Warning);
+  Check(Title + ' does not start a read', Not Click.StartRead);
+  Check(Title + ' does not follow up', Not Click.FollowUp);
+  CheckText(Title + ' message', Click.Body, 'This connection does not report plan usage.');
+  Check(Title + ' does not say the figure is pending', Pos('not been reported', Click.Body) = 0);
+End;
+
+Procedure TestCannotReportClick;
+Var
+  Click: TAccountUsageClick;
+Begin
+  CheckDoesNotReport('claude', 'claude', '');
+  CheckDoesNotReport('custom compatible base', 'openai-compatible', 'https://example.invalid/v1');
+  Check('openrouter can report plan usage', AccountUsageReportsPlan('openai-compatible', AssistantOpenRouterApiBase));
+  Check('grok can report plan usage', AccountUsageReportsPlan('grok', ''));
+  Check('codex can report plan usage', AccountUsageReportsPlan('codex', ''));
+  Click := AccountUsageClick('conn-1', 'grok', '', 'Credits used: 25%', 'Weekly limit', 'conn-1', True, False);
+  Check('closed slot warns', Click.Warning);
+  Check('closed slot does not start a read', Not Click.StartRead);
+  Check('closed slot does not follow up', Not Click.FollowUp);
+  CheckText('closed slot message', Click.Body, 'Plan usage cannot be read right now.');
+  Check('closed slot does not claim a read started', Pos('Reading plan usage', Click.Body) = 0);
+  Check('cannot-report decision does not call transport', TransportCalls = 0);
+End;
+
 Begin
   FailCount := 0;
   TransportCalls := 0;
@@ -366,6 +398,7 @@ Begin
     TestGrokBilling;
     TestFooterChoice;
     TestNoConnectionClick;
+    TestCannotReportClick;
     Check('fixture never called transport', TransportCalls = 0);
   Finally
     SetAccountUsageCompatibleTransport(Nil, Nil);
