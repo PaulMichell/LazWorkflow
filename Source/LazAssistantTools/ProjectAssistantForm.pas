@@ -8558,7 +8558,7 @@ Begin
       If Pct >= 95 Then
         View.ContextText := View.ContextText + ' ⚠';
     End;
-  { Same caption and hint the desktop Credits click shows. Empty when this connection has no figure. }
+  { Plan figure only. Empty until a read stores a caption. Not the Credits click dialog. }
   ClearAccountUsageSnapshot(SlotItem);
   If Assigned(FAccountUsageSlot) Then
     SlotItem := FAccountUsageSlot.ReadSnapshot;

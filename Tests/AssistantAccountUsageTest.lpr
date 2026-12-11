@@ -446,6 +446,38 @@ Begin
   Check('read decision does not call transport', TransportCalls = 0);
 End;
 
+Procedure TestFooterAfterRead;
+Var
+  Empty, Kept, Fresh: TAccountUsageSnapshot;
+  Decision: TAccountUsageClick;
+  NowTime: TDateTime;
+Begin
+  ClearAccountUsageSnapshot(Empty);
+  Empty.ConnectionId := 'conn-1';
+  NowTime := EncodeDate(2026, 12, 8) + EncodeTime(12, 0, 0, 0);
+  Kept := AccountUsageKeepOnFailure(Empty, 'conn-1', NowTime);
+  Check('failed first read clears the figure', (Not Kept.Known) And (Kept.Caption = '') And (Kept.Hint = ''));
+  Check('failed first read leaves the footer caption empty', AccountUsageCaption(Kept, 'conn-1') = '');
+  Check('failed first read leaves the phone caption empty', AccountUsageHint(Kept, 'conn-1') = '');
+  Decision := AccountUsageClick('conn-1', 'grok', '', '', '', '', False, True);
+  Check('progress sentence stays in the dialog', Pos('Reading plan usage', Decision.Body) > 0);
+  Check('progress sentence is not a footer caption', AccountUsageCaption(Kept, 'conn-1') <> Decision.Body);
+  Check('progress ellipsis is not a footer caption', Pos('Reading…', AccountUsageCaption(Kept, 'conn-1')) = 0);
+  ClearAccountUsageSnapshot(Fresh);
+  Fresh.Known := True;
+  Fresh.ConnectionId := 'conn-1';
+  Fresh.Caption := 'Credits used: 25%';
+  Fresh.Hint := 'Weekly limit';
+  Fresh.FetchedAt := NowTime;
+  Check('later read replaces the empty label', AccountUsageCaption(Fresh, 'conn-1') = 'Credits used: 25%');
+  Kept := AccountUsageKeepOnFailure(Fresh, 'conn-1', NowTime + EncodeTime(0, 1, 0, 0));
+  Check('recent failed refresh keeps the figure', Kept.Known And (Kept.Caption = 'Credits used: 25%') And
+    (Kept.Hint = 'Could not refresh account usage.'));
+  Check('kept figure is the phone caption', AccountUsageCaption(Kept, 'conn-1') = 'Credits used: 25%');
+  Check('kept hint is not a progress sentence', Pos('Reading', AccountUsageHint(Kept, 'conn-1')) = 0);
+  Check('footer test does not call transport', TransportCalls = 0);
+End;
+
 Begin
   FailCount := 0;
   TransportCalls := 0;
@@ -459,6 +491,7 @@ Begin
     TestNoConnectionClick;
     TestCannotReportClick;
     TestUsageClickRead;
+    TestFooterAfterRead;
     Check('fixture never called transport', TransportCalls = 0);
   Finally
     SetAccountUsageCompatibleTransport(Nil, Nil);
