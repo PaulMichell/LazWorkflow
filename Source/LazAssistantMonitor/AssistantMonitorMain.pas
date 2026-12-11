@@ -152,7 +152,7 @@ Begin
       Snap.CanStop := View.CanStop;
       Snap.CanChangeMode := View.CanChangeMode;
       Snap.RemoteApproval := View.RemoteApproval;
-      Snap.StopPending := View.Sending And Form.FUserCancelled;
+      Snap.StopPending := View.Sending And Form.MonitorStopRequested;
       Snap.Mode := View.Mode;
       Snap.Phase := View.Phase;
       Snap.StatusText := View.StatusText;
@@ -169,7 +169,7 @@ Begin
       Snap.PlanItemRunning := View.PlanRunning;
       Snap.PlanItem := '';
       If View.PlanRunning Then
-        Snap.PlanItem := Form.FBuildWorkSectionTitle;
+        Snap.PlanItem := Form.MonitorPlanItemTitle;
       SetLength(Sent, Length(Snap.Items));
       For Index := 0 To High(Snap.Items) Do
         Begin

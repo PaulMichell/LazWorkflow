@@ -688,6 +688,10 @@ Type
     /// Raises the modal depth around a dialog. A nil listener does not skip the counter.
     Function RunAssistantModal(Const Msg: String; DlgType: TMsgDlgType; Buttons: TMsgDlgButtons; HelpCtx: Longint): Integer;
     Function RunAssistantModal(Const QueryCaption, Prompt: String; Var Value: String): Boolean;
+    /// True after the user asks to stop the turn, until the stop is handled.
+    Property MonitorStopRequested: Boolean Read FUserCancelled;
+    /// Title of the plan item the Build run is working on. Empty when none is set.
+    Property MonitorPlanItemTitle: String Read FBuildWorkSectionTitle;
   End;
 
 Function ClassifyFormFault(Form: TProjectAssistantForm; Origin: TAssistantFaultOrigin; Const Area: String;
