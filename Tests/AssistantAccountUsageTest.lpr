@@ -387,6 +387,65 @@ Begin
   Check('cannot-report decision does not call transport', TransportCalls = 0);
 End;
 
+Procedure CheckFirstRead(Const Backend, ApiBase: String);
+Var
+  Click: TAccountUsageClick;
+  Expected: String;
+Begin
+  Expected := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
+    'Reading plan usage for the active connection. The Credits item will update when the read finishes.';
+  Click := AccountUsageClick('conn-1', Backend, ApiBase, '', '', '', False, True);
+  Check(Backend + ' first click is information', Not Click.Warning);
+  Check(Backend + ' first click starts a read', Click.StartRead);
+  Check(Backend + ' first click does not follow up', Not Click.FollowUp);
+  CheckText(Backend + ' first click body', Click.Body, Expected);
+End;
+
+Procedure TestUsageClickRead;
+Var
+  Click: TAccountUsageClick;
+  Figure, Expected: String;
+Begin
+  CheckFirstRead('grok', '');
+  CheckFirstRead('codex', '');
+  CheckFirstRead('openai-compatible', AssistantOpenRouterApiBase);
+  Expected := 'Plan usage has not been reported for this connection yet.' + LineEnding + LineEnding +
+    'A read of the active connection is already in progress.';
+  Click := AccountUsageClick('conn-1', 'grok', '', '', '', 'conn-1', True, True);
+  Check('in-flight read does not start another', Not Click.StartRead);
+  Check('matching attempt does not follow up', Not Click.FollowUp);
+  CheckText('in-flight read body', Click.Body, Expected);
+  Click := AccountUsageClick('conn-1', 'codex', '', '', '', 'other-id', True, True);
+  Check('other attempt follows up', Click.FollowUp);
+  Check('other attempt does not start a second read', Not Click.StartRead);
+  Expected := 'Plan usage was not returned for this connection.' + LineEnding + LineEnding +
+    'Reading plan usage for the active connection. The Credits item will update when the read finishes.';
+  Click := AccountUsageClick('conn-1', 'openai-compatible', AssistantOpenRouterApiBase, '', '', 'conn-1', False, True);
+  Check('missed read retries', Click.StartRead);
+  Check('missed read does not follow up', Not Click.FollowUp);
+  Check('missed read does not say not yet', Pos('not been reported', Click.Body) = 0);
+  CheckText('missed read body', Click.Body, Expected);
+  Figure := 'Credits used: 25%' + LineEnding + LineEnding + 'Weekly limit';
+  Click := AccountUsageClick('conn-1', 'grok', '', 'Credits used: 25%', 'Weekly limit', '', False, True);
+  Check('known figure refreshes', Click.StartRead);
+  Check('known figure does not follow up', Not Click.FollowUp);
+  CheckText('known figure body', Click.Body, Figure);
+  Check('known figure does not say refreshing', Pos('Refreshing', Click.Body) = 0);
+  Click := AccountUsageClick('conn-1', 'grok', '', '72% left', '', '', False, True);
+  CheckText('caption without a hint', Click.Body, '72% left');
+  Click := AccountUsageClick('conn-1', 'grok', '', '', 'Weekly limit', '', False, True);
+  CheckText('hint without a caption', Click.Body, 'Weekly limit');
+  Click := AccountUsageClick('conn-1', 'grok', '', 'Credits used: 25%', 'Weekly limit', 'conn-1', True, True);
+  Check('in-flight known figure does not refresh', Not Click.StartRead);
+  Check('in-flight known figure does not follow up', Not Click.FollowUp);
+  CheckText('in-flight known figure body', Click.Body, Figure);
+  Click := AccountUsageClick('conn-1', 'grok', '', 'Credits used: 25%', 'Weekly limit', 'old-id', True, True);
+  Check('stale in-flight figure follows up', Click.FollowUp);
+  Check('stale in-flight figure does not start a second read', Not Click.StartRead);
+  CheckText('stale in-flight figure body', Click.Body, Figure);
+  Check('read decision does not call transport', TransportCalls = 0);
+End;
+
 Begin
   FailCount := 0;
   TransportCalls := 0;
@@ -399,6 +458,7 @@ Begin
     TestFooterChoice;
     TestNoConnectionClick;
     TestCannotReportClick;
+    TestUsageClickRead;
     Check('fixture never called transport', TransportCalls = 0);
   Finally
     SetAccountUsageCompatibleTransport(Nil, Nil);
