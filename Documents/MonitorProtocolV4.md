@@ -43,21 +43,34 @@ Conversation lists, turns and the plan send `ETag` and honour `If-None-Match` wi
 
 ## 2. The pulse
 
-`GET /v4/pulse?after=<rev>&epoch=<epoch>&interval=<ms>` is a long poll. The desktop answers at once if its epoch
-differs or its rev is above `after`. Otherwise it waits until a change arrives, or for 10 seconds, and then answers
-with the current pulse. A waiting request blocks on an event the snapshot publisher signals. It does not poll.
+`GET /v4/pulse?after=<rev>&epoch=<epoch>&interval=<ms>` is a long poll. Optional `held_id`, `held_bytes` and
+`held_check` say which live item the phone already holds, and the hash of the 64 bytes before that point. Absent
+means the phone has no tail. The desktop answers at once if its epoch differs or its rev is above `after`.
+Otherwise it waits until a change arrives, or for 10 seconds, and then answers with the current pulse. A waiting
+request blocks on an event the snapshot publisher signals. It does not poll.
 
-`interval` is the shortest gap the phone wants between answers. It is clamped to 150–10,000 ms and defaults to 250.
-The host holds a change back until that long after its previous answer. The phone treats a link as down after 20
-seconds with no answer. The host holds one pulse wait for the session. A second wait from the same token replaces
-the first. A different token is not answered. The wake event is reset under the lock before the wait, so a change
-that arrives as the waiter goes to sleep is not lost. `stop_pending` is answered on the transition only.
+`interval` is the shortest gap the phone wants between answers. It is clamped to 50–10,000 ms and defaults to 250.
+A watching phone asks for 50. Background stays on its slower interval, up to the 10 second cap. The host holds a
+change back until that long after its previous answer, so a token flood is one response. A stop transition still
+answers at once. The phone treats a link as down after 20 seconds with no answer. The host holds one pulse wait
+for the session. A second wait from the same token replaces the first. A different token is not answered. The wake
+event is reset under the lock before the wait, so a change that arrives as the waiter goes to sleep is not lost.
+`stop_pending` is answered on the transition only.
 
 `live.rev` changes when an item appears, closes, or changes. It is not only the maximum item revision.
-`live` is null when no turn is running. `approval` is null when nothing is waiting. The phone shows the activity
-clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally. `stop_pending` stays
-true until a priority stop has run on the IDE thread. See `pulse-live.json`, `pulse-idle.json` and
-`pulse-sending.json`.
+`live.item` is the running-item summary and carries no text, so a pulse with nothing new still parses.
+`live.items` is one object per live block: `id`, `kind`, `state`, `title`, `tool_name`, `revision` and `bytes`.
+The running item is first. A dirty block also has `start`, `text`, `more` and `gap`. At most 16 KiB of text is
+sent. If `held_id` matches and the 64 bytes before `held_bytes` still hash to `held_check`, and the body grew,
+`text` is the suffix and `start` is the UTF-8 boundary at or before `held_bytes`. `more` is true only when the
+cap cut that suffix. Otherwise `gap` is true and `start` is 0. A body that fits is sent whole. A body that does
+not fit has empty `text`, and the phone uses `GET /v4/items`. A tail is never stitched onto a mismatched prefix.
+An outline-only entry omits `text`. A new tool card with an empty body is still listed.
+`live` is null when no turn is sending. `closed_turn` is the turn id on the transition from a live turn to no
+live turn, once per transition, and null otherwise. `approval` is null when nothing is waiting. The phone shows
+the activity clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally.
+`stop_pending` stays true until a priority stop has run on the IDE thread. See `pulse-live.json`,
+`pulse-idle.json` and `pulse-sending.json`.
 
 ## 3. Reads, images and commands
 

@@ -15,12 +15,26 @@ Interface
 Uses
   Classes, AssistantMonitorSnapshot;
 
+Const
+  MonitorPulseTextCap = 16384;
+
+Type
+  TMonitorPulseSeen = Record
+    Id: AnsiString;
+    Revision: QWord;
+    Bytes: Integer;
+  End;
+  TMonitorPulseSeenArray = Array Of TMonitorPulseSeen;
+
 Function MonitorJsonQuote(Const Value: String): String;
 Function MonitorErrorJson(Const Reason, MessageText: String): String;
 Function MonitorDoneJson(Const State, TurnId: String): String;
 Function MonitorPairJson(Const Token, HostName, Fingerprint: String): String;
 Function MonitorHelloJson(Const Epoch: String; Rev: Int64; Capabilities: TStrings): String;
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean = False): String;
+Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String;
+  Const Seen: TMonitorPulseSeenArray): String;
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;
 Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Const RowsJson: String): String;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
@@ -36,6 +50,11 @@ Implementation
 
 Uses
   SysUtils;
+
+Const
+  { Same FNV-1a 64 as AssistantPlanHashFold, so a pulse check matches ServeItem. }
+  PulseHashBasis = UInt64(14695981039346656037);
+  PulseHashPrime = UInt64(1099511628211);
 
 Function MonitorJsonQuote(Const Value: String): String;
 Var
@@ -102,19 +121,207 @@ Begin
   Result := '{"epoch":' + MonitorJsonQuote(Epoch) + ',"rev":' + IntToStr(Rev) + ',"capabilities":[' + List + ']}';
 End;
 
-Function LiveJson(Snap: TMonitorSnapshot): String;
+Function PulseHashRange(Const Text: AnsiString; StartAt, Count: Integer): String;
 Var
-  Index, Chosen: Integer;
+  Hash: UInt64;
+  Index: Integer;
+Begin
+  Hash := PulseHashBasis;
+  If (Count > 0) And (StartAt >= 1) And (StartAt + Count - 1 <= Length(Text)) Then
+    Begin
+      {$PUSH}{$Q-}{$R-}
+      For Index := 0 To Count - 1 Do
+        Begin
+          Hash := Hash Xor Ord(Text[StartAt + Index]);
+          Hash := Hash * PulseHashPrime;
+        End;
+      {$POP}
+    End;
+  Result := LowerCase(IntToHex(Hash, 16));
+End;
+
+{ Same retreat as ServeItem. Offset is 0-based. }
+Function PulseUtf8Start(Const Text: AnsiString; Offset: Integer): Integer;
+Begin
+  Result := Offset;
+  If Result < 0 Then
+    Exit(0);
+  If Result >= Length(Text) Then
+    Exit(Length(Text));
+  While (Result > 0) And ((Ord(Text[Result + 1]) And $C0) = $80) Do
+    Dec(Result);
+End;
+
+Function Utf8Prefix(Const Text: AnsiString; MaxBytes: Integer): AnsiString;
+Var
+  Count, Lead, Need: Integer;
+Begin
+  If MaxBytes >= Length(Text) Then
+    Exit(Text);
+  Count := MaxBytes;
+  If Count < 0 Then
+    Count := 0;
+  While (Count > 0) And ((Ord(Text[Count]) And $C0) = $80) Do
+    Dec(Count);
+  If Count > 0 Then
+    Begin
+      Lead := Ord(Text[Count]);
+      If Lead >= $F0 Then
+        Need := 4
+      Else If Lead >= $E0 Then
+        Need := 3
+      Else If Lead >= $C0 Then
+        Need := 2
+      Else
+        Need := 1;
+      If Count + Need - 1 > MaxBytes Then
+        Dec(Count);
+    End;
+  Result := Copy(Text, 1, Count);
+End;
+
+Function SeenCurrent(Const Seen: TMonitorPulseSeenArray; Const Id: AnsiString; Revision: QWord; Bytes: Integer): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := False;
+  For Index := 0 To High(Seen) Do
+    If (Seen[Index].Id = Id) And (Seen[Index].Revision = Revision) And (Seen[Index].Bytes = Bytes) Then
+      Exit(True);
+End;
+
+Function PhoneHoldsEnd(Const Body: AnsiString; Const ItemId, HeldId, HeldCheck: String; HeldBytes: Integer): Boolean;
+Begin
+  Result := (HeldId <> '') And (HeldId = String(ItemId)) And (HeldBytes = Length(Body)) And (HeldBytes >= 64) And
+    (HeldCheck <> '') And SameText(PulseHashRange(Body, HeldBytes - 63, 64), HeldCheck);
+End;
+
+Function HeldGrew(Const Body: AnsiString; Const ItemId, HeldId, HeldCheck: String; HeldBytes: Integer;
+  Out StartAt: Integer): Boolean;
+Begin
+  Result := False;
+  StartAt := 0;
+  If (HeldId = '') Or (HeldId <> String(ItemId)) Or (HeldBytes < 64) Or (HeldBytes >= Length(Body)) Or (HeldCheck = '') Then
+    Exit;
+  If Not SameText(PulseHashRange(Body, HeldBytes - 63, 64), HeldCheck) Then
+    Exit;
+  StartAt := PulseUtf8Start(Body, HeldBytes);
+  Result := True;
+End;
+
+Function ItemNeedsText(Const Item: TMonitorSnapshotItem; Const HeldId, HeldCheck: String; HeldBytes: Integer;
+  Const Seen: TMonitorPulseSeenArray): Boolean;
+Begin
+  If Length(Item.Body) = 0 Then
+    Exit(False);
+  If PhoneHoldsEnd(Item.Body, Item.Id, HeldId, HeldCheck, HeldBytes) Then
+    Exit(False);
+  If (HeldId <> '') And (HeldId = String(Item.Id)) Then
+    Exit(True);
+  Result := Not SeenCurrent(Seen, Item.Id, Item.Revision, Length(Item.Body));
+End;
+
+Function OutlineItem(Const Item: TMonitorSnapshotItem): String;
+Begin
+  Result := '{"id":' + MonitorJsonQuote(String(Item.Id)) +
+    ',"kind":' + MonitorJsonQuote(String(Item.Kind)) +
+    ',"state":' + MonitorJsonQuote(String(Item.State)) +
+    ',"title":' + MonitorJsonQuote(String(Item.Title)) +
+    ',"tool_name":' + MonitorJsonQuote(String(Item.ToolName)) +
+    ',"revision":' + IntToStr(Item.Revision) +
+    ',"bytes":' + IntToStr(Length(Item.Body));
+End;
+
+Function DirtyItem(Const Item: TMonitorSnapshotItem; Const HeldId, HeldCheck: String; HeldBytes: Integer;
+  Var Budget: Integer): String;
+Var
+  StartAt: Integer;
+  Piece: AnsiString;
+  More, Gap: Boolean;
+Begin
+  Result := OutlineItem(Item);
+  If HeldGrew(Item.Body, Item.Id, HeldId, HeldCheck, HeldBytes, StartAt) Then
+    Begin
+      Gap := False;
+      Piece := Copy(Item.Body, StartAt + 1, MaxInt);
+      If Length(Piece) > Budget Then
+        Begin
+          Piece := Utf8Prefix(Piece, Budget);
+          More := True;
+        End
+      Else
+        More := False;
+      Budget := Budget - Length(Piece);
+    End
+  Else
+    Begin
+      Gap := True;
+      StartAt := 0;
+      More := False;
+      If (Length(Item.Body) <= Budget) And (Length(Item.Body) <= MonitorPulseTextCap) Then
+        Begin
+          Piece := Item.Body;
+          Budget := Budget - Length(Piece);
+        End
+      Else
+        Piece := '';
+    End;
+  Result := Result + ',"start":' + IntToStr(StartAt) + ',"text":' + MonitorJsonQuote(String(Piece)) +
+    ',"more":' + BoolText(More) + ',"gap":' + BoolText(Gap) + '}';
+End;
+
+Function RunningIndex(Snap: TMonitorSnapshot): Integer;
+Var
+  Index: Integer;
+Begin
+  Result := -1;
+  For Index := 0 To High(Snap.Items) Do
+    If Snap.Items[Index].State = 'running' Then
+      Result := Index;
+  If (Result < 0) And (Length(Snap.Items) > 0) Then
+    Result := High(Snap.Items);
+End;
+
+Function ItemsJson(Snap: TMonitorSnapshot; Const HeldId, HeldCheck: String; HeldBytes: Integer;
+  Const Seen: TMonitorPulseSeenArray): String;
+Var
+  Chosen, Index, Budget: Integer;
+  Listed: String;
+
+  Procedure AppendItem(ItemIndex: Integer);
+  Var
+    One: String;
+  Begin
+    If ItemNeedsText(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Seen) Then
+      One := DirtyItem(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Budget)
+    Else
+      One := OutlineItem(Snap.Items[ItemIndex]) + '}';
+    If Listed <> '' Then
+      Listed := Listed + ',';
+    Listed := Listed + One;
+  End;
+
+Begin
+  Listed := '';
+  Budget := MonitorPulseTextCap;
+  Chosen := RunningIndex(Snap);
+  If Chosen >= 0 Then
+    AppendItem(Chosen);
+  For Index := 0 To High(Snap.Items) Do
+    If Index <> Chosen Then
+      AppendItem(Index);
+  Result := '[' + Listed + ']';
+End;
+
+Function LiveJson(Snap: TMonitorSnapshot; Const HeldId, HeldCheck: String; HeldBytes: Integer;
+  Const Seen: TMonitorPulseSeenArray): String;
+Var
+  Chosen: Integer;
   Item: String;
 Begin
   If Not Assigned(Snap) Or (Not Snap.HasLive) Or (Not Snap.Sending) Or (Snap.LiveTurnId = '') Then
     Exit('null');
-  Chosen := -1;
-  For Index := 0 To High(Snap.Items) Do
-    If Snap.Items[Index].State = 'running' Then
-      Chosen := Index;
-  If (Chosen < 0) And (Length(Snap.Items) > 0) Then
-    Chosen := High(Snap.Items);
+  Chosen := RunningIndex(Snap);
   If Chosen < 0 Then
     Item := 'null'
   Else
@@ -126,13 +333,31 @@ Begin
   Result := '{"turn_id":' + MonitorJsonQuote(String(Snap.LiveTurnId)) +
     ',"turn_index":' + IntToStr(Snap.LiveTurnIndex) +
     ',"rev":' + IntToStr(Snap.LiveRev) +
-    ',"item":' + Item + '}';
+    ',"item":' + Item +
+    ',"items":' + ItemsJson(Snap, HeldId, HeldCheck, HeldBytes, Seen) + '}';
+End;
+
+Function ClosedTurnJson(Const ClosedTurn: String): String;
+Begin
+  If ClosedTurn = '' Then
+    Result := 'null'
+  Else
+    Result := MonitorJsonQuote(ClosedTurn);
 End;
 
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean = False): String;
-Var
-  Status, Conversation, Plan, Lists, Approval: String;
 Begin
+  Result := MonitorPulseJson(Snap, Epoch, ServerTime, NilStopPending, '', 0, '', '', Nil);
+End;
+
+Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String;
+  Const Seen: TMonitorPulseSeenArray): String;
+Var
+  Status, Conversation, Plan, Lists, Approval, Live, Closed: String;
+Begin
+  Live := LiveJson(Snap, HeldId, HeldCheck, HeldBytes, Seen);
+  Closed := ClosedTurnJson(ClosedTurn);
   If Assigned(Snap) Then
     Begin
       Status := '{"available":' + BoolText(Snap.Available) + ',"busy":' + BoolText(Snap.Busy) +
@@ -178,11 +403,13 @@ Begin
     End;
   Result := '{"epoch":' + MonitorJsonQuote(Epoch) + ',"rev":' + IntToStr(0) + ',"server_time":' +
     MonitorJsonQuote(ServerTime) + ',"status":' + Status + ',"conversation":' + Conversation +
-    ',"live":' + LiveJson(Snap) + ',"plan":' + Plan + ',"lists":' + Lists + ',"approval":' + Approval + '}';
+    ',"live":' + Live + ',"closed_turn":' + Closed + ',"plan":' + Plan + ',"lists":' + Lists +
+    ',"approval":' + Approval + '}';
   If Assigned(Snap) Then
     Result := '{"epoch":' + MonitorJsonQuote(Epoch) + ',"rev":' + IntToStr(Snap.Rev) + ',"server_time":' +
       MonitorJsonQuote(ServerTime) + ',"status":' + Status + ',"conversation":' + Conversation +
-      ',"live":' + LiveJson(Snap) + ',"plan":' + Plan + ',"lists":' + Lists + ',"approval":' + Approval + '}';
+      ',"live":' + Live + ',"closed_turn":' + Closed + ',"plan":' + Plan + ',"lists":' + Lists +
+      ',"approval":' + Approval + '}';
 End;
 
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;

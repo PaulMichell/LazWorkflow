@@ -20,7 +20,7 @@ Var
 
 Type
   TFakeSource = Class(TMonitorSnapshotSource)
-    Text: String;
+    Text, LiveId: String;
     Function Fill(Snap: TMonitorSnapshot): Boolean; Override;
   End;
 
@@ -64,8 +64,17 @@ Function TFakeSource.Fill(Snap: TMonitorSnapshot): Boolean;
 Begin
   Snap.Available := True;
   Snap.StatusText := Text;
-  Snap.Sending := False;
-  Snap.HasLive := False;
+  Snap.Sending := LiveId <> '';
+  Snap.HasLive := LiveId <> '';
+  Snap.LiveTurnId := LiveId;
+  If LiveId <> '' Then
+    Begin
+      SetLength(Snap.Items, 1);
+      Snap.Items[0].Id := 'item';
+      Snap.Items[0].Kind := 'answer';
+      Snap.Items[0].State := 'running';
+      Snap.Items[0].Body := Text;
+    End;
   Result := True;
 End;
 
@@ -514,6 +523,32 @@ Begin
   ResetMonitorPulseClients;
 End;
 
+Procedure TestClosedTurnOnce;
+Var
+  Source: TFakeSource;
+  Status: Integer;
+  First, Second, Third: String;
+Begin
+  ResetMonitorPulseClients;
+  Source := TFakeSource.Create;
+  Source.Text := 'hello';
+  Source.LiveId := 'turn-a';
+  StartMonitorSnapshot(Source);
+  SetMonitorPulseEpoch('epoch-a');
+  ServeMonitorPulse('close', 'epoch-a', 0, 50, Status, First);
+  Check('a live pulse has no closed turn', (Status = 200) And (Pos('"closed_turn":null', First) > 0) And
+    (Pos('"turn_id":"turn-a"', First) > 0));
+  Source.LiveId := '';
+  Publish(Source, 'done', MonitorSnapshotRev);
+  ServeMonitorPulse('close', 'epoch-a', 0, 50, Status, Second);
+  Check('the transition names the closed turn once', (Status = 200) And (Pos('"closed_turn":"turn-a"', Second) > 0) And
+    (Pos('"live":null', Second) > 0));
+  ServeMonitorPulse('close', 'epoch-a', 0, 50, Status, Third);
+  Check('a later pulse does not repeat the closed turn', (Status = 200) And (Pos('"closed_turn":null', Third) > 0));
+  StopMonitorSnapshot;
+  ResetMonitorPulseClients;
+End;
+
 Begin
   FailCount := 0;
   TestHeldRequestWakes;
@@ -524,6 +559,7 @@ Begin
   TestSecondWaitReplacesFirst;
   TestThirdPhoneIsNotAnswered;
   TestQuietTimeout;
+  TestClosedTurnOnce;
   If FailCount = 0 Then
     WriteLn('AssistantMonitorPulseTest passed')
   Else

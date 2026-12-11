@@ -369,7 +369,10 @@ Begin
     Begin
       ServeMonitorPulse(BearerToken(ARequest), QueryValue(ARequest.URI, 'epoch'),
         StrToInt64Def(QueryValue(ARequest.URI, 'after'), 0),
-        StrToIntDef(QueryValue(ARequest.URI, 'interval'), -1), PulseStatus, PulseBody);
+        StrToIntDef(QueryValue(ARequest.URI, 'interval'), -1),
+        QueryValue(ARequest.URI, 'held_id'),
+        StrToIntDef(QueryValue(ARequest.URI, 'held_bytes'), 0),
+        QueryValue(ARequest.URI, 'held_check'), PulseStatus, PulseBody);
       AResponse.Code := PulseStatus;
       AResponse.ContentType := 'application/json; charset=utf-8';
       AResponse.Content := PulseBody;

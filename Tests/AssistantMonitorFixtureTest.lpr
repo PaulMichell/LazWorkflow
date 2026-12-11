@@ -242,10 +242,84 @@ Begin
     LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'plan-document.json')) > 0);
 End;
 
+Function TailHash(Const Body: AnsiString; Bytes: Integer): String;
+Var
+  Hash: UInt64;
+  Index: Integer;
+Begin
+  Hash := UInt64(14695981039346656037);
+  {$PUSH}{$Q-}{$R-}
+  For Index := Bytes - 63 To Bytes Do
+    Begin
+      Hash := Hash Xor Ord(Body[Index]);
+      Hash := Hash * UInt64(1099511628211);
+    End;
+  {$POP}
+  Result := LowerCase(IntToHex(Hash, 16));
+End;
+
+Procedure TestPulseTail;
+Var
+  Snap: TMonitorSnapshot;
+  Body, Prefix, Json: String;
+  Seen: TMonitorPulseSeenArray;
+Begin
+  Snap := TMonitorSnapshot.Create;
+  Try
+    Snap.Rev := 3;
+    Snap.Available := True;
+    Snap.Sending := True;
+    Snap.HasLive := True;
+    Snap.LiveTurnId := 'turn-1';
+    Snap.LiveTurnIndex := 1;
+    Snap.LiveRev := 2;
+    SetLength(Snap.Items, 2);
+    Snap.Items[0].Id := 'tool';
+    Snap.Items[0].Kind := 'tool';
+    Snap.Items[0].State := 'done';
+    Snap.Items[0].Title := 'build';
+    Snap.Items[0].ToolName := 'run_compile';
+    Snap.Items[0].Revision := 1;
+    Snap.Items[1].Id := 'answer';
+    Snap.Items[1].Kind := 'answer';
+    Snap.Items[1].State := 'running';
+    Snap.Items[1].Title := 'Reply';
+    Snap.Items[1].Revision := 4;
+    Prefix := StringOfChar('a', 70);
+    Snap.Items[1].Body := Prefix + 'XYZ';
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64,
+      TailHash(Snap.Items[1].Body, 64), '', Nil);
+    Check('running item is listed first', Pos('"items":[{"id":"answer"', Json) > 0);
+    Check('a matched cursor sends the suffix', Pos('"text":"aaaaaaXYZ","more":false,"gap":false', Json) > 0);
+    Check('a matched cursor does not resend the prefix', Pos('"text":"' + Prefix, Json) = 0);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '', Nil);
+    Check('a mismatched cursor does not send a tail window', Pos('"text":"aaaaaaXYZ"', Json) = 0);
+    Check('a mismatched cursor that fits sends the whole body', Pos('"start":0,"text":"' + Prefix + 'XYZ"', Json) > 0);
+    Check('a mismatched cursor sets gap', Pos('"gap":true', Json) > 0);
+    Check('an empty tool card is listed without text', Pos('"id":"tool","kind":"tool","state":"done","title":"build",' +
+      '"tool_name":"run_compile","revision":1,"bytes":0}', Json) > 0);
+    Snap.Items[1].Body := StringOfChar('b', MonitorPulseTextCap + 100);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z');
+    Check('a body over 16 KiB is not sent as a window', Pos('"text":"bbbb', Json) = 0);
+    Check('an oversized body leaves text empty', Pos('"text":"","more":false,"gap":true', Json) > 0);
+    SetLength(Seen, 1);
+    Seen[0].Id := 'tool';
+    Seen[0].Revision := 1;
+    Seen[0].Bytes := 0;
+    Snap.Items[1].Body := 'hi';
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', 'turn-old', Seen);
+    Check('closed_turn carries the finished turn id', Pos('"closed_turn":"turn-old"', Json) > 0);
+    Check('a seen outline omits text', Pos('"bytes":0,"start"', Json) = 0);
+  Finally
+    Snap.Release;
+  End;
+End;
+
 Begin
   FailCount := 0;
   WriteMode := (ParamCount >= 1) And (ParamStr(1) = '--write');
   CheckAll;
+  TestPulseTail;
   If FailCount = 0 Then
     WriteLn('All monitor fixture checks passed.')
   Else

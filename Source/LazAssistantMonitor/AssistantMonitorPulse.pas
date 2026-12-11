@@ -21,7 +21,7 @@ Uses
 Const
   MonitorPulseMaxWaitMs = 10000;
   MonitorPulseIntervalDefault = 250;
-  MonitorPulseIntervalMin = 150;
+  MonitorPulseIntervalMin = 50;
   MonitorPulseIntervalMax = 10000;
 
 Procedure SetMonitorPulseEpoch(Const Epoch: String);
@@ -33,6 +33,8 @@ Function MonitorPulseWaiting(Const Token: String): Integer;
 Procedure ResetMonitorPulseClients;
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Out Status: Integer; Out Body: String);
+Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Out Status: Integer; Out Body: String);
 
 Implementation
 
@@ -53,6 +55,9 @@ Type
     LastAnswer: QWord;
     HasAnswer: Boolean;
     ToldStop: Boolean;
+    LastLiveTurnId: String;
+    ClosedTold: Boolean;
+    Seen: TMonitorPulseSeenArray;
   End;
 
 Var
@@ -193,11 +198,6 @@ Begin
   Result := Integer(WaitMs);
 End;
 
-Procedure AddJsonBool(Obj: TJSONObject; Const Name: String; Value: Boolean);
-Begin
-  Obj.Add(Name, Value);
-End;
-
 Function PulseServerTime: String;
 Var
   Utc: TDateTime;
@@ -221,53 +221,99 @@ Begin
   End;
 End;
 
-Procedure AddLive(Root: TJSONObject; Snap: TMonitorSnapshot);
-Var
-  Live, Item: TJSONObject;
-  Index, Chosen: Integer;
+Procedure ClearClientTail;
 Begin
-  If Not (Snap.HasLive And Snap.Sending And (Snap.LiveTurnId <> '')) Then
-    Begin
-      Root.Add('live', TJSONNull.Create);
-      Exit;
-    End;
-  Live := TJSONObject.Create;
-  Live.Add('turn_id', String(Snap.LiveTurnId));
-  Live.Add('turn_index', Snap.LiveTurnIndex);
-  Live.Add('rev', Snap.LiveRev);
-  Chosen := -1;
-  For Index := 0 To High(Snap.Items) Do
-    If Snap.Items[Index].State = 'running' Then
-      Chosen := Index;
-  If (Chosen < 0) And (Length(Snap.Items) > 0) Then
-    Chosen := High(Snap.Items);
-  If Chosen < 0 Then
-    Live.Add('item', TJSONNull.Create)
-  Else
-    Begin
-      Item := TJSONObject.Create;
-      Item.Add('id', String(Snap.Items[Chosen].Id));
-      Item.Add('kind', String(Snap.Items[Chosen].Kind));
-      Item.Add('state', String(Snap.Items[Chosen].State));
-      Item.Add('rev', Snap.Items[Chosen].Revision);
-      Item.Add('bytes', Length(Snap.Items[Chosen].Body));
-      Live.Add('item', Item);
-    End;
-  Root.Add('live', Live);
+  If Not Assigned(SessionClient) Then
+    Exit;
+  SessionClient.LastLiveTurnId := '';
+  SessionClient.ClosedTold := False;
+  SetLength(SessionClient.Seen, 0);
 End;
 
-Function BuildPulseBody(Const Epoch: String): String;
+Function TakeClosedTurn(Snap: TMonitorSnapshot): String;
+Var
+  LiveId: String;
+Begin
+  Result := '';
+  If Not Assigned(SessionClient) Then
+    Exit;
+  LiveId := '';
+  If Assigned(Snap) And Snap.HasLive And Snap.Sending And (Snap.LiveTurnId <> '') Then
+    LiveId := String(Snap.LiveTurnId);
+  If LiveId <> '' Then
+    Begin
+      SessionClient.LastLiveTurnId := LiveId;
+      SessionClient.ClosedTold := False;
+      Exit;
+    End;
+  If (SessionClient.LastLiveTurnId <> '') And (Not SessionClient.ClosedTold) Then
+    Begin
+      Result := SessionClient.LastLiveTurnId;
+      SessionClient.ClosedTold := True;
+    End;
+End;
+
+Procedure RememberSeen(Snap: TMonitorSnapshot);
+Var
+  Index: Integer;
+Begin
+  If Not Assigned(SessionClient) Then
+    Exit;
+  If Not Assigned(Snap) Then
+    Begin
+      SetLength(SessionClient.Seen, 0);
+      Exit;
+    End;
+  SetLength(SessionClient.Seen, Length(Snap.Items));
+  For Index := 0 To High(Snap.Items) Do
+    Begin
+      SessionClient.Seen[Index].Id := Snap.Items[Index].Id;
+      SessionClient.Seen[Index].Revision := Snap.Items[Index].Revision;
+      SessionClient.Seen[Index].Bytes := Length(Snap.Items[Index].Body);
+    End;
+End;
+
+Function BuildPulseBody(Const Epoch, HeldId, HeldCheck: String; HeldBytes: Integer; Commit: Boolean): String;
 Var
   Snap: TMonitorSnapshot;
+  Closed: String;
+  Seen: TMonitorPulseSeenArray;
 Begin
   Snap := PublishedMonitorSnapshot;
-  Result := MonitorPulseJson(Snap, Epoch, PulseServerTime, MonitorCommandStopPending);
+  Closed := '';
+  Seen := Nil;
+  EnterCriticalSection(PulseLock);
+  Try
+    If Assigned(SessionClient) Then
+      Seen := Copy(SessionClient.Seen, 0, MaxInt);
+    If Commit Then
+      Closed := TakeClosedTurn(Snap);
+  Finally
+    LeaveCriticalSection(PulseLock);
+  End;
+  Result := MonitorPulseJson(Snap, Epoch, PulseServerTime, MonitorCommandStopPending, HeldId, HeldBytes, HeldCheck,
+    Closed, Seen);
+  If Commit Then
+    Begin
+      EnterCriticalSection(PulseLock);
+      Try
+        RememberSeen(Snap);
+      Finally
+        LeaveCriticalSection(PulseLock);
+      End;
+    End;
   If Assigned(Snap) Then
     Snap.Release;
 End;
 
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Out Status: Integer; Out Body: String);
+Begin
+  ServeMonitorPulse(Token, ClientEpoch, AfterRev, IntervalMs, '', 0, '', Status, Body);
+End;
+
+Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Out Status: Integer; Out Body: String);
 Var
   Waiter: TPulseWaiter;
   Interval, Remaining: Integer;
@@ -352,7 +398,7 @@ Begin
     If Status = 503 Then
       Body := ErrorBody('no_session', 'The listener is stopping.')
     Else
-      Body := BuildPulseBody(MonitorPulseEpoch);
+      Body := BuildPulseBody(MonitorPulseEpoch, HeldId, HeldCheck, HeldBytes, Not Waiter.Replaced);
   Finally
     EnterCriticalSection(PulseLock);
     Try
@@ -376,6 +422,8 @@ Begin
   Try
     Changed := PulseEpoch <> Epoch;
     PulseEpoch := Epoch;
+    If Changed Then
+      ClearClientTail;
     If Epoch <> '' Then
       PulseStopping := False;
   Finally

@@ -33,7 +33,8 @@ import okhttp3.HttpUrl
 const val ConnectedWindowMs = 20_000L
 const val PulseRetryCapMs = 15_000L
 const val PulseIntervalDefaultMs = 250L
-const val PulseIntervalMinMs = 150L
+const val PulseIntervalWatchMs = 50L
+const val PulseIntervalMinMs = 50L
 const val PulseIntervalMaxMs = 10_000L
 
 private val PulseRetryBases = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, PulseRetryCapMs)

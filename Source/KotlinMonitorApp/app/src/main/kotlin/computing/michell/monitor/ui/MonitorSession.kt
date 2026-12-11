@@ -22,6 +22,8 @@ import computing.michell.monitor.net.MonitorHttp
 import computing.michell.monitor.net.PairingStore
 import computing.michell.monitor.net.monitorEndpoint
 import computing.michell.monitor.net.pulseRetryDelayMs
+import computing.michell.monitor.net.PulseIntervalDefaultMs
+import computing.michell.monitor.net.PulseIntervalWatchMs
 import computing.michell.monitor.net.PulseLoop
 import computing.michell.monitor.net.httpPulseSource
 import computing.michell.monitor.net.SyncEngine
@@ -261,12 +263,14 @@ class MonitorSession internal constructor(
   fun foreground() {
     pollingAllowed.value = true
     val current = loop ?: return
+    current.intervalMs = PulseIntervalWatchMs
     current.foreground()
     current.start()
   }
 
   fun background(watching: Boolean) {
     pollingAllowed.value = watching
+    if (watching) loop?.intervalMs = PulseIntervalDefaultMs
     loop?.background(watching)
     WatchBridge.setWatching(watching)
   }
@@ -295,6 +299,7 @@ class MonitorSession internal constructor(
   ) {
     val presented = AtomicReference("")
     val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set))
+    created.intervalMs = if (pollingAllowed.value) PulseIntervalWatchMs else PulseIntervalDefaultMs
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
     val sender = CommandSender(
