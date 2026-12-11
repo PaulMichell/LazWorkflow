@@ -66,7 +66,7 @@ sent. If `held_id` matches and the 64 bytes before `held_bytes` still hash to `h
 cap cut that suffix. Otherwise `gap` is true and `start` is 0. A body that fits is sent whole. A body that does
 not fit has empty `text`, and the phone uses `GET /v4/items`. A tail is never stitched onto a mismatched prefix.
 An outline-only entry omits `text`. A new tool card with an empty body is still listed.
-`live` is null when no turn is sending. `closed_turn` is the turn id on the transition from a live turn to no
+`live.client_command_id` is the id of the `send` or `run_task` that started the live turn, omitted when empty. `live` is null when no turn is sending. `closed_turn` is the turn id on the transition from a live turn to no
 live turn, once per transition, and null otherwise. `approval` is null when nothing is waiting. The phone shows
 the activity clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally.
 `stop_pending` stays true until a priority stop has run on the IDE thread. See `pulse-live.json`,

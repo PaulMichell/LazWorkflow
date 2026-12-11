@@ -44,8 +44,8 @@ class OfflinePromptTest {
       val dao = database.monitor()
       dao.replaceHost(HostRow("desk", "", "desk", "", 0))
       dao.replaceConversation(ConversationRow("c1", "desk", "Notes", "e", 0, true, 1L))
-      sender.send("first prompt")
-      sender.send("second prompt")
+      val firstId = sender.send("first prompt")
+      val secondId = sender.send("second prompt")
       var screen = projectMonitor(dao, "", LinkState.Stopped, 0L, paired = true)
       assertEquals(ChipOffline, monitorChip(screen.linkKind, screen.statusBusy).label)
       assertEquals("", screen.banner)
@@ -53,21 +53,29 @@ class OfflinePromptTest {
       assertEquals("first prompt", screen.pendingPrompt)
       assertFalse(promptShown(screen, "first prompt"))
       assertTrue(screen.sendWhileOffline)
+      val repeated = projectMonitor(dao, "", LinkState.Stopped, 1L, paired = true, previous = screen)
+      assertEquals(listOf(firstId, secondId), repeated.pendingPrompts.map { it.id })
 
       sender.linkUp = true
       sender.onPulse(pulse(canSend = true, live = null))
       assertTrue(bodies[0].contains("first prompt"))
-      dao.replaceTurn(TurnRow("t-1", "c1", 1, "e1", "first prompt", "build", 1L, "", 0, "", "", "desk"))
+      dao.replaceTurn(TurnRow("t-1", "c1", 1, "e1", "first prompt", "build", 1L, "", 0, "", firstId, "desk"))
       screen = projectMonitor(dao, "", LinkState.Stopped, 0L, paired = true, previous = screen)
-      assertTrue(promptShown(screen.copy(pendingPrompt = "first prompt"), "first prompt"))
+      assertEquals("first prompt", screen.pendingPrompt)
+      assertEquals(OutboxSent, dao.outboxItem(firstId)?.state)
+      sender.onPulse(pulse(canSend = false, live = "t-1", commandId = firstId))
+      screen = projectMonitor(dao, "", LinkState.Stopped, 1L, paired = true, previous = screen)
+      assertEquals(null, dao.outboxItem(firstId))
       assertEquals("second prompt", screen.pendingPrompt)
       assertEquals("", screen.banner)
 
-      sender.onPulse(pulse(canSend = false, live = "t-1"))
       sender.onPulse(pulse(canSend = true, live = null))
       assertTrue(bodies[1].contains("second prompt"))
-      dao.replaceTurn(TurnRow("t-2", "c1", 2, "e2", "second prompt", "build", 2L, "", 0, "", "", "desk"))
+      dao.replaceTurn(TurnRow("t-2", "c1", 2, "e2", "second prompt", "build", 2L, "", 0, "", secondId, "desk"))
       screen = projectMonitor(dao, "", LinkState.Connected(2L), 2L, paired = true, previous = screen)
+      assertEquals("second prompt", screen.pendingPrompt)
+      sender.onPulse(pulse(canSend = false, live = "t-2", commandId = secondId))
+      screen = projectMonitor(dao, "", LinkState.Connected(3L), 3L, paired = true, previous = screen)
       assertEquals("", screen.pendingPrompt)
       assertFalse(screen.banner.contains("prompt waiting") || screen.banner.contains("prompts waiting"))
       assertEquals(listOf("first prompt", "second prompt"), bodies.map { textOf(it) })
@@ -172,8 +180,9 @@ class OfflinePromptTest {
   }
 }
 
-private fun pulse(canSend: Boolean, live: String?): String {
-  val liveJson = if (live == null) "null" else """{"turn_id":"$live","turn_index":1,"rev":1,"item":null}"""
+private fun pulse(canSend: Boolean, live: String?, commandId: String = ""): String {
+  val command = if (commandId.isEmpty()) "" else ""","client_command_id":"$commandId""""
+  val liveJson = if (live == null) "null" else """{"turn_id":"$live","turn_index":1,"rev":1,"item":null$command}"""
   return """{"epoch":"e","rev":1,"server_time":"2026-11-24T10:15:02.120Z","status":{"available":true,"busy":false,"sending":false,"can_send":$canSend},"conversation":{"id":"c1","title":"Notes","etag":"e","turn_count":1},"live":$liveJson,"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
 }
 

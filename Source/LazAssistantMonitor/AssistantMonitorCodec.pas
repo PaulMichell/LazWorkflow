@@ -332,8 +332,10 @@ Begin
       ',"bytes":' + IntToStr(Length(Snap.Items[Chosen].Body)) + '}';
   Result := '{"turn_id":' + MonitorJsonQuote(String(Snap.LiveTurnId)) +
     ',"turn_index":' + IntToStr(Snap.LiveTurnIndex) +
-    ',"rev":' + IntToStr(Snap.LiveRev) +
-    ',"item":' + Item +
+    ',"rev":' + IntToStr(Snap.LiveRev);
+  If Snap.ClientCommandId <> '' Then
+    Result := Result + ',"client_command_id":' + MonitorJsonQuote(String(Snap.ClientCommandId));
+  Result := Result + ',"item":' + Item +
     ',"items":' + ItemsJson(Snap, HeldId, HeldCheck, HeldBytes, Seen) + '}';
 End;
 

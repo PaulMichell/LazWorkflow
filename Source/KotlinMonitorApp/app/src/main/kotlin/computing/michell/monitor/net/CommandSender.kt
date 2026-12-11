@@ -173,12 +173,25 @@ class CommandSender(
 
   fun onPulse(json: String, requestedAt: Long = System.nanoTime()) {
     val pulse = parsePulse(json) ?: return
+    val liveCommand = parseJson(json)?.field("live")?.text("client_command_id").orEmpty()
     lock.withLock {
       pulseRequestedAt = requestedAt
       currentConversationId = pulse.conversationId
       canSend = parseJson(json)?.field("status")?.bool("can_send") == true && pulse.liveTurnId == null
+      acknowledgeLiveCommand(liveCommand)
     }
     flushPrompts()
+  }
+
+  /** The live turn's command id finishes the prompt. A projection must not. */
+  private fun acknowledgeLiveCommand(commandId: String) {
+    if (commandId.isEmpty()) return
+    val row = dao.outboxItem(commandId) ?: return
+    if (row.host != endpoint || row.type !in PromptTypes) return
+    dao.deleteOutbox(commandId)
+    clearPromptRetry(commandId)
+    if (promptSaveId == commandId) promptSaveId = null
+    planSaveIds.remove(commandId)
   }
 
   private fun enqueue(type: String, argsJson: String): String {

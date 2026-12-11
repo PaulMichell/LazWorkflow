@@ -222,14 +222,10 @@ fun projectMonitor(
   val latestPromptId = currentOutbox.lastOrNull { it.type == "send" }?.commandId
   val marks = currentOutbox.mapNotNull { row ->
     val acceptedId = acceptedTurnId(row.argsJson)
-    val turn = displayedTurns[turnsByCommand[row.commandId]?.id ?: acceptedId]
     val mark = outboxPrompt(row, acceptedId.isNotEmpty() && acceptedId == liveId,
       row.type == "send" && row.commandId == latestPromptId && row.createdAt >= latestTurnTime)
       ?: return@mapNotNull null
-    if (turn != null && promptShown(MonitorUi(live = turn), mark.text)) {
-      dao.deleteOutbox(row.commandId)
-      null
-    } else mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
+    mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
   }
   val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
   val notice = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
