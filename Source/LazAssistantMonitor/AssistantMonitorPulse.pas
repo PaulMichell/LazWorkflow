@@ -6,7 +6,14 @@ Unit AssistantMonitorPulse;
   first. A different token is not answered. The waiter's event is reset under
   the lock before sleeping, so a change that arrives as it goes to sleep is not
   lost. interval is the shortest gap after this session's previous answer.
-  Stop pending answers on the transition only; a sustained flag does not. }
+  Stop pending answers on the transition only; a sustained flag does not.
+
+  A phone that sends applied=1 promises that after is the revision whose pulse
+  it has applied. The session keeps, for its last 32 answered revisions, the
+  live items each answer delivered in full. An item unchanged since after is
+  listed without text. Without applied=1, an unknown after, or another epoch,
+  every item with a body carries text. Two answers at one revision keep only
+  the items both delivered, so the claim never exceeds what the phone holds. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -35,6 +42,10 @@ Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; I
   Out Status: Integer; Out Body: String);
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Out Status: Integer; Out Body: String);
+{ Applied is the phone's applied=1: after names the pulse it has applied, not only received. }
+Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Applied: Boolean; Out Status: Integer;
+  Out Body: String);
 
 Implementation
 
@@ -42,7 +53,16 @@ Uses
   DateUtils, SyncObjs, fpjson, AssistantMonitorSnapshot, AssistantMonitorCommands, AssistantMonitorCodec,
   AssistantMonitorPair;
 
+Const
+  PulseAckRing = 32;
+
 Type
+  { Items one answered revision delivered in full. Rev 0 is an empty slot. }
+  TPulseAck = Record
+    Rev: Int64;
+    Items: TMonitorPulseHeldArray;
+  End;
+
   TPulseWaiter = Class
     Token: String;
     Replaced: Boolean;
@@ -57,7 +77,7 @@ Type
     ToldStop: Boolean;
     LastLiveTurnId: String;
     ClosedTold: Boolean;
-    Seen: TMonitorPulseSeenArray;
+    Acks: Array[0..PulseAckRing - 1] Of TPulseAck;
   End;
 
 Var
@@ -221,13 +241,26 @@ Begin
   End;
 End;
 
+Procedure ClearClientAcks;
+Var
+  Index: Integer;
+Begin
+  If Not Assigned(SessionClient) Then
+    Exit;
+  For Index := 0 To PulseAckRing - 1 Do
+    Begin
+      SessionClient.Acks[Index].Rev := 0;
+      SessionClient.Acks[Index].Items := Nil;
+    End;
+End;
+
 Procedure ClearClientTail;
 Begin
   If Not Assigned(SessionClient) Then
     Exit;
   SessionClient.LastLiveTurnId := '';
   SessionClient.ClosedTold := False;
-  SetLength(SessionClient.Seen, 0);
+  ClearClientAcks;
 End;
 
 Function TakeClosedTurn(Snap: TMonitorSnapshot): String;
@@ -253,51 +286,85 @@ Begin
     End;
 End;
 
-Procedure RememberSeen(Snap: TMonitorSnapshot);
+{ Items the answer at AfterRev delivered in full. Empty when that revision is not in the ring. }
+Function AckedAt(AfterRev: Int64): TMonitorPulseHeldArray;
+Var
+  Slot: Integer;
+Begin
+  Result := Nil;
+  If (Not Assigned(SessionClient)) Or (AfterRev <= 0) Then
+    Exit;
+  Slot := Integer(AfterRev Mod PulseAckRing);
+  If SessionClient.Acks[Slot].Rev = AfterRev Then
+    Result := Copy(SessionClient.Acks[Slot].Items, 0, MaxInt);
+End;
+
+Function HeldIn(Const Items: TMonitorPulseHeldArray; Const Item: TMonitorPulseHeld): Boolean;
 Var
   Index: Integer;
 Begin
-  If Not Assigned(SessionClient) Then
-    Exit;
-  If Not Assigned(Snap) Then
-    Begin
-      SetLength(SessionClient.Seen, 0);
-      Exit;
-    End;
-  SetLength(SessionClient.Seen, Length(Snap.Items));
-  For Index := 0 To High(Snap.Items) Do
-    Begin
-      SessionClient.Seen[Index].Id := Snap.Items[Index].Id;
-      SessionClient.Seen[Index].Revision := Snap.Items[Index].Revision;
-      SessionClient.Seen[Index].Bytes := Length(Snap.Items[Index].Body);
-    End;
+  Result := False;
+  For Index := 0 To High(Items) Do
+    If (Items[Index].Id = Item.Id) And (Items[Index].Revision = Item.Revision) And (Items[Index].Bytes = Item.Bytes) Then
+      Exit(True);
 End;
 
-Function BuildPulseBody(Const Epoch, HeldId, HeldCheck: String; HeldBytes: Integer; Commit: Boolean): String;
+{ A second answer at one revision keeps only what both delivered. The phone may have applied either. }
+Procedure RememberDelivered(Rev: Int64; Const Delivered: TMonitorPulseHeldArray);
+Var
+  Slot, Index, Count: Integer;
+  Kept: TMonitorPulseHeldArray;
+Begin
+  If (Not Assigned(SessionClient)) Or (Rev <= 0) Then
+    Exit;
+  Slot := Integer(Rev Mod PulseAckRing);
+  If SessionClient.Acks[Slot].Rev <> Rev Then
+    Begin
+      SessionClient.Acks[Slot].Rev := Rev;
+      SessionClient.Acks[Slot].Items := Copy(Delivered, 0, MaxInt);
+      Exit;
+    End;
+  Kept := Nil;
+  Count := 0;
+  For Index := 0 To High(SessionClient.Acks[Slot].Items) Do
+    If HeldIn(Delivered, SessionClient.Acks[Slot].Items[Index]) Then
+      Begin
+        SetLength(Kept, Count + 1);
+        Kept[Count] := SessionClient.Acks[Slot].Items[Index];
+        Inc(Count);
+      End;
+  SessionClient.Acks[Slot].Items := Kept;
+End;
+
+Function BuildPulseBody(Const Epoch, ClientEpoch, HeldId, HeldCheck: String; HeldBytes: Integer; AfterRev: Int64;
+  Applied, Commit: Boolean): String;
 Var
   Snap: TMonitorSnapshot;
   Closed: String;
-  Seen: TMonitorPulseSeenArray;
+  Acked, Delivered: TMonitorPulseHeldArray;
 Begin
   Snap := PublishedMonitorSnapshot;
   Closed := '';
-  Seen := Nil;
+  Acked := Nil;
+  Delivered := Nil;
   EnterCriticalSection(PulseLock);
   Try
-    If Assigned(SessionClient) Then
-      Seen := Copy(SessionClient.Seen, 0, MaxInt);
+    If Applied And (ClientEpoch = Epoch) And (PulseEpoch = Epoch) Then
+      Acked := AckedAt(AfterRev);
     If Commit Then
       Closed := TakeClosedTurn(Snap);
   Finally
     LeaveCriticalSection(PulseLock);
   End;
   Result := MonitorPulseJson(Snap, Epoch, PulseServerTime, MonitorCommandStopPending, HeldId, HeldBytes, HeldCheck,
-    Closed, Seen);
-  If Commit Then
+    Closed, Acked, Delivered);
+  { A replaced answer is not read, and an answer from a retired epoch is not this ring's. }
+  If Commit And Assigned(Snap) Then
     Begin
       EnterCriticalSection(PulseLock);
       Try
-        RememberSeen(Snap);
+        If PulseEpoch = Epoch Then
+          RememberDelivered(Snap.Rev, Delivered);
       Finally
         LeaveCriticalSection(PulseLock);
       End;
@@ -309,11 +376,18 @@ End;
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Out Status: Integer; Out Body: String);
 Begin
-  ServeMonitorPulse(Token, ClientEpoch, AfterRev, IntervalMs, '', 0, '', Status, Body);
+  ServeMonitorPulse(Token, ClientEpoch, AfterRev, IntervalMs, '', 0, '', False, Status, Body);
 End;
 
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Out Status: Integer; Out Body: String);
+Begin
+  ServeMonitorPulse(Token, ClientEpoch, AfterRev, IntervalMs, HeldId, HeldBytes, HeldCheck, False, Status, Body);
+End;
+
+Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Applied: Boolean; Out Status: Integer;
+  Out Body: String);
 Var
   Waiter: TPulseWaiter;
   Interval, Remaining: Integer;
@@ -398,7 +472,8 @@ Begin
     If Status = 503 Then
       Body := ErrorBody('no_session', 'The listener is stopping.')
     Else
-      Body := BuildPulseBody(MonitorPulseEpoch, HeldId, HeldCheck, HeldBytes, Not Waiter.Replaced);
+      Body := BuildPulseBody(MonitorPulseEpoch, ClientEpoch, HeldId, HeldCheck, HeldBytes, AfterRev, Applied,
+        Not Waiter.Replaced);
   Finally
     EnterCriticalSection(PulseLock);
     Try

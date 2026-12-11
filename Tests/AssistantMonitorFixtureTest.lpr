@@ -276,11 +276,22 @@ Begin
   Result := LowerCase(IntToHex(Hash, 16));
 End;
 
+Function DeliveredHas(Const Delivered: TMonitorPulseHeldArray; Const Id: String; Revision: QWord;
+  Bytes: Integer): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := False;
+  For Index := 0 To High(Delivered) Do
+    If (Delivered[Index].Id = Id) And (Delivered[Index].Revision = Revision) And (Delivered[Index].Bytes = Bytes) Then
+      Exit(True);
+End;
+
 Procedure TestPulseTail;
 Var
   Snap: TMonitorSnapshot;
   Body, Prefix, Json: String;
-  Seen: TMonitorPulseSeenArray;
+  Acked, Delivered: TMonitorPulseHeldArray;
 Begin
   Snap := TMonitorSnapshot.Create;
   Try
@@ -306,17 +317,17 @@ Begin
     Prefix := StringOfChar('a', 70);
     Snap.Items[1].Body := Prefix + 'XYZ';
     Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64,
-      TailHash(Snap.Items[1].Body, 64), '', Nil);
+      TailHash(Snap.Items[1].Body, 64), '');
     Check('running item is listed first', Pos('"items":[{"id":"answer"', Json) > 0);
     Check('a matched cursor sends the suffix', Pos('"text":"aaaaaaXYZ","more":false,"gap":false', Json) > 0);
     Check('a matched cursor does not resend the prefix', Pos('"text":"' + Prefix, Json) = 0);
     Check('a pulse whose held_bytes matches returns the suffix', Pos('"start":64,"text":"aaaaaaXYZ"', Json) > 0);
     Snap.Items[1].Revision := 44;
     Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64,
-      TailHash(Snap.Items[1].Body, 64), '', Nil);
+      TailHash(Snap.Items[1].Body, 64), '');
     Check('a revision jump of forty with a matching cursor is still a suffix',
       Pos('"text":"aaaaaaXYZ","more":false,"gap":false', Json) > 0);
-    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '', Nil);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '');
     Check('a check mismatch returns gap and does not return a stitchable tail', (Pos('"gap":true', Json) > 0) And
       (Pos('"start":64', Json) = 0) And (Pos('"text":"aaaaaaXYZ"', Json) = 0));
     Check('a mismatched cursor that fits sends the whole body', Pos('"start":0,"text":"' + Prefix + 'XYZ"', Json) > 0);
@@ -327,25 +338,43 @@ Begin
     Check('a body over 16 KiB is not sent as a window', Pos('"text":"bbbb', Json) = 0);
     Check('an oversized body leaves text empty', Pos('"text":"","more":false,"gap":true', Json) > 0);
     Snap.Items[1].Body := StringOfChar('c', MonitorPulseTextCap + 40);
-    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '', Nil);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '');
     Check('a long check mismatch is not a stitchable tail', (Pos('"gap":true', Json) > 0) And (Pos('"start":64', Json) = 0) And
       (Pos('"text":"c', Json) = 0));
-    SetLength(Seen, 1);
-    Seen[0].Id := 'tool';
-    Seen[0].Revision := 1;
-    Seen[0].Bytes := 0;
+    SetLength(Acked, 1);
+    Acked[0].Id := 'tool';
+    Acked[0].Revision := 1;
+    Acked[0].Bytes := 0;
     Snap.Items[1].Body := 'hi';
-    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', 'turn-old', Seen);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', 'turn-old', Acked, Delivered);
     Check('closed_turn carries the finished turn id', Pos('"closed_turn":"turn-old"', Json) > 0);
-    Check('a seen outline omits text', Pos('"bytes":0,"start"', Json) = 0);
+    Check('an acknowledged empty card omits text', Pos('"bytes":0,"start"', Json) = 0);
     Snap.Items[1].Body := 'hi';
     Snap.Items[1].Revision := 7;
-    SetLength(Seen, 1);
-    Seen[0].Id := 'answer';
-    Seen[0].Revision := 7;
-    Seen[0].Bytes := Length(Snap.Items[1].Body);
-    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Seen);
-    Check('a server seen list does not hide text the phone did not claim', Pos('"text":"hi"', Json) > 0);
+    SetLength(Acked, 1);
+    Acked[0].Id := 'answer';
+    Acked[0].Revision := 7;
+    Acked[0].Bytes := Length(Snap.Items[1].Body);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Acked, Delivered);
+    Check('an item unchanged since the acknowledged pulse carries no text', Pos('"text":"hi"', Json) = 0);
+    Check('an unchanged acknowledged item is still delivered', DeliveredHas(Delivered, 'answer', 7, 2));
+    Snap.Items[1].Revision := 8;
+    Snap.Items[1].Body := 'hi there';
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Acked, Delivered);
+    Check('an item changed since the acknowledged pulse carries its text', Pos('"text":"hi there"', Json) > 0);
+    Check('a whole body in a pulse is delivered', DeliveredHas(Delivered, 'answer', 8, 8));
+    Check('an empty card is delivered', DeliveredHas(Delivered, 'tool', 1, 0));
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Nil, Delivered);
+    Check('an unknown acknowledgement sends the text', Pos('"text":"hi there"', Json) > 0);
+    Snap.Items[1].Body := StringOfChar('d', MonitorPulseTextCap + 10);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, '', 0, '', '', Nil, Delivered);
+    Check('a body too large for the pulse is not delivered',
+      Not DeliveredHas(Delivered, 'answer', 8, MonitorPulseTextCap + 10));
+    Snap.Items[1].Body := Prefix + 'XYZ' + StringOfChar('e', MonitorPulseTextCap);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64,
+      TailHash(Snap.Items[1].Body, 64), '', Nil, Delivered);
+    Check('a suffix cut by the cap is not delivered', (Pos('"more":true', Json) > 0) And
+      Not DeliveredHas(Delivered, 'answer', 8, Length(Snap.Items[1].Body)));
   Finally
     Snap.Release;
   End;
@@ -525,6 +554,52 @@ Begin
   End;
 End;
 
+Procedure TestAppliedAcknowledgement;
+Var
+  Source: TBurstSource;
+  Status: Integer;
+  Body: String;
+  FirstRev, SecondRev: Int64;
+Begin
+  Source := TBurstSource.Create;
+  Source.Live := True;
+  Source.TurnId := 'turn-ack';
+  Source.Body := 'acknowledged body';
+  Source.Revision := 1;
+  Source.StatusText := 'Running';
+  ResetMonitorPulseClients;
+  SetMonitorPulseEpoch('epoch-ack');
+  StartMonitorSnapshot(Source);
+  Try
+    ServeMonitorPulse('phone', 'epoch-ack', 0, 50, '', 0, '', True, Status, Body);
+    Check('the first applied pulse carries the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    FirstRev := RevOf(Body);
+    Source.StatusText := 'Still running';
+    TouchAssistantMirror;
+    PumpUntilRev(FirstRev);
+    ServeMonitorPulse('phone', 'epoch-ack', FirstRev, 50, '', 0, '', True, Status, Body);
+    SecondRev := RevOf(Body);
+    Check('an applied pulse lists the held item without text', (Status = 200) And (SecondRev > FirstRev) And
+      (Pos('"id":"answer"', Body) > 0) And (Pos('"text":', Body) = 0));
+    ServeMonitorPulse('phone', 'epoch-ack', FirstRev, 50, '', 0, '', False, Status, Body);
+    Check('without applied=1 the body is sent again', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    ServeMonitorPulse('phone', 'epoch-ack', 0, 50, '', 0, '', True, Status, Body);
+    Check('an after outside the ring sends the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    ServeMonitorPulse('phone', 'epoch-old', FirstRev, 50, '', 0, '', True, Status, Body);
+    Check('another epoch sends the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    Source.Body := 'acknowledged body grew';
+    Source.Revision := 2;
+    TouchAssistantMirror;
+    PumpUntilRev(SecondRev);
+    ServeMonitorPulse('phone', 'epoch-ack', SecondRev, 50, '', 0, '', True, Status, Body);
+    Check('an item changed since after carries its new text',
+      (Status = 200) And (Pos('"text":"acknowledged body grew"', Body) > 0));
+  Finally
+    StopMonitorSnapshot;
+    ResetMonitorPulseClients;
+  End;
+End;
+
 Procedure TestLiveCopySkipsCatalogue;
 Var
   Form: TProjectAssistantForm;
@@ -570,6 +645,7 @@ Begin
   TestPulseTail;
   TestLatestBodyBurst;
   TestClosedTurnTransition;
+  TestAppliedAcknowledgement;
   TestLiveCopySkipsCatalogue;
   If FailCount = 0 Then
     WriteLn('All monitor fixture checks passed.')

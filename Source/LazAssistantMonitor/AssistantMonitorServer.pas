@@ -372,7 +372,7 @@ Begin
         StrToIntDef(QueryValue(ARequest.URI, 'interval'), -1),
         QueryValue(ARequest.URI, 'held_id'),
         StrToIntDef(QueryValue(ARequest.URI, 'held_bytes'), 0),
-        QueryValue(ARequest.URI, 'held_check'), PulseStatus, PulseBody);
+        QueryValue(ARequest.URI, 'held_check'), QueryValue(ARequest.URI, 'applied') = '1', PulseStatus, PulseBody);
       AResponse.Code := PulseStatus;
       AResponse.ContentType := 'application/json; charset=utf-8';
       AResponse.Content := PulseBody;

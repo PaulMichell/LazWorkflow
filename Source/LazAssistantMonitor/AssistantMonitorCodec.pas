@@ -3,7 +3,12 @@ Unit AssistantMonitorCodec;
 { Version 4 JSON encoders for the monitor contract (c) 2026 Michell Computing.
 
   The listener and the fixture test both call these functions. A golden file
-  that changes without a matching encoder change fails that test. }
+  that changes without a matching encoder change fails that test.
+
+  A live item carries text unless the phone already holds all of it: either
+  its held cursor ends at the item's last byte, or the pulse it acknowledged
+  delivered the whole item at the same revision and length. Delivered lists
+  the items this answer completes, for the caller to remember by revision. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -19,12 +24,13 @@ Const
   MonitorPulseTextCap = 16384;
 
 Type
-  TMonitorPulseSeen = Record
+  { A live item the phone holds in full once it has applied one pulse. }
+  TMonitorPulseHeld = Record
     Id: AnsiString;
     Revision: QWord;
     Bytes: Integer;
   End;
-  TMonitorPulseSeenArray = Array Of TMonitorPulseSeen;
+  TMonitorPulseHeldArray = Array Of TMonitorPulseHeld;
 
 Function MonitorJsonQuote(Const Value: String): String;
 Function MonitorErrorJson(Const Reason, MessageText: String): String;
@@ -32,9 +38,13 @@ Function MonitorDoneJson(Const State, TurnId: String): String;
 Function MonitorPairJson(Const Token, HostName, Fingerprint: String): String;
 Function MonitorHelloJson(Const Epoch: String; Rev: Int64; Capabilities: TStrings): String;
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean = False): String;
+{ Nothing acknowledged: every live item with a body is sent, as a suffix when the held cursor matches. }
+Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String): String;
+{ Acked is what the phone holds after applying the pulse named by its after. Empty means unknown. }
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
   Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String;
-  Const Seen: TMonitorPulseSeenArray): String;
+  Const Acked: TMonitorPulseHeldArray; Out Delivered: TMonitorPulseHeldArray): String;
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;
 Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Const RowsJson: String): String;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
@@ -180,14 +190,27 @@ Begin
   Result := Copy(Text, 1, Count);
 End;
 
-Function SeenCurrent(Const Seen: TMonitorPulseSeenArray; Const Id: AnsiString; Revision: QWord; Bytes: Integer): Boolean;
+{ True when the acknowledged pulse completed this item and it has not changed since. }
+Function AckedCurrent(Const Acked: TMonitorPulseHeldArray; Const Item: TMonitorSnapshotItem): Boolean;
 Var
   Index: Integer;
 Begin
   Result := False;
-  For Index := 0 To High(Seen) Do
-    If (Seen[Index].Id = Id) And (Seen[Index].Revision = Revision) And (Seen[Index].Bytes = Bytes) Then
+  For Index := 0 To High(Acked) Do
+    If (Acked[Index].Id = Item.Id) And (Acked[Index].Revision = Item.Revision) And
+      (Acked[Index].Bytes = Length(Item.Body)) Then
       Exit(True);
+End;
+
+Procedure AddDelivered(Var Delivered: TMonitorPulseHeldArray; Const Item: TMonitorSnapshotItem);
+Var
+  Count: Integer;
+Begin
+  Count := Length(Delivered);
+  SetLength(Delivered, Count + 1);
+  Delivered[Count].Id := Item.Id;
+  Delivered[Count].Revision := Item.Revision;
+  Delivered[Count].Bytes := Length(Item.Body);
 End;
 
 Function PhoneHoldsEnd(Const Body: AnsiString; Const ItemId, HeldId, HeldCheck: String; HeldBytes: Integer): Boolean;
@@ -210,17 +233,13 @@ Begin
 End;
 
 Function ItemNeedsText(Const Item: TMonitorSnapshotItem; Const HeldId, HeldCheck: String; HeldBytes: Integer;
-  Const Seen: TMonitorPulseSeenArray): Boolean;
+  Const Acked: TMonitorPulseHeldArray): Boolean;
 Begin
   If Length(Item.Body) = 0 Then
     Exit(False);
   If PhoneHoldsEnd(Item.Body, Item.Id, HeldId, HeldCheck, HeldBytes) Then
     Exit(False);
-  { Seen is what the host already wrote, not what the phone applied. A replaced
-    pulse would otherwise hide the text and leave the chat empty. }
-  If Length(Seen) < 0 Then
-    Exit(False);
-  Result := True;
+  Result := Not AckedCurrent(Acked, Item);
 End;
 
 Function OutlineItem(Const Item: TMonitorSnapshotItem): String;
@@ -234,8 +253,9 @@ Begin
     ',"bytes":' + IntToStr(Length(Item.Body));
 End;
 
+{ Complete is true when the phone holds the whole body after applying this entry. }
 Function DirtyItem(Const Item: TMonitorSnapshotItem; Const HeldId, HeldCheck: String; HeldBytes: Integer;
-  Var Budget: Integer): String;
+  Var Budget: Integer; Out Complete: Boolean): String;
 Var
   StartAt: Integer;
   Piece: AnsiString;
@@ -254,6 +274,7 @@ Begin
       Else
         More := False;
       Budget := Budget - Length(Piece);
+      Complete := Not More;
     End
   Else
     Begin
@@ -267,6 +288,7 @@ Begin
         End
       Else
         Piece := '';
+      Complete := Piece <> '';
     End;
   Result := Result + ',"start":' + IntToStr(StartAt) + ',"text":' + MonitorJsonQuote(String(Piece)) +
     ',"more":' + BoolText(More) + ',"gap":' + BoolText(Gap) + '}';
@@ -285,7 +307,7 @@ Begin
 End;
 
 Function ItemsJson(Snap: TMonitorSnapshot; Const HeldId, HeldCheck: String; HeldBytes: Integer;
-  Const Seen: TMonitorPulseSeenArray): String;
+  Const Acked: TMonitorPulseHeldArray; Var Delivered: TMonitorPulseHeldArray): String;
 Var
   Chosen, Index, Budget: Integer;
   Listed: String;
@@ -293,11 +315,17 @@ Var
   Procedure AppendItem(ItemIndex: Integer);
   Var
     One: String;
+    Complete: Boolean;
   Begin
-    If ItemNeedsText(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Seen) Then
-      One := DirtyItem(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Budget)
+    If ItemNeedsText(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Acked) Then
+      One := DirtyItem(Snap.Items[ItemIndex], HeldId, HeldCheck, HeldBytes, Budget, Complete)
     Else
-      One := OutlineItem(Snap.Items[ItemIndex]) + '}';
+      Begin
+        One := OutlineItem(Snap.Items[ItemIndex]) + '}';
+        Complete := True;
+      End;
+    If Complete Then
+      AddDelivered(Delivered, Snap.Items[ItemIndex]);
     If Listed <> '' Then
       Listed := Listed + ',';
     Listed := Listed + One;
@@ -316,7 +344,7 @@ Begin
 End;
 
 Function LiveJson(Snap: TMonitorSnapshot; Const HeldId, HeldCheck: String; HeldBytes: Integer;
-  Const Seen: TMonitorPulseSeenArray): String;
+  Const Acked: TMonitorPulseHeldArray; Var Delivered: TMonitorPulseHeldArray): String;
 Var
   Chosen: Integer;
   Item: String;
@@ -338,7 +366,7 @@ Begin
   If Snap.ClientCommandId <> '' Then
     Result := Result + ',"client_command_id":' + MonitorJsonQuote(String(Snap.ClientCommandId));
   Result := Result + ',"item":' + Item +
-    ',"items":' + ItemsJson(Snap, HeldId, HeldCheck, HeldBytes, Seen) + '}';
+    ',"items":' + ItemsJson(Snap, HeldId, HeldCheck, HeldBytes, Acked, Delivered) + '}';
 End;
 
 Function ClosedTurnJson(Const ClosedTurn: String): String;
@@ -351,16 +379,26 @@ End;
 
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean = False): String;
 Begin
-  Result := MonitorPulseJson(Snap, Epoch, ServerTime, NilStopPending, '', 0, '', '', Nil);
+  Result := MonitorPulseJson(Snap, Epoch, ServerTime, NilStopPending, '', 0, '', '');
+End;
+
+Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
+  Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String): String;
+Var
+  Delivered: TMonitorPulseHeldArray;
+Begin
+  Result := MonitorPulseJson(Snap, Epoch, ServerTime, NilStopPending, HeldId, HeldBytes, HeldCheck, ClosedTurn, Nil,
+    Delivered);
 End;
 
 Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: String; NilStopPending: Boolean;
   Const HeldId: String; HeldBytes: Integer; Const HeldCheck, ClosedTurn: String;
-  Const Seen: TMonitorPulseSeenArray): String;
+  Const Acked: TMonitorPulseHeldArray; Out Delivered: TMonitorPulseHeldArray): String;
 Var
   Status, Conversation, Plan, Lists, Approval, Live, Closed: String;
 Begin
-  Live := LiveJson(Snap, HeldId, HeldCheck, HeldBytes, Seen);
+  Delivered := Nil;
+  Live := LiveJson(Snap, HeldId, HeldCheck, HeldBytes, Acked, Delivered);
   Closed := ClosedTurnJson(ClosedTurn);
   If Assigned(Snap) Then
     Begin
