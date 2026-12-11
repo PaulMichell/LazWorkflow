@@ -905,6 +905,54 @@ class SyncEngineTest {
     }
   }
 
+  @Test
+  fun theLiveBodyIsWrittenOnASlowCadenceNotEveryPulse() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    var now = 5_000L
+    val paths = mutableListOf<String>()
+    withEngine(host, dispatcher = quiet(paths), clock = { now }) { fixture, _ ->
+      val tail = LiveTail()
+      host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 1, 5)
+      val firstJson = host.pulse(1, itemText("hello", 1, 5, "running", 0))
+      fixture.onPulse(firstJson, tail.apply(firstJson))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("hello", fixture.databaseItems("t-live").single().body)
+      assertFalse(paths.any { it.contains("/v4/items/") })
+      host.live = LiveView("t-live", 0, 2, "item-a", "answer", "running", 2, 11)
+      val secondJson = host.pulse(2, itemText(" world", 2, 11, "running", 5))
+      fixture.onPulse(secondJson, tail.apply(secondJson))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("hello", fixture.databaseItems("t-live").single().body)
+      now += 500
+      host.live = LiveView("t-live", 0, 3, "item-a", "answer", "running", 3, 12)
+      val thirdJson = host.pulse(3, itemText("!", 3, 12, "running", 11))
+      fixture.onPulse(thirdJson, tail.apply(thirdJson))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("hello world!", fixture.databaseItems("t-live").single().body)
+    }
+  }
+
+  @Test
+  fun aClosedItemIsWrittenWithoutWaitingForTheCadence() {
+    val host = scriptHost()
+    host.turns.clear()
+    host.turnCount = 0
+    withEngine(host, dispatcher = quiet(mutableListOf())) { fixture, _ ->
+      val tail = LiveTail()
+      host.live = LiveView("t-live", 0, 1, "item-a", "answer", "running", 1, 5)
+      val firstJson = host.pulse(1, itemText("hello", 1, 5, "running", 0))
+      fixture.onPulse(firstJson, tail.apply(firstJson))
+      assertTrue(fixture.awaitIdle())
+      host.live = LiveView("t-live", 0, 2, "item-a", "answer", "done", 2, 6)
+      val closedJson = host.pulse(2, itemText("!", 2, 6, "done", 5))
+      fixture.onPulse(closedJson, tail.apply(closedJson))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("hello!", fixture.databaseItems("t-live").single().body)
+    }
+  }
+
   private fun assertRoomMatches(engine: EngineFixture, script: ScriptHost) {
     val dao = engine.database.monitor()
     val conversation = dao.conversations().single()
@@ -929,6 +977,18 @@ class SyncEngineTest {
     assertEquals(script.planDocument, plan.documentText)
     assertTrue(dao.turns(script.conversationId).none { it.outcome == LiveTurnOutcome })
   }
+}
+
+private fun quiet(paths: MutableList<String>): Dispatcher = object : Dispatcher() {
+  override fun dispatch(request: RecordedRequest): MockResponse {
+    paths += request.path.orEmpty()
+    if (request.path.orEmpty().contains("/v4/items/")) return MockResponse().setResponseCode(404)
+    return MockResponse().setBody("{}")
+  }
+}
+
+private fun itemText(text: String, revision: Long, bytes: Int, state: String, start: Int): String {
+  return """[{"id":"item-a","kind":"answer","state":"$state","revision":$revision,"bytes":$bytes,"start":$start,"text":"$text","gap":false,"more":false}]"""
 }
 
 private fun recording(host: ScriptHost, paths: MutableList<String>): Dispatcher = object : Dispatcher() {
@@ -984,6 +1044,7 @@ private fun withEngine(
   dispatcher: Dispatcher? = null,
   dropEveryThird: AtomicInteger? = null,
   retryClock: () -> Long = { 0L },
+  clock: () -> Long = { 5_000L },
   body: (EngineFixture, MockWebServer) -> Unit
 ) {
   val database = openTestDatabase()
@@ -1001,7 +1062,7 @@ private fun withEngine(
     }
   }
   server.start()
-  val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L }, retryClock = retryClock)
+  val engine = SyncEngine(database, client, server.url("/"), "desk", clock = clock, retryClock = retryClock)
   val fixture = EngineFixture(engine, database)
   try {
     body(fixture, server)

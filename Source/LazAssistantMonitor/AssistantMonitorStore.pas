@@ -54,10 +54,17 @@ Type
     Detached: Boolean;
   End;
 
+  TItemPlace = Class
+    FileName: String;
+    LineIndex: Integer;
+  End;
+
 Var
   StoreLock: TRTLCriticalSection;
   StoreRoot: String;
   TurnCache: TList;
+  ItemIndex: TStringList;
+  ItemIndexBuilt: Boolean;
 
 ThreadVar
   RequestDirectory: String;
@@ -925,14 +932,137 @@ Begin
   End;
 End;
 
-Function FindItem(Const ItemId: String; Out Item: TStoredItem; Out Found: Boolean): Boolean;
+Function ItemInTurn(Turn: TCachedTurn; Const ItemId: String; Out Item: TStoredItem): Boolean;
 Var
-  Snap: TMonitorSnapshot;
+  ItemIndex: Integer;
+Begin
+  Result := False;
+  Item := Default(TStoredItem);
+  If Not Assigned(Turn) Then
+    Exit;
+  For ItemIndex := 0 To High(Turn.Items) Do
+    If Turn.Items[ItemIndex].Id = ItemId Then
+      Begin
+        Item := Turn.Items[ItemIndex];
+        Result := True;
+        Exit;
+      End;
+End;
+
+Function FindCachedItem(Const ItemId: String; Out Item: TStoredItem): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := False;
+  Item := Default(TStoredItem);
+  EnterCriticalSection(StoreLock);
+  Try
+    For Index := 0 To TurnCache.Count - 1 Do
+      If ItemInTurn(TCachedTurn(TurnCache[Index]), ItemId, Item) Then
+        Exit(True);
+  Finally
+    LeaveCriticalSection(StoreLock);
+  End;
+End;
+
+Procedure ClearItemIndex;
+Var
+  Index: Integer;
+Begin
+  If Not Assigned(ItemIndex) Then
+    Exit;
+  For Index := 0 To ItemIndex.Count - 1 Do
+    ItemIndex.Objects[Index].Free;
+  ItemIndex.Clear;
+  ItemIndexBuilt := False;
+End;
+
+Procedure RememberItem(Const ItemId, FileName: String; LineIndex: Integer);
+Var
+  Place: TItemPlace;
+Begin
+  If (ItemId = '') Or (ItemIndex.IndexOf(ItemId) >= 0) Then
+    Exit;
+  Place := TItemPlace.Create;
+  Place.FileName := FileName;
+  Place.LineIndex := LineIndex;
+  ItemIndex.AddObject(ItemId, Place);
+End;
+
+Function ReadIndexedItem(Const ItemId: String; Out Item: TStoredItem): Boolean;
+Var
+  At: Integer;
+  Place: TItemPlace;
+  Text: AnsiString;
+  Lines: TStringList;
+  Cached: TCachedTurn;
+Begin
+  Result := False;
+  Item := Default(TStoredItem);
+  At := ItemIndex.IndexOf(ItemId);
+  If At < 0 Then
+    Exit;
+  Place := TItemPlace(ItemIndex.Objects[At]);
+  If Not ReadSharedText(StoreDirectory + Place.FileName, Text) Then
+    Exit;
+  Lines := TStringList.Create;
+  Try
+    SplitLines(Text, Lines);
+    If (Place.LineIndex < 0) Or (Place.LineIndex >= Lines.Count) Then
+      Exit;
+    Cached := AcquireTurn(Lines[Place.LineIndex]);
+    Try
+      Result := ItemInTurn(Cached, ItemId, Item);
+    Finally
+      ReleaseTurn(Cached);
+    End;
+  Finally
+    Lines.Free;
+  End;
+End;
+
+{ One scan fills the index. A pulse never calls this. }
+Procedure BuildItemIndex;
+Var
   Dir: String;
   Names, Lines: TStringList;
   FileIndex, LineIndex, ItemIndex: Integer;
   Text: AnsiString;
   Cached: TCachedTurn;
+Begin
+  ClearItemIndex;
+  Dir := StoreDirectory;
+  Names := TStringList.Create;
+  Lines := TStringList.Create;
+  Try
+    ListConversationFiles(Names);
+    For FileIndex := 0 To Names.Count - 1 Do
+      Begin
+        If Not ReadSharedText(Dir + Names[FileIndex], Text) Then
+          Continue;
+        SplitLines(Text, Lines);
+        For LineIndex := 0 To Lines.Count - 1 Do
+          Begin
+            Cached := AcquireTurn(Lines[LineIndex]);
+            Try
+              For ItemIndex := 0 To High(Cached.Items) Do
+                RememberItem(Cached.Items[ItemIndex].Id, Names[FileIndex], LineIndex);
+            Finally
+              ReleaseTurn(Cached);
+            End;
+          End;
+      End;
+  Finally
+    Lines.Free;
+    Names.Free;
+  End;
+  ItemIndexBuilt := True;
+End;
+
+Function FindItem(Const ItemId: String; Out Item: TStoredItem; Out Found: Boolean): Boolean;
+Var
+  Snap: TMonitorSnapshot;
+  ItemIndex: Integer;
 Begin
   Result := True;
   Found := False;
@@ -953,36 +1083,16 @@ Begin
         Snap.Release;
       End;
     End;
-  Dir := StoreDirectory;
-  Names := TStringList.Create;
-  Lines := TStringList.Create;
-  Try
-    ListConversationFiles(Names);
-    For FileIndex := 0 To Names.Count - 1 Do
-      Begin
-        If Not ReadSharedText(Dir + Names[FileIndex], Text) Then
-          Continue;
-        SplitLines(Text, Lines);
-        For LineIndex := 0 To Lines.Count - 1 Do
-          Begin
-            Cached := AcquireTurn(Lines[LineIndex]);
-            Try
-              For ItemIndex := 0 To High(Cached.Items) Do
-                If Cached.Items[ItemIndex].Id = ItemId Then
-                  Begin
-                    Item := Cached.Items[ItemIndex];
-                    Found := True;
-                    Exit;
-                  End;
-            Finally
-              ReleaseTurn(Cached);
-            End;
-          End;
-      End;
-  Finally
-    Lines.Free;
-    Names.Free;
-  End;
+  { A stored id uses the turn cache, then the item index. The file scan that
+    fills the index is not on the pulse path. }
+  If FindCachedItem(ItemId, Item) Then
+    Begin
+      Found := True;
+      Exit;
+    End;
+  If Not ItemIndexBuilt Then
+    BuildItemIndex;
+  Found := ReadIndexedItem(ItemId, Item);
 End;
 
 Function ServeItem(Const ItemId: String; FromByte: Integer; Const CheckHash: String;
@@ -1157,6 +1267,7 @@ Begin
   EnterCriticalSection(StoreLock);
   Try
     StoreRoot := ExcludeTrailingPathDelimiter(Root);
+    ClearItemIndex;
   Finally
     LeaveCriticalSection(StoreLock);
   End;
@@ -1169,16 +1280,20 @@ Begin
   For Index := 0 To TurnCache.Count - 1 Do
     TCachedTurn(TurnCache[Index]).Free;
   TurnCache.Clear;
+  ClearItemIndex;
 End;
 
 Initialization
 
   InitCriticalSection(StoreLock);
   TurnCache := TList.Create;
+  ItemIndex := TStringList.Create;
+  ItemIndex.Sorted := True;
 
 Finalization
 
   ClearCache;
+  ItemIndex.Free;
   TurnCache.Free;
   DoneCriticalSection(StoreLock);
 

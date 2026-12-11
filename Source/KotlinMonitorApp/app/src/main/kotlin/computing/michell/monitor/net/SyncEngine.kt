@@ -52,8 +52,11 @@ private enum class FetchKind {
   PlanList,
   TaskList,
   Approval,
-  History
+  History,
+  PersistBody
 }
+
+private const val BodyPersistMs = 500L
 
 private data class FetchJob(
   val key: String,
@@ -79,6 +82,14 @@ private data class ReadRetry(val job: FetchJob, val dueAt: Long)
 private data class LiveTurnRef(val id: String, val conversationId: String, val index: Int)
 
 private data class PulseNotice(val json: String, val tail: LiveTailSnapshot)
+
+private data class BodyFlush(
+  val tail: LiveTailSnapshot,
+  val epoch: String,
+  val conversationId: String,
+  val turnId: String,
+  val turnIndex: Int
+)
 
 class SyncEngine(
   private val database: MonitorDatabase,
@@ -126,6 +137,10 @@ class SyncEngine(
   private var openPlan = false
   private var jobSeq = 0L
   private var accepting = 0
+  private var lastBodyWriteAt = Long.MIN_VALUE / 4
+  private var heldTail = LiveTailSnapshot.Empty
+  private var heldTurnId = ""
+  private var queuedFlush: BodyFlush? = null
   private var watchingLive: LiveTurnRef? = null
   private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
@@ -370,6 +385,7 @@ class SyncEngine(
     knownPlanPath = pulse.planPath
     knownPlanEtag = pulse.planEtag
     schedule(pulse, epochChanged, json, tail)
+    noteLiveBody(pulse, json, tail)
   }
 
   private fun retryMatches(job: FetchJob, pulse: PulseView?): Boolean {
@@ -598,6 +614,7 @@ class SyncEngine(
 
   private fun runJob(job: FetchJob): Boolean {
     if (job.kind == FetchKind.ItemTail || job.kind == FetchKind.ItemClose) return fetchItem(job)
+    if (job.kind == FetchKind.PersistBody) return persistLiveBody()
     val answer = httpGet(job.url, validatorFor(job)) ?: return false
     if (answer.code == 304) return true
     if (answer.code !in 200..299) return !retryableReadStatus(answer.code)
@@ -614,6 +631,7 @@ class SyncEngine(
         FetchKind.PlanList -> applyPlanList(job, body)
         FetchKind.TaskList -> applyTaskList(job, body)
         FetchKind.Approval -> applyApproval(job, body)
+        FetchKind.PersistBody -> error("A body flush does not read the catalogue.")
       }
     }
     // An idle pulse can arrive before the final stored body is visible.
@@ -656,6 +674,69 @@ class SyncEngine(
       inTransaction { applyItem(job, parsed, merged) }
       return true
     }
+  }
+
+  /** Room gets the live body on close, or about every 500 ms while it grows. Not on each pulse. */
+  private fun noteLiveBody(pulse: PulseView, json: String, tail: LiveTailSnapshot) {
+    val closedId = parseJson(json)?.text("closed_turn").orEmpty()
+    val turnClosed = heldTurnId.isNotEmpty() && (closedId == heldTurnId || pulse.liveTurnId != heldTurnId)
+    val itemClosed = heldTail.blocks.any { previous ->
+      previous.state.equals("running", ignoreCase = true) &&
+        tail.blocks.none { it.id == previous.id && it.state.equals("running", ignoreCase = true) }
+    }
+    val grew = tail.blocks.any { block ->
+      val previous = heldTail.blocks.firstOrNull { it.id == block.id }
+      utf8Size(block.body) > utf8Size(previous?.body.orEmpty())
+    }
+    val flush = when {
+      turnClosed && heldTail.blocks.any { it.body.isNotEmpty() } ->
+        BodyFlush(heldTail, pulse.epoch, pulse.conversationId, heldTurnId, heldTail.turnIndex)
+      (itemClosed || (grew && clock() - lastBodyWriteAt >= BodyPersistMs)) && tail.blocks.any { it.body.isNotEmpty() } ->
+        BodyFlush(tail, pulse.epoch, pulse.conversationId, tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }, tail.turnIndex)
+      else -> null
+    }
+    heldTail = tail
+    heldTurnId = tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }
+    if (flush == null || flush.turnId.isEmpty() || flush.conversationId.isEmpty()) return
+    queuedFlush = flush
+    want(FetchJob(
+      "persist:live", RankHistory, "", FetchKind.PersistBody, flush.epoch, flush.conversationId,
+      flush.turnId, flush.turnIndex, "", "", "", 0L
+    ), replace = true)
+  }
+
+  private fun persistLiveBody(): Boolean {
+    val flush = queuedFlush ?: return true
+    queuedFlush = null
+    inTransaction {
+      ensureConversation(flush.conversationId)
+      ensureTurn(flush.turnId, flush.conversationId, flush.turnIndex, LiveTurnOutcome)
+      flush.tail.blocks.forEachIndexed { index, block ->
+        if (block.body.isEmpty()) return@forEachIndexed
+        val existing = dao.item(block.id)
+        if (existing != null && existing.turnId != flush.turnId) return@forEachIndexed
+        val bytes = utf8Size(block.body).toLong()
+        if (existing != null && existing.epoch == flush.epoch && (existing.bodyRevision ?: 0L) >= block.revision &&
+          existing.byteLength >= bytes) return@forEachIndexed
+        dao.replaceItem(ItemRow(
+          id = block.id,
+          turnId = flush.turnId,
+          ordinal = existing?.ordinal ?: index,
+          kind = block.kind.ifEmpty { existing?.kind ?: "note" },
+          state = block.state.ifEmpty { existing?.state ?: "running" },
+          title = block.title.ifEmpty { existing?.title.orEmpty() },
+          toolName = block.toolName.ifEmpty { existing?.toolName.orEmpty() },
+          body = block.body,
+          revision = block.revision,
+          epoch = flush.epoch,
+          byteLength = bytes,
+          durationMs = existing?.durationMs ?: 0,
+          bodyRevision = block.revision
+        ))
+      }
+    }
+    lastBodyWriteAt = clock()
+    return true
   }
 
   private fun applyItem(job: FetchJob, parsed: ParsedTail, merged: String) {
