@@ -77,10 +77,15 @@ class LiveTail {
     HeldCursor(running.id, encoded.size, check)
   }
 
-  /** A gap GET. A shorter body must not replace text the pulse already applied. */
-  fun acceptFetch(id: String, body: String, revision: Long, totalBytes: Long): LiveTailSnapshot = synchronized(gate) {
-    val previous = blocks[id] ?: return@synchronized snapshot()
-    if (body.isEmpty() || utf8Size(body) < utf8Size(previous.body)) return@synchronized snapshot()
+  /** A gap GET. A shorter body must not replace text the pulse already applied.
+      [publish] runs inside the tail lock, so snapshots from two threads are published in the order they were made. */
+  fun acceptFetch(
+    id: String, body: String, revision: Long, totalBytes: Long, publish: (LiveTailSnapshot) -> Unit = {}
+  ): LiveTailSnapshot = synchronized(gate) { acceptFetchUnlocked(id, body, revision, totalBytes).also(publish) }
+
+  private fun acceptFetchUnlocked(id: String, body: String, revision: Long, totalBytes: Long): LiveTailSnapshot {
+    val previous = blocks[id] ?: return snapshot()
+    if (body.isEmpty() || utf8Size(body) < utf8Size(previous.body)) return snapshot()
     val size = utf8Size(body).toLong()
     val announced = maxOf(previous.bytes, totalBytes, size)
     blocks[id] = previous.copy(
@@ -89,10 +94,12 @@ class LiveTail {
       revision = maxOf(previous.revision, revision),
       gap = size < announced
     )
-    snapshot()
+    return snapshot()
   }
 
-  fun apply(json: String): LiveTailSnapshot = synchronized(gate) { applyUnlocked(json) }
+  /** [publish] runs inside the tail lock, as for [acceptFetch]. */
+  fun apply(json: String, publish: (LiveTailSnapshot) -> Unit = {}): LiveTailSnapshot =
+    synchronized(gate) { applyUnlocked(json).also(publish) }
 
   private fun applyUnlocked(json: String): LiveTailSnapshot {
     val root = parseJson(json) ?: return snapshot()

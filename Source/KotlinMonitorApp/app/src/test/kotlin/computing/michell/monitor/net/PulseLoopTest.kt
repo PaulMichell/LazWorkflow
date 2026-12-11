@@ -314,6 +314,83 @@ class PulseLoopTest {
   }
 
   @Test
+  fun thePulseRequestSaysAppliedOnlyWhenTheQueryDoes() {
+    val server = MockWebServer()
+    server.start()
+    val client = OkHttpClient()
+    try {
+      server.enqueue(MockResponse().setBody(ValidPulse))
+      server.enqueue(MockResponse().setBody(ValidPulse))
+      val base = "http://${server.hostName}:${server.port}/".toHttpUrl()
+      assertTrue(requestPulse(client, base, PulseQuery(3, "old", 250, "secret-token", applied = true)) is PulseFetch.Ok)
+      assertEquals("/v4/pulse?after=3&epoch=old&interval=250&applied=1", server.takeRequest().path)
+      assertTrue(requestPulse(client, base, PulseQuery(3, "old", 250, "secret-token")) is PulseFetch.Ok)
+      assertEquals("/v4/pulse?after=3&epoch=old&interval=250", server.takeRequest().path)
+    } finally {
+      client.dispatcher.executorService.shutdown()
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun withoutAnApplyHookAfterIsTheRevisionReceivedAndIsNotClaimedApplied() {
+    val source = script(okPulse("e", 1), okPulse("e", 2))
+    val clock = VirtualClock()
+    val loop = PulseLoop(source, clock) { 999 }
+    try {
+      loop.start()
+      await("second request") { source.calls == 2 }
+      val queries = synchronized(source) { source.queries.toList() }
+      assertEquals(listOf(0L, 1L), queries.map { it.after })
+      assertTrue(queries.none { it.applied })
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun afterAdvancesOnlyWhenThePulseApplies() {
+    val source = script(okPulse("e", 1), okPulse("e", 1), okPulse("e", 2))
+    val clock = VirtualClock()
+    val hooked = java.util.Collections.synchronizedList(ArrayList<String>())
+    val loop = PulseLoop(source, clock, onPulse = { json ->
+      hooked.add(json)
+      hooked.size > 1
+    }) { 999 }
+    try {
+      loop.start()
+      await("first apply fails") { hooked.size == 1 && loop.state.value is LinkState.Connected }
+      assertTrue("A pulse that did not apply is not published", loop.pulses.replayCache.isEmpty())
+      assertEquals(1, source.calls)
+      clock.advanceTo(PulseIntervalDefaultMs)
+      await("third request") { source.calls == 3 }
+      val queries = synchronized(source) { source.queries.toList() }
+      assertEquals("The failed pulse is requested again, then rev 1 is acknowledged", listOf(0L, 0L, 1L), queries.map { it.after })
+      assertEquals(listOf("", "", "e"), queries.map { it.epoch })
+      assertTrue(queries.all { it.applied })
+      await("rev 2 published") { loop.pulses.replayCache.lastOrNull()?.rev == 2L }
+      assertEquals(3, hooked.size)
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aPulseAtTheAppliedRevisionDoesNotApplyAgain() {
+    val source = script(okPulse("e", 1), okPulse("e", 1), okPulse("e", 2))
+    val clock = VirtualClock()
+    val hooked = java.util.concurrent.atomic.AtomicInteger()
+    val loop = PulseLoop(source, clock, onPulse = { hooked.incrementAndGet(); true }) { 999 }
+    try {
+      loop.start()
+      await("rev 2 published") { loop.pulses.replayCache.lastOrNull()?.rev == 2L }
+      assertEquals(2, hooked.get())
+    } finally {
+      loop.close()
+    }
+  }
+
+  @Test
   fun disconnectCancelsASilentRequestAndRestartCanPublish() {
     val server = MockWebServer()
     server.start()

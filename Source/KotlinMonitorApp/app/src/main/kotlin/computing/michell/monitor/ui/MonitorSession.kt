@@ -56,7 +56,9 @@ class MonitorSession internal constructor(
   private val routeForAttempt: () -> WifiRoute? = { null },
   private val sessionDispatcher: CoroutineDispatcher = Dispatchers.Main,
   private val waitForRetry: suspend (Long) -> Unit = { delay(it) },
-  private val imageStorage: File? = null
+  private val imageStorage: File? = null,
+  /** Pulse and heartbeat collectors. The tail is applied earlier, on the pulse thread. */
+  private val collectorDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : AutoCloseable {
   constructor(application: Application) : this(
     openMonitorDatabase(application),
@@ -77,7 +79,6 @@ class MonitorSession internal constructor(
   val link: StateFlow<LinkState> = linkState.asStateFlow()
   private val pulseState = MutableStateFlow("")
   val pulseJson: StateFlow<String> = pulseState.asStateFlow()
-  private val tailHolder = LiveTail()
   private val tailState = MutableStateFlow(LiveTailSnapshot.Empty)
   val liveTail: StateFlow<LiveTailSnapshot> = tailState.asStateFlow()
   private val seenState = MutableStateFlow(0L)
@@ -311,14 +312,28 @@ class MonitorSession internal constructor(
     url: HttpUrl, http: MonitorHttp, token: String, scope: CoroutineScope, route: WifiRoute?, attempt: Long, newlyClaimed: Boolean
   ) {
     val presented = AtomicReference("")
-    val created = PulseLoop(httpPulseSource(http.pulse, url, presented::set), heldCursor = { tailHolder.heldCursor() })
+    // One tail per attempt: a late apply from a retired loop cannot touch the next attempt's text.
+    val tail = LiveTail()
+    val latest = AtomicReference<AppliedPulse?>(null)
+    // Runs on the pulse thread before rev advances. Parsing holds only the tail lock; publishing takes publication.
+    val applyPulse: (String) -> Boolean = { json ->
+      var published = false
+      tail.apply(json) { snapshot ->
+        published = owned(attempt) {
+          tailState.value = snapshot
+          latest.set(AppliedPulse(json, snapshot, System.currentTimeMillis()))
+        }
+      }
+      published
+    }
+    val created = PulseLoop(
+      httpPulseSource(http.pulse, url, presented::set), heldCursor = { tail.heldCursor() }, onPulse = applyPulse
+    )
     created.intervalMs = if (pollingAllowed.value) PulseIntervalWatchMs else PulseIntervalDefaultMs
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
     engine.onLiveBody = { id, body, revision, total ->
-      owned(attempt) {
-        tailState.value = tailHolder.acceptFetch(id, body, revision, total)
-      }
+      tail.acceptFetch(id, body, revision, total) { snapshot -> owned(attempt) { tailState.value = snapshot } }
     }
     val sender = CommandSender(
       database, http.commands, url, endpoint, token,
@@ -374,9 +389,12 @@ class MonitorSession internal constructor(
         if (reclaim) startAttempt(ConnectionRequest(url, "", "", "", applyPin = false, expiredToken = token))
       }
     }
-    scope.launch {
+    // The state collector stays on the session dispatcher: it may restart the attempt.
+    scope.launch(collectorDispatcher) {
       var firstPulse = true
-      created.pulses.collect { message ->
+      created.pulses.collect {
+        // The newest applied pulse and the tail it made travel together, so the engine never sees a mismatched pair.
+        val applied = latest.getAndSet(null) ?: return@collect
         try {
           if (!owned(attempt) {
             if (firstPulse) {
@@ -385,21 +403,19 @@ class MonitorSession internal constructor(
                 if (Log.isLoggable("RemoteMonitor", Log.DEBUG)) Log.d("RemoteMonitor", "First valid v4 pulse received")
               }
             }
-            pulseReceivedAtMs = message.receivedAtMs
-            val applied = tailHolder.apply(message.json)
-            tailState.value = applied
-            pulseState.value = message.json
+            pulseReceivedAtMs = applied.receivedAtMs
+            pulseState.value = applied.json
             connectingState.value = false
-            WatchBridge.publish(message.json)
-            engine.onPulse(message.json, applied)
+            engine.onPulse(applied.json, applied.tail)
           }) return@collect
+          WatchBridge.publish(applied.json)
         } catch (error: Exception) {
           if (error is kotlinx.coroutines.CancellationException) throw error
-          Log.e("RemoteMonitor", "Could not apply a pulse", error)
+          Log.e("RemoteMonitor", "Could not publish a pulse", error)
         }
       }
     }
-    scope.launch {
+    scope.launch(collectorDispatcher) {
       created.heartbeats.collect { message ->
         owned(attempt) {
           seenState.value = message.receivedAtMs
@@ -437,7 +453,6 @@ class MonitorSession internal constructor(
       commands = null
       connectingState.value = false
       pulseReceivedAtMs = 0L
-      tailHolder.clear()
       tailState.value = LiveTailSnapshot.Empty
       pulseState.value = ""
       seenState.value = 0L
@@ -470,6 +485,9 @@ class MonitorSession internal constructor(
     paired = false
   }
 }
+
+/** A pulse the tail has applied, with the snapshot it made. */
+private data class AppliedPulse(val json: String, val tail: LiveTailSnapshot, val receivedAtMs: Long)
 
 /** Latest pulse control flags. [serial] changes on every answer, including a same-revision stop. */
 data class PulseControls(

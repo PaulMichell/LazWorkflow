@@ -4,7 +4,9 @@ package computing.michell.monitor.net
 
    One in-flight call is cancelled when the attempt is superseded. An older
    attempt does not publish link state, pulse text, or timestamps. The envelope
-   is validated before Connected. Occupied and unpaired wait for a state change. */
+   is validated before Connected. Occupied and unpaired wait for a state change.
+   With an apply hook, a changed pulse is applied on this thread and `after`
+   advances only once it has applied, so `after` is an acknowledgement. */
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
@@ -69,7 +71,9 @@ data class PulseQuery(
   val token: String,
   val heldId: String = "",
   val heldBytes: Int = 0,
-  val heldCheck: String = ""
+  val heldCheck: String = "",
+  /** True when [after] is the revision the phone has applied, not only received. */
+  val applied: Boolean = false
 )
 
 data class PulseMessage(
@@ -158,6 +162,9 @@ class PulseLoop(
   private val source: PulseSource,
   private val clock: PulseClock = SystemPulseClock(),
   private val heldCursor: () -> HeldCursor = { HeldCursor.Empty },
+  /** Applies a changed pulse on the loop thread. Without it, `after` is the last revision received.
+      With it, `after` advances only when this returns true, and the query says so with `applied=1`. */
+  private val onPulse: ((String) -> Boolean)? = null,
   private val roll: () -> Int = { ThreadLocalRandom.current().nextInt(1000) }
 ) : AutoCloseable {
   private val states = MutableStateFlow<LinkState>(LinkState.Stopped)
@@ -306,7 +313,7 @@ class PulseLoop(
         if (!running) return@synchronized null
         Triple(generation, nudges, PulseQuery(
           rev, epoch, intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs), token,
-          held.id, held.bytes, held.check
+          held.id, held.bytes, held.check, onPulse != null
         ))
       } ?: continue
       val requestedAt = System.nanoTime()
@@ -325,16 +332,36 @@ class PulseLoop(
       } catch (error: Exception) {
         classifyPulseFailure(error)
       }
-      val waitUntil = synchronized(gate) {
+      val checked = if (result is PulseFetch.Ok) decodePulse(result.json) else result
+      val accepted = synchronized(gate) {
         if (requestGeneration != generation || !running) return@synchronized null
         activeCall = null
-        val checked = if (result is PulseFetch.Ok) decodePulse(result.json) else result
-        val accepted = if (checked is PulseFetch.Ok &&
+        if (checked is PulseFetch.Ok &&
           (checked.epoch in retiredEpochs || (checked.epoch == epoch && checked.rev < rev))) PulseFetch.Status(502)
         else checked
-        apply(clock.now(), accepted, requestedAt).also { signalChange() }
+      } ?: continue
+      // Only this thread moves epoch and rev, so the test still holds while the hook parses outside the gate.
+      val applied = accepted !is PulseFetch.Ok || !isNewPulse(accepted) || applyPulse(accepted.json)
+      val waitUntil = synchronized(gate) {
+        if (requestGeneration != generation || !running) return@synchronized null
+        apply(clock.now(), accepted, requestedAt, applied).also { signalChange() }
       } ?: continue
       clock.delayUntil(waitUntil) { nudges != seen || !running || !scope.isActive }
+    }
+  }
+
+  private fun isNewPulse(result: PulseFetch.Ok): Boolean = synchronized(gate) {
+    epoch.isEmpty() || result.epoch != epoch || result.rev != rev
+  }
+
+  private fun applyPulse(json: String): Boolean {
+    val hook = onPulse ?: return true
+    return try {
+      hook(json)
+    } catch (error: kotlinx.coroutines.CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      false
     }
   }
 
@@ -353,27 +380,32 @@ class PulseLoop(
     }
   }
 
-  private fun apply(now: Long, result: PulseFetch, requestedAt: Long): Long? {
+  /** [applied] false keeps epoch and rev, so the next request asks for this pulse again. */
+  private fun apply(now: Long, result: PulseFetch, requestedAt: Long, applied: Boolean): Long? {
     when (result) {
       is PulseFetch.Ok -> {
         failureIndex = 0
         awaitingChange = false
         val changed = epoch.isEmpty() || result.epoch != epoch || result.rev != rev
-        if (result.epoch != epoch) {
-          if (epoch.isNotEmpty()) retiredEpochs.add(epoch)
-          epoch = result.epoch
+        if (applied) {
+          if (result.epoch != epoch) {
+            if (epoch.isNotEmpty()) retiredEpochs.add(epoch)
+            epoch = result.epoch
+          }
+          rev = result.rev
         }
-        rev = result.rev
-        states.value = LinkState.Connected(now)
         val status = parseJson(result.json)?.field("status")
         val stopPending = status?.bool("stop_pending") == true
         val sending = status?.bool("sending") == true
         val message = PulseMessage(
-          epoch, rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending, sending = sending
+          result.epoch, result.rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending, sending = sending
         )
+        // Connected comes before the heartbeat, which the session matches against it.
+        states.value = LinkState.Connected(now)
+        if (applied && changed) pulseFlow.tryEmit(message)
         heartbeatFlow.tryEmit(message)
-        if (changed) pulseFlow.tryEmit(message)
-        return null
+        // A pulse that did not apply is asked for again after one interval, not in a tight loop.
+        return if (applied) null else now + intervalMs.coerceIn(PulseIntervalMinMs, PulseIntervalMaxMs)
       }
       is PulseFetch.Unauthorized -> {
         running = false
@@ -435,6 +467,8 @@ private fun requestPulse(
         addQueryParameter("held_bytes", query.heldBytes.toString())
         if (query.heldCheck.isNotEmpty()) addQueryParameter("held_check", query.heldCheck)
       }
+      // The host then omits text the phone already holds at after, so send it only when after means applied.
+      if (query.applied) addQueryParameter("applied", "1")
     }
     .build()
   // The host keeps the connection, so pulses reuse one TLS socket. A cancelled call drops its socket.

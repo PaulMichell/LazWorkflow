@@ -59,6 +59,8 @@ class MonitorWatchService : Service() {
     super.onDestroy()
   }
 
+  /** WatchBridge calls this from a background collector, and onStartCommand from the main thread. */
+  @Synchronized
   internal fun applyPulse(json: String, nowMs: Long) {
     if (json.isEmpty()) {
       stopWatch(completion = false)
