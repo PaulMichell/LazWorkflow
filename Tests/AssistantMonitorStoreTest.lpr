@@ -403,6 +403,8 @@ Var
   Turn: TAssistantMonitorTurn;
   Snap: TMonitorSnapshot;
   First, Closed, Added, Changed: QWord;
+  Bump: Integer;
+  Steady: Boolean;
 Begin
   Snap := TMonitorSnapshot.Create;
   SetLength(Turn.Blocks, 1);
@@ -431,10 +433,28 @@ Begin
   CopyMonitorTurn(Turn, Snap);
   Added := Snap.LiveRev;
   Check('a new item changes the outline revision', Added <> Closed);
-  Turn.Blocks[1].Revision := 2;
+  Steady := True;
+  For Bump := 1 To 50 Do
+    Begin
+      Turn.Blocks[1].Revision := 1 + Bump;
+      Turn.Blocks[1].DurationMs := 40 + Bump * 100;
+      Turn.Blocks[1].Body := Turn.Blocks[1].Body + 'x';
+      CopyMonitorTurn(Turn, Snap);
+      If Snap.LiveRev <> Added Then
+        Steady := False;
+    End;
+  Check('fifty token bumps on one item keep the outline revision', Steady);
+  Turn.Blocks[1].Title := 'Search again';
   CopyMonitorTurn(Turn, Snap);
   Changed := Snap.LiveRev;
-  Check('a lower item revision changes the outline revision', Changed <> Added);
+  Check('renaming an item changes the outline revision', Changed <> Added);
+  SetLength(Turn.Blocks, 3);
+  Turn.Blocks[2].BlockId := 'c';
+  Turn.Blocks[2].Kind := 'tool';
+  Turn.Blocks[2].Running := True;
+  Turn.Blocks[2].Ok := True;
+  CopyMonitorTurn(Turn, Snap);
+  Check('adding a tool card changes the outline revision', Snap.LiveRev <> Changed);
   Snap.Release;
 End;
 

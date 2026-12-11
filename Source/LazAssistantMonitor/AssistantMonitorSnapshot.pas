@@ -200,7 +200,8 @@ Begin
   FoldOutlineByte(Hash, 0);
 End;
 
-{ Changes when an item appears, closes, or changes. Not only the maximum item revision. }
+{ Structural: changes when an item appears, closes, is renamed, or gains an image. A token does not change it,
+  because each item's revision and byte length travel in live.items, and DurationMs ticks while a tool runs. }
 Function OutlineRevision(Const Items: Array Of TMonitorSnapshotItem): QWord;
 Var
   Index, ImageIndex: Integer;
@@ -215,9 +216,6 @@ Begin
       FoldOutlineText(Result, Items[Index].State);
       FoldOutlineText(Result, Items[Index].Title);
       FoldOutlineText(Result, Items[Index].ToolName);
-      FoldOutlineText(Result, IntToStr(Items[Index].Revision));
-      FoldOutlineText(Result, IntToStr(Items[Index].DurationMs));
-      FoldOutlineText(Result, IntToStr(Length(Items[Index].Body)));
       For ImageIndex := 0 To High(Items[Index].Images) Do
         Begin
           FoldOutlineText(Result, Items[Index].Images[ImageIndex].Id);

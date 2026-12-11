@@ -57,7 +57,9 @@ for the session. A second wait from the same token replaces the first. A differe
 event is reset under the lock before the wait, so a change that arrives as the waiter goes to sleep is not lost.
 `stop_pending` is answered on the transition only.
 
-`live.rev` changes when an item appears, closes, or changes. It is not only the maximum item revision.
+`live.rev` is structural. It changes when an item appears, closes, or changes its id, kind, title, tool name, or
+images. A token does not change it: each item's `revision` and `bytes` in `live.items` carry text progress, and a
+running tool's duration is not part of it.
 `live.item` is the running-item summary and carries no text, so a pulse with nothing new still parses.
 `live.items` is one object per live block: `id`, `kind`, `state`, `title`, `tool_name`, `revision` and `bytes`.
 The running item is first. A dirty block also has `start`, `text`, `more` and `gap`. At most 16 KiB of text is
