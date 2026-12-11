@@ -175,6 +175,9 @@ Function IsoNowUtc: String;
 Function ProjectAssistantRoot: String;
 /// Test hook. The next generated archive id uses this value once, then the clock. Empty clears it.
 Procedure SetNextArchiveIdForTest(Const ArchiveId: String);
+{ Test probe. Incremented on every history list, including an empty root. }
+Function ConversationListHistoryCallCount: Integer;
+Procedure ResetConversationListHistoryCallCount;
 
 Var
   ProjectAssistantConversation: TAssistantConversationStore;
@@ -198,6 +201,7 @@ Const
 
 Var
   ForcedArchiveId: String;
+  HistoryListCalls: Integer;
 
 Function AssistantModeToStr(Mode: TAssistantMode): String;
 Begin
@@ -1105,6 +1109,16 @@ Begin
   ForcedArchiveId := ArchiveId;
 End;
 
+Function ConversationListHistoryCallCount: Integer;
+Begin
+  Result := HistoryListCalls;
+End;
+
+Procedure ResetConversationListHistoryCallCount;
+Begin
+  HistoryListCalls := 0;
+End;
+
 Function ArchiveIdIsSafe(Const ArchiveId: String): Boolean;
 Var
   I: Integer;
@@ -1567,6 +1581,7 @@ Var
   Sorted: TStringList;
   Lines: TStringList;
 Begin
+  Inc(HistoryListCalls);
   Result := False;
   FLastError := '';
   If Not Assigned(Items) Then

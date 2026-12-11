@@ -617,6 +617,8 @@ Type
       A known image keeps its missing flag. A new image is checked once. }
     Function FillMonitorLiveChanges(Const SentBlocks: Array Of TAssistantMonitorBlock; Out Turn: TAssistantMonitorTurn;
       Out ErrorText: String): Boolean;
+    { Marks a sending turn with one answer block so a live copy has a body to read. }
+    Procedure ArmMonitorLiveCopyProbe(Const BlockId, Body: String);
     /// False until the open conversation has been loaded. A phone resume waits for this.
     Function MonitorScreenReady: Boolean;
     /// Copies BuildSections. Does not write the plan file.
@@ -8773,6 +8775,20 @@ Begin
     Trace.Free;
     Seen.Free;
   End;
+End;
+
+Procedure TProjectAssistantForm.ArmMonitorLiveCopyProbe(Const BlockId, Body: String);
+Var
+  Block: TTraceBlock;
+Begin
+  FSending := True;
+  FStreamingActive := True;
+  FTurnRecorded := False;
+  Block := FTrace.EnsureAnswer;
+  Block.ID := BlockId;
+  Block.Title := 'Reply';
+  Block.Running := True;
+  Block.Body := Body;
 End;
 
 Function TProjectAssistantForm.FillMonitorLiveChanges(Const SentBlocks: Array Of TAssistantMonitorBlock;

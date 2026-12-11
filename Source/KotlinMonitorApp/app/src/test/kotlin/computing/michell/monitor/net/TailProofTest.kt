@@ -1,0 +1,250 @@
+package computing.michell.monitor.net
+
+/* Host-tail proofs for the phone (c) 2026 Michell Computing. */
+
+import computing.michell.monitor.data.OutboxPending
+import computing.michell.monitor.data.OutboxRow
+import computing.michell.monitor.data.host
+import computing.michell.monitor.data.openTestDatabase
+import computing.michell.monitor.ui.model.MonitorUi
+import computing.michell.monitor.ui.projectMonitor
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class TailProofTest {
+  @Test
+  fun threePulseSuffixesUpdateTheTailAndLiveBlockWithNoRoomWrite() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      val tail = LiveTail()
+      var previous = MonitorUi(showThinking = true, showTools = true)
+      var body = ""
+      listOf("one", " two", " three").forEach { part ->
+        val start = body.toByteArray(Charsets.UTF_8).size
+        body += part
+        val bytes = body.toByteArray(Charsets.UTF_8).size
+        val json = livePulse(bytes, start, gap = false, text = part)
+        val applied = tail.apply(json)
+        previous = projectMonitor(dao, json, LinkState.Connected(1L), 1L, true, previous, tail = applied, assistantEndpoint = "desk")
+        assertEquals(body, applied.blocks.single().body)
+        assertEquals(body, previous.live?.blocks?.single()?.body.orEmpty())
+        assertNull(dao.item("answer"))
+      }
+    } finally {
+      database.close()
+    }
+  }
+
+  @Test
+  fun aGapReplacesTheBody() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      val tail = LiveTail()
+      val first = livePulse(11, 0, gap = false, text = "hello world")
+      var previous = projectMonitor(dao, first, LinkState.Connected(1L), 1L, true, MonitorUi(showThinking = true), tail = tail.apply(first))
+      val gap = livePulse(8, 0, gap = true, text = "replaced")
+      val applied = tail.apply(gap)
+      previous = projectMonitor(dao, gap, LinkState.Connected(1L), 1L, true, previous, tail = applied)
+      assertEquals("replaced", applied.blocks.single().body)
+      assertEquals("replaced", previous.live?.blocks?.single()?.body.orEmpty())
+      assertFalse(previous.live?.blocks?.single()?.body.orEmpty().contains("hello world"))
+    } finally {
+      database.close()
+    }
+  }
+
+  @Test
+  fun aMismatchedCheckDoesNotAppend() {
+    val prefix = "a".repeat(70)
+    val fromValues = CopyOnWriteArrayList<String>()
+    val sawZero = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    withItemServer({ request ->
+      val from = request.requestUrl?.queryParameter("from").orEmpty()
+      if (request.path.orEmpty().contains("/items/")) fromValues.add(from)
+      when (from) {
+        "70" -> MockResponse().setBody(itemJson("STITCH", start = 10, bytes = 80))
+        "0" -> {
+          sawZero.countDown()
+          release.await(5, TimeUnit.SECONDS)
+          MockResponse().setBody(itemJson("FULLTEXT", start = 0, bytes = 8))
+        }
+        else -> MockResponse().setResponseCode(400)
+      }
+    }) { engine, database ->
+      val tail = LiveTail()
+      tail.apply(livePulse(prefix.length, 0, gap = false, text = prefix, itemId = "item-a"))
+      val gap = gapPulse("epoch", 1, 80)
+      val held = tail.apply(gap)
+      assertEquals(prefix, held.blocks.single { it.id == "item-a" }.body)
+      engine.onPulse(gap, held)
+      assertTrue(sawZero.await(3, TimeUnit.SECONDS))
+      assertEquals(listOf("70", "0"), fromValues)
+      val mid = database.monitor().item("item-a")?.body
+      assertFalse(mid == prefix + "STITCH")
+      assertFalse(mid.orEmpty().contains("STITCH"))
+      release.countDown()
+      assertTrue(engine.awaitIdle())
+      assertEquals("FULLTEXT", database.monitor().item("item-a")?.body.orEmpty())
+      assertFalse(database.monitor().item("item-a")?.body.orEmpty().contains("STITCH"))
+    }
+  }
+
+  @Test
+  fun anEpochChangeClearsTheCursor() {
+    val prefix = "b".repeat(70)
+    val fromValues = CopyOnWriteArrayList<String>()
+    withItemServer({ request ->
+      val from = request.requestUrl?.queryParameter("from").orEmpty()
+      if (request.path.orEmpty().contains("/items/")) fromValues.add(from)
+      val text = if (from == "70") "more!" else "fresh-body"
+      val start = if (from == "70") 70 else 0
+      val bytes = if (from == "70") 75 else text.length
+      MockResponse().setBody(itemJson(text, start, bytes))
+    }) { engine, _ ->
+      val tail = LiveTail()
+      val seeded = tail.apply(livePulse(prefix.length, 0, gap = false, text = prefix, itemId = "item-a"))
+      engine.onPulse(gapPulse("e1", 1, 80), seeded)
+      assertTrue(engine.awaitIdle())
+      assertEquals(listOf("70"), fromValues.toList())
+      fromValues.clear()
+      val cleared = tail.apply(gapPulse("e2", 2, 90))
+      assertEquals("", cleared.blocks.single().body)
+      engine.onPulse(gapPulse("e2", 2, 90), cleared)
+      assertTrue(engine.awaitIdle())
+      assertEquals(listOf("0"), fromValues.toList())
+    }
+  }
+
+  @Test
+  fun aCatalogueJobStartedBeforeThePulseDoesNotDelayTheTailApply() {
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().contains("/turns")) {
+          started.countDown()
+          release.await(5, TimeUnit.SECONDS)
+          return MockResponse().setBody("""{"id":"c1","etag":"e","from":0,"turns":[],"next":null}""")
+        }
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
+    try {
+      engine.onPulse(historyPulse())
+      assertTrue(started.await(2, TimeUnit.SECONDS))
+      val tail = LiveTail()
+      val json = livePulse(5, 0, gap = false, text = "hello")
+      val began = System.nanoTime()
+      val applied = tail.apply(json)
+      val projected = projectMonitor(
+        database.monitor(), json, LinkState.Connected(1L), 1L, true, MonitorUi(showThinking = true), tail = applied, assistantEndpoint = "desk"
+      )
+      engine.onPulse(json, applied)
+      val elapsedMs = (System.nanoTime() - began) / 1_000_000
+      assertTrue("tail apply waited ${elapsedMs}ms on the catalogue job", elapsedMs < 400)
+      assertEquals(1, release.count)
+      assertEquals("hello", applied.blocks.single().body)
+      assertEquals("hello", projected.live?.blocks?.single()?.body.orEmpty())
+    } finally {
+      release.countDown()
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  @Test
+  fun projectMonitorDoesNotDeleteAnOutboxRow() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      dao.replaceHost(host("desk"))
+      dao.replaceOutbox(OutboxRow("cmd-1", "desk", "send", """{"text":"fix this"}""", 10, OutboxPending, ""))
+      val tail = LiveTail()
+      val first = livePulse(4, 0, gap = false, text = "held")
+      var previous = projectMonitor(dao, first, LinkState.Connected(1L), 1L, true, MonitorUi(showThinking = true), tail = tail.apply(first), assistantEndpoint = "desk")
+      val second = livePulse(9, 4, gap = false, text = " more")
+      previous = projectMonitor(dao, second, LinkState.Connected(1L), 2L, true, previous, tail = tail.apply(second), assistantEndpoint = "desk")
+      assertEquals("held more", previous.live?.blocks?.single()?.body.orEmpty())
+      assertNotNull(dao.outboxItem("cmd-1"))
+      assertEquals(1, dao.outbox().size)
+    } finally {
+      database.close()
+    }
+  }
+
+  private fun withItemServer(
+    answer: (RecordedRequest) -> MockResponse,
+    body: (SyncEngine, computing.michell.monitor.data.MonitorDatabase) -> Unit
+  ) {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().contains("/items/")) return answer(request)
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
+    engine.followMs = 0
+    try {
+      body(engine, database)
+    } finally {
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  private fun livePulse(bytes: Int, start: Int, gap: Boolean, text: String, itemId: String = "answer"): String {
+    return """{"epoch":"epoch","rev":1,"status":{"available":true,"busy":true,"sending":true,"mode":"build","phase":"tool","status_text":"Running","activity":"Running"},"conversation":{"id":"c1","title":"Chat","etag":"etag","turn_count":1},"live":{"turn_id":"t-live","turn_index":1,"rev":1,"item":{"id":"$itemId","kind":"answer","state":"running","rev":1,"bytes":$bytes},"items":[{"id":"$itemId","kind":"answer","state":"running","title":"Reply","revision":1,"bytes":$bytes,"start":$start,"text":${quote(text)},"gap":$gap,"more":false}]},"closed_turn":null,"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"c","plans":"p","tasks":"t"},"approval":null}"""
+  }
+
+  private fun gapPulse(epoch: String, rev: Long, itemBytes: Int): String {
+    return """{"epoch":"$epoch","rev":$rev,"status":{"sending":true,"busy":true},"conversation":{"id":"c1","title":"Chat","etag":"e","turn_count":0},"live":{"turn_id":"t-live","turn_index":1,"rev":$rev,"item":{"id":"item-a","kind":"answer","state":"running","rev":$rev,"bytes":$itemBytes},"items":[{"id":"item-a","kind":"answer","state":"running","revision":$rev,"bytes":$itemBytes,"text":"","gap":true,"more":false}]},"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
+  }
+
+  private fun historyPulse(): String {
+    return """{"epoch":"epoch","rev":1,"status":{"sending":false},"conversation":{"id":"c1","title":"Chat","etag":"e","turn_count":2},"live":null,"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
+  }
+
+  private fun itemJson(text: String, start: Int, bytes: Int): String {
+    return """{"id":"item-a","rev":1,"state":"running","total_bytes":$bytes,"start":$start,"text":${quote(text)}}"""
+  }
+
+  private fun quote(text: String): String {
+    return buildString {
+      append('"')
+      text.forEach { char ->
+        when (char) {
+          '\\' -> append("\\\\")
+          '"' -> append("\\\"")
+          else -> append(char)
+        }
+      }
+      append('"')
+    }
+  }
+}

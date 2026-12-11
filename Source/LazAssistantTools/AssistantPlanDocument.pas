@@ -31,6 +31,9 @@ Function AssistantPlanDocumentRevision(Const RelativeOrAbsolute: String): String
 Function AssistantPlanFileRevision(Const RelativeOrAbsolute: String): String;
 { Same hash of an absolute path. Does not resolve against the project. }
 Function AssistantPlanHashFile(Const AbsolutePath: String): String;
+{ Test probe. Incremented on every call, including a missing path. }
+Function AssistantPlanHashCallCount: Integer;
+Procedure ResetAssistantPlanHashCallCount;
 Function AssistantPlanHashStart: UInt64;
 Procedure AssistantPlanHashFold(Var Hash: UInt64; Const Data; Count: Integer);
 Function AssistantPlanHashHex(Hash: UInt64): String;
@@ -194,8 +197,22 @@ Begin
   Result := PlanFileRevision(Body);
 End;
 
+Var
+  PlanHashCalls: Integer;
+
+Function AssistantPlanHashCallCount: Integer;
+Begin
+  Result := PlanHashCalls;
+End;
+
+Procedure ResetAssistantPlanHashCallCount;
+Begin
+  PlanHashCalls := 0;
+End;
+
 Function AssistantPlanHashFile(Const AbsolutePath: String): String;
 Begin
+  Inc(PlanHashCalls);
   Result := '';
   If Trim(AbsolutePath) = '' Then
     Exit;

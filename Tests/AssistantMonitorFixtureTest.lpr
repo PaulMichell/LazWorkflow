@@ -12,11 +12,26 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, AssistantMonitorSnapshot, AssistantMonitorCodec;
+  Interfaces, Forms, Classes, SysUtils, Contnrs, AssistantTestIDEHost, AssistantSessionObserve,
+  AssistantMonitorSnapshot, AssistantMonitorCodec, AssistantMonitorPulse, AssistantPlanDocument,
+  AssistantConversation, ProjectAssistantForm, AssistantMonitorMain;
 
 Var
   FailCount: Integer;
   WriteMode: Boolean;
+  PublishCount: Integer;
+
+Type
+  TBurstSource = Class(TMonitorSnapshotSource)
+    Body: String;
+    Revision: QWord;
+    Live: Boolean;
+    TurnId: String;
+    StatusText: String;
+    CatalogueFills: Integer;
+    Function FillLive(Snap: TMonitorSnapshot): Boolean; Override;
+    Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Override;
+  End;
 
 Procedure Check(Const Title: String; Condition: Boolean);
 Begin
@@ -240,6 +255,9 @@ Begin
   Check('plan sends an etag validator', Pos('"etag":', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'plan.json')) > 0);
   Check('plan document records the markdown type', Pos(MonitorPlanDocumentContentType,
     LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'plan-document.json')) > 0);
+  Check('pulse-idle.json still matches', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'pulse-idle.json') = IdlePulse);
+  Check('pulse-sending.json still matches', LoadText(IncludeTrailingPathDelimiter(FixtureDir) + 'pulse-sending.json') =
+    MonitorPulseJson(Nil, 'epoch-1', '2026-11-24T10:15:02.120Z', True));
 End;
 
 Function TailHash(Const Body: AnsiString; Bytes: Integer): String;
@@ -292,16 +310,26 @@ Begin
     Check('running item is listed first', Pos('"items":[{"id":"answer"', Json) > 0);
     Check('a matched cursor sends the suffix', Pos('"text":"aaaaaaXYZ","more":false,"gap":false', Json) > 0);
     Check('a matched cursor does not resend the prefix', Pos('"text":"' + Prefix, Json) = 0);
+    Check('a pulse whose held_bytes matches returns the suffix', Pos('"start":64,"text":"aaaaaaXYZ"', Json) > 0);
+    Snap.Items[1].Revision := 44;
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64,
+      TailHash(Snap.Items[1].Body, 64), '', Nil);
+    Check('a revision jump of forty with a matching cursor is still a suffix',
+      Pos('"text":"aaaaaaXYZ","more":false,"gap":false', Json) > 0);
     Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '', Nil);
-    Check('a mismatched cursor does not send a tail window', Pos('"text":"aaaaaaXYZ"', Json) = 0);
+    Check('a check mismatch returns gap and does not return a stitchable tail', (Pos('"gap":true', Json) > 0) And
+      (Pos('"start":64', Json) = 0) And (Pos('"text":"aaaaaaXYZ"', Json) = 0));
     Check('a mismatched cursor that fits sends the whole body', Pos('"start":0,"text":"' + Prefix + 'XYZ"', Json) > 0);
-    Check('a mismatched cursor sets gap', Pos('"gap":true', Json) > 0);
     Check('an empty tool card is listed without text', Pos('"id":"tool","kind":"tool","state":"done","title":"build",' +
       '"tool_name":"run_compile","revision":1,"bytes":0}', Json) > 0);
     Snap.Items[1].Body := StringOfChar('b', MonitorPulseTextCap + 100);
     Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z');
     Check('a body over 16 KiB is not sent as a window', Pos('"text":"bbbb', Json) = 0);
     Check('an oversized body leaves text empty', Pos('"text":"","more":false,"gap":true', Json) > 0);
+    Snap.Items[1].Body := StringOfChar('c', MonitorPulseTextCap + 40);
+    Json := MonitorPulseJson(Snap, 'epoch-1', '2026-11-24T10:15:02.120Z', False, 'answer', 64, 'dead', '', Nil);
+    Check('a long check mismatch is not a stitchable tail', (Pos('"gap":true', Json) > 0) And (Pos('"start":64', Json) = 0) And
+      (Pos('"text":"c', Json) = 0));
     SetLength(Seen, 1);
     Seen[0].Id := 'tool';
     Seen[0].Revision := 1;
@@ -315,11 +343,226 @@ Begin
   End;
 End;
 
+Procedure CountPublish;
+Begin
+  Inc(PublishCount);
+End;
+
+Function TBurstSource.FillLive(Snap: TMonitorSnapshot): Boolean;
+Begin
+  Snap.Available := True;
+  Snap.Sending := Live;
+  Snap.HasLive := Live;
+  Snap.LiveTurnId := TurnId;
+  Snap.StatusText := StatusText;
+  If Live Then
+    Begin
+      SetLength(Snap.Items, 1);
+      Snap.Items[0].Id := 'answer';
+      Snap.Items[0].Kind := 'answer';
+      Snap.Items[0].State := 'running';
+      Snap.Items[0].Title := 'Reply';
+      Snap.Items[0].Revision := Revision;
+      Snap.Items[0].Body := Body;
+    End
+  Else
+    SetLength(Snap.Items, 0);
+  Result := True;
+End;
+
+Function TBurstSource.FillCatalogue(Snap: TMonitorSnapshot): Boolean;
+Var
+  History: TObjectList;
+Begin
+  Inc(CatalogueFills);
+  AssistantPlanHashFile('');
+  History := TObjectList.Create(True);
+  Try
+    If Assigned(ProjectAssistantConversation) Then
+      ProjectAssistantConversation.ListHistory(History);
+  Finally
+    History.Free;
+  End;
+  Result := True;
+End;
+
+Procedure Pump(Milliseconds: Integer);
+Var
+  Started: QWord;
+Begin
+  Started := GetTickCount64;
+  Repeat
+    CheckSynchronize;
+    Sleep(5);
+  Until GetTickCount64 - Started >= QWord(Milliseconds);
+End;
+
+Procedure PumpUntilRev(Previous: Int64);
+Var
+  Started: QWord;
+Begin
+  Started := GetTickCount64;
+  While (MonitorSnapshotRev <= Previous) And (GetTickCount64 - Started < 1000) Do
+    Begin
+      CheckSynchronize;
+      Sleep(5);
+    End;
+End;
+
+Function RevOf(Const Body: String): Int64;
+Var
+  At, EndAt: Integer;
+Begin
+  Result := -1;
+  At := Pos('"rev":', Body);
+  If At = 0 Then
+    Exit;
+  At := At + 6;
+  EndAt := At;
+  While (EndAt <= Length(Body)) And (Body[EndAt] In ['0'..'9']) Do
+    Inc(EndAt);
+  Result := StrToInt64Def(Copy(Body, At, EndAt - At), -1);
+End;
+
+Procedure TestLatestBodyBurst;
+Var
+  Source: TBurstSource;
+  Before, After: Int64;
+  CatalogueBefore: Integer;
+  Index: Integer;
+  Started: QWord;
+  Snap: TMonitorSnapshot;
+  Seen: String;
+Begin
+  Source := TBurstSource.Create;
+  Source.Live := True;
+  Source.TurnId := 'turn-live';
+  Source.Body := 'start';
+  Source.Revision := 1;
+  Source.StatusText := 'Running';
+  StartMonitorSnapshot(Source);
+  Try
+    Before := MonitorSnapshotRev;
+    PublishCount := 0;
+    SetMonitorPublishWake(@CountPublish);
+    ResetAssistantPlanHashCallCount;
+    ResetConversationListHistoryCallCount;
+    CatalogueBefore := Source.CatalogueFills;
+    Started := GetTickCount64;
+    For Index := 1 To 50 Do
+      Begin
+        Source.Revision := QWord(Index + 1);
+        Source.Body := 'body-' + IntToStr(Index);
+        TouchAssistantMirror;
+      End;
+    Check('fifty body bumps fit inside 200 ms', GetTickCount64 - Started < 200);
+    Pump(400);
+    Seen := '';
+    Snap := PublishedMonitorSnapshot;
+    If Assigned(Snap) Then
+      Begin
+        If Length(Snap.Items) > 0 Then
+          Seen := String(Snap.Items[0].Body);
+        Snap.Release;
+      End;
+    After := MonitorSnapshotRev;
+    Check('fifty body bumps publish the latest body', Seen = 'body-50');
+    Check('fifty body bumps are not fifty snapshots', (After > Before) And (After - Before < 50) And (PublishCount > 0) And
+      (PublishCount < 50));
+    Check('a transcript burst does not call the plan hash', AssistantPlanHashCallCount = 0);
+    Check('a transcript burst does not call the history list', ConversationListHistoryCallCount = 0);
+    Check('transcript wakes do not fill the catalogue', Source.CatalogueFills = CatalogueBefore);
+  Finally
+    SetMonitorPublishWake(Nil);
+    StopMonitorSnapshot;
+  End;
+End;
+
+Procedure TestClosedTurnTransition;
+Var
+  Source: TBurstSource;
+  Status: Integer;
+  Body: String;
+  Rev: Int64;
+Begin
+  Source := TBurstSource.Create;
+  Source.Live := True;
+  Source.TurnId := 'turn-1';
+  Source.Body := 'hello';
+  Source.Revision := 1;
+  Source.StatusText := 'Running';
+  ResetMonitorPulseClients;
+  SetMonitorPulseEpoch('epoch-tail');
+  StartMonitorSnapshot(Source);
+  Try
+    ServeMonitorPulse('phone', 'epoch-tail', 0, 50, '', 0, '', Status, Body);
+    Check('a live pulse has no closed_turn', (Status = 200) And (Pos('"closed_turn":null', Body) > 0));
+    Rev := RevOf(Body);
+    Source.Live := False;
+    Source.StatusText := 'done';
+    TouchAssistantMirror;
+    PumpUntilRev(Rev);
+    Check('the transition published', MonitorSnapshotRev > Rev);
+    ServeMonitorPulse('phone', 'epoch-tail', Rev, 50, '', 0, '', Status, Body);
+    Check('closed_turn is present on the transition', (Status = 200) And (Pos('"closed_turn":"turn-1"', Body) > 0));
+    Rev := RevOf(Body);
+    Source.StatusText := 'idle';
+    TouchAssistantMirror;
+    PumpUntilRev(Rev);
+    ServeMonitorPulse('phone', 'epoch-tail', Rev, 50, '', 0, '', Status, Body);
+    Check('closed_turn is absent after the transition', (Status = 200) And (Pos('"closed_turn":null', Body) > 0));
+  Finally
+    StopMonitorSnapshot;
+    ResetMonitorPulseClients;
+  End;
+End;
+
+Procedure TestLiveCopySkipsCatalogue;
+Var
+  Form: TProjectAssistantForm;
+  View: TAssistantMonitorView;
+  Turn: TAssistantMonitorTurn;
+  ErrorText: String;
+  Sent: TAssistantMonitorBlockArray;
+Begin
+  Form := TProjectAssistantForm.Create(Nil);
+  Try
+    Form.ArmMonitorLiveCopyProbe('item-live', 'latest body');
+    Try
+      Form.FillMonitorView(View);
+      Check('live view fills', True);
+    Except
+      On E: Exception Do
+        Check('live view fills (' + E.ClassName + ': ' + E.Message + ')', False);
+    End;
+    Try
+      SetLength(Sent, 0);
+      Form.FillMonitorLiveChanges(Sent, Turn, ErrorText);
+      Check('live changes fill', True);
+    Except
+      On E: Exception Do
+        Check('live changes fill (' + E.ClassName + ': ' + E.Message + ')', False);
+    End;
+  Finally
+    Form.Free;
+  End;
+  Try
+    Check('the live copy does not call the plan hash or the history list', MonitorLiveCopySkippedCatalogue);
+  Except
+    On E: Exception Do
+      Check('the live copy does not call the plan hash or the history list (' + E.Message + ')', False);
+  End;
+End;
+
 Begin
   FailCount := 0;
+  Application.Initialize;
   WriteMode := (ParamCount >= 1) And (ParamStr(1) = '--write');
   CheckAll;
   TestPulseTail;
+  TestLatestBodyBurst;
+  TestClosedTurnTransition;
+  TestLiveCopySkipsCatalogue;
   If FailCount = 0 Then
     WriteLn('All monitor fixture checks passed.')
   Else

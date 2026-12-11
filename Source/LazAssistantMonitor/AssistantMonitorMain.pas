@@ -23,6 +23,8 @@ Procedure StopAssistantMonitorListener;
 Function StartAssistantMonitorListener(Out ErrorText: String): Boolean;
 Function AssistantMonitorListenerRunning: Boolean;
 Function AssistantMonitorStartError: String;
+{ One sending live copy. True when it did not hash the plan file or list history. }
+Function MonitorLiveCopySkippedCatalogue: Boolean;
 
 Implementation
 
@@ -538,6 +540,49 @@ Begin
     Exit;
   If Not StartAssistantMonitorListener(ErrorText) Then
     WorkflowLogger.Warning('AssistantMonitor', 'enabled listener did not start: ' + ErrorText);
+End;
+
+Function MonitorLiveCopySkippedCatalogue: Boolean;
+Var
+  Form: TProjectAssistantForm;
+  Source: TIdeSnapshotSource;
+  Snap: TMonitorSnapshot;
+  History: TObjectList;
+  Index: Integer;
+  Found: Boolean;
+Begin
+  Result := False;
+  Form := TProjectAssistantForm.Create(Nil);
+  Try
+    Form.ArmMonitorLiveCopyProbe('item-live', 'latest body');
+    ResetAssistantPlanHashCallCount;
+    ResetConversationListHistoryCallCount;
+    Source := TIdeSnapshotSource.Create;
+    Snap := TMonitorSnapshot.Create;
+    Try
+      Source.FillLive(Snap);
+      Found := False;
+      For Index := 0 To High(Snap.Items) Do
+        If Snap.Items[Index].Body = 'latest body' Then
+          Found := True;
+      If (AssistantPlanHashCallCount <> 0) Or (ConversationListHistoryCallCount <> 0) Or (Not Found) Then
+        Exit;
+    Finally
+      Snap.Release;
+      Source.Free;
+    End;
+    { A stuck counter would otherwise report a skip. These calls must move it. }
+    AssistantPlanHashFile('');
+    History := TObjectList.Create(True);
+    Try
+      ProjectAssistantConversation.ListHistory(History);
+    Finally
+      History.Free;
+    End;
+    Result := (AssistantPlanHashCallCount = 1) And (ConversationListHistoryCallCount = 1);
+  Finally
+    Form.Free;
+  End;
 End;
 
 Initialization

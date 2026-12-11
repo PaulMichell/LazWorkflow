@@ -184,8 +184,11 @@ End;
 
 Procedure FoldOutlineByte(Var Hash: QWord; Value: Byte);
 Begin
+  { The multiply wraps. A range-checked build must not treat that as an error. }
+  {$PUSH}{$Q-}{$R-}
   Hash := Hash Xor QWord(Value);
   Hash := Hash * 1099511628211;
+  {$POP}
 End;
 
 Procedure FoldOutlineText(Var Hash: QWord; Const Text: AnsiString);
@@ -202,7 +205,7 @@ Function OutlineRevision(Const Items: Array Of TMonitorSnapshotItem): QWord;
 Var
   Index, ImageIndex: Integer;
 Begin
-  Result := 14695981039346656037;
+  Result := QWord(14695981039346656037);
   If Length(Items) = 0 Then
     Exit(0);
   For Index := 0 To High(Items) Do
