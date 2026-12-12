@@ -13,6 +13,7 @@ import computing.michell.monitor.net.PulseSource
 import computing.michell.monitor.net.parseMonitorTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,6 +60,69 @@ class MonitorWatchServiceTest {
       controller.destroy()
     }
   }
+
+  @Test
+  fun anApprovalInTheBackgroundPostsAHeadsUpThatOpensTheSheetAndClears() {
+    val since = "2026-07-16T11:52:00Z"
+    val now = parseMonitorTime(since)
+    val loop = PulseLoop(PulseSource { PulseFetch.TimedOut })
+    WatchBridge.attach(loop)
+    val controller = Robolectric.buildService(
+      MonitorWatchService::class.java,
+      android.content.Intent(org.robolectric.RuntimeEnvironment.getApplication(), MonitorWatchService::class.java)
+        .putExtra(MonitorWatchService.ExtraPulse, planPulse(true, "Thinking", since))
+        .putExtra(MonitorWatchService.ExtraNow, now)
+    ).create()
+    try {
+      controller.startCommand(0, 0)
+      val service = controller.get()
+      val manager = service.getSystemService(NotificationManager::class.java)
+      assertFalse(manager.activeNotifications.any { it.id == MonitorWatchService.ApprovalId })
+      service.applyPulse(approvalPulse("tool-7", "Edit", "Replace the header comment", since), now)
+      val posted = manager.activeNotifications.first { it.id == MonitorWatchService.ApprovalId }
+      assertEquals("Edit · Replace the header comment", noticeText(service, MonitorWatchService.ApprovalId))
+      assertEquals("monitor-approval", posted.notification.channelId)
+      assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel("monitor-approval").importance)
+      val tap = posted.notification.contentIntent
+      assertNotNull(tap)
+      val opened = shadowOf(tap).savedIntent
+      assertEquals(MainActivity::class.java.name, opened.component?.className)
+      assertTrue(opened.getBooleanExtra(MonitorWatchService.ExtraOpenApproval, false))
+      // The approval is answered: the next pulse no longer carries it, so the heads-up goes.
+      service.applyPulse(planPulse(true, "Running build", since), now)
+      assertFalse(manager.activeNotifications.any { it.id == MonitorWatchService.ApprovalId })
+      // A second approval posts again, and the end of the run clears it.
+      service.applyPulse(approvalPulse("tool-8", "Bash", "", since), now)
+      assertEquals("Bash", noticeText(service, MonitorWatchService.ApprovalId))
+      service.applyPulse(planPulse(false, "", since), now)
+      assertFalse(manager.activeNotifications.any { it.id == MonitorWatchService.ApprovalId })
+    } finally {
+      WatchBridge.detach(loop)
+      loop.close()
+      controller.destroy()
+    }
+  }
+
+  @Test
+  fun returningToTheAppClearsTheApprovalHeadsUp() {
+    val since = "2026-07-16T11:52:00Z"
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    val controller = Robolectric.buildService(
+      MonitorWatchService::class.java,
+      android.content.Intent(app, MonitorWatchService::class.java)
+        .putExtra(MonitorWatchService.ExtraPulse, approvalPulse("tool-9", "Write", "New unit", since))
+        .putExtra(MonitorWatchService.ExtraNow, parseMonitorTime(since))
+    ).create()
+    try {
+      controller.startCommand(0, 0)
+      val manager = app.getSystemService(NotificationManager::class.java)
+      assertTrue(manager.activeNotifications.any { it.id == MonitorWatchService.ApprovalId })
+      MonitorWatchService.stop(app)
+      assertFalse(manager.activeNotifications.any { it.id == MonitorWatchService.ApprovalId })
+    } finally {
+      controller.destroy()
+    }
+  }
 }
 
 private fun noticeText(service: MonitorWatchService, id: Int): String {
@@ -69,4 +133,9 @@ private fun noticeText(service: MonitorWatchService, id: Int): String {
 
 private fun planPulse(running: Boolean, activity: String, since: String): String {
   return """{"status":{"sending":false,"plan_running":$running,"activity":"$activity","activity_since":"$since"},"plan":{"item":"3.2","running":$running}}"""
+}
+
+private fun approvalPulse(id: String, tool: String, summary: String, since: String): String {
+  return """{"status":{"sending":true,"plan_running":true,"activity":"Waiting","activity_since":"$since","remote_approval":true},""" +
+    """"plan":{"item":"3.2","running":true},"approval":{"id":"$id","tool_name":"$tool","summary":"$summary"}}"""
 }

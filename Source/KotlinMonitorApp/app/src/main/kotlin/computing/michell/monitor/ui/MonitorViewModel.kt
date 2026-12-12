@@ -615,6 +615,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     uiState.update { it.copy(approvalOpen = false) }
   }
 
+  /** The background approval notice was tapped. Settings would hide the sheet, so they close. A cold start opens it from the next pulse. */
+  fun openApproval() {
+    if (uiState.value.settingsOpen) closeSettings()
+    uiState.update { it.copy(approvalOpen = it.approval != null) }
+  }
+
   fun answerSaveQuestion(save: Boolean) {
     val id = saveCommandId
     saveCommandId = ""

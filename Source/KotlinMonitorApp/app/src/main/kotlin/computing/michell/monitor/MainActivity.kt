@@ -4,6 +4,7 @@ package computing.michell.monitor
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.Toast
@@ -108,11 +109,25 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (savedInstanceState == null) openFromNotice(intent)
     setContent {
       MaterialTheme {
         MonitorShell(model)
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    openFromNotice(intent)
+  }
+
+  /** A tap on the approval heads-up opens the sheet once. The extra is consumed so a rotation does not reopen it. */
+  private fun openFromNotice(intent: Intent?) {
+    if (intent?.getBooleanExtra(MonitorWatchService.ExtraOpenApproval, false) != true) return
+    intent.removeExtra(MonitorWatchService.ExtraOpenApproval)
+    model.openApproval()
   }
 
   override fun onStart() {

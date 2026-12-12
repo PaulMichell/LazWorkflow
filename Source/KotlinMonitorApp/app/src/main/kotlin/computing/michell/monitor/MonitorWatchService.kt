@@ -5,11 +5,18 @@ package computing.michell.monitor
 
    PulseLoop stays the only connection. This service slows that loop to five
    seconds and shows the activity. A pulse that clears the run, or a disconnect,
-   stops the service. Only a finished run posts the completion notice. */
+   stops the service. Only a finished run posts the completion notice.
+
+   A pulse that first carries an approval posts a heads-up notice, because an
+   unseen remote approval stalls the whole turn. Tapping it opens the app on the
+   approval sheet. A pulse without the approval, the end of the run, or the app
+   coming back to the foreground clears it. A disconnect leaves it: the desktop
+   may still be waiting, and the tap reconnects. */
 
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -20,6 +27,7 @@ import android.os.IBinder
 class MonitorWatchService : Service() {
   private var wasPlan = false
   private var completionPosted = false
+  private var approvalPosted = ""
   private val onPulse: (String) -> Unit = { json -> applyPulse(json, System.currentTimeMillis()) }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -67,12 +75,26 @@ class MonitorWatchService : Service() {
       return
     }
     val snapshot = watchSnapshotOf(json) ?: return
+    noteApproval(snapshot)
     if (snapshot.watching) {
       if (snapshot.planRunning) wasPlan = true
       show(watchNotificationText(snapshot, nowMs))
       return
     }
     stopWatch(completion = true)
+  }
+
+  /** One heads-up per approval id. The same id again does not alert, and a pulse without one clears it. */
+  private fun noteApproval(snapshot: WatchSnapshot) {
+    if (snapshot.approvalId == approvalPosted) return
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    approvalPosted = snapshot.approvalId
+    if (snapshot.approvalId.isEmpty()) {
+      manager.cancel(ApprovalId)
+      return
+    }
+    ensureApprovalChannel(manager)
+    manager.notify(ApprovalId, approvalNotice(watchApprovalText(snapshot)))
   }
 
   private fun show(text: String) {
@@ -87,6 +109,9 @@ class MonitorWatchService : Service() {
       completionPosted = true
       val manager = getSystemService(NotificationManager::class.java)
       if (manager != null) {
+        // A finished run has no approval left to answer.
+        manager.cancel(ApprovalId)
+        approvalPosted = ""
         ensureChannel(manager)
         manager.notify(CompletionId, completionNotice(watchCompletionText(wasPlan)))
       }
@@ -119,6 +144,22 @@ class MonitorWatchService : Service() {
       .build()
   }
 
+  private fun approvalNotice(text: String): Notification {
+    val open = Intent(this, MainActivity::class.java)
+      .putExtra(ExtraOpenApproval, true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    val tap = PendingIntent.getActivity(this, ApprovalId, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    return Notification.Builder(this, ApprovalChannelId)
+      .setSmallIcon(R.drawable.ic_launcher_foreground)
+      .setContentTitle(getString(R.string.monitor_approval_needed))
+      .setContentText(text)
+      .setStyle(Notification.BigTextStyle().bigText(text))
+      .setCategory(Notification.CATEGORY_REMINDER)
+      .setContentIntent(tap)
+      .setAutoCancel(true)
+      .build()
+  }
+
   private fun ensureChannel(manager: NotificationManager?) {
     if (Build.VERSION.SDK_INT < 26 || manager == null) return
     if (manager.getNotificationChannel(ChannelId) != null) return
@@ -127,12 +168,23 @@ class MonitorWatchService : Service() {
     )
   }
 
+  /** High importance, so the notice peeks over other apps as a heads-up. */
+  private fun ensureApprovalChannel(manager: NotificationManager) {
+    if (manager.getNotificationChannel(ApprovalChannelId) != null) return
+    manager.createNotificationChannel(
+      NotificationChannel(ApprovalChannelId, getString(R.string.monitor_approvals), NotificationManager.IMPORTANCE_HIGH)
+    )
+  }
+
   companion object {
     const val ExtraPulse = "pulse"
     const val ExtraNow = "now"
+    const val ExtraOpenApproval = "open_approval"
     private const val ForegroundId = 56122
     private const val CompletionId = 56123
+    internal const val ApprovalId = 56124
     private const val ChannelId = "monitor-watch"
+    private const val ApprovalChannelId = "monitor-approval"
 
     @Volatile var running: Boolean = false
       private set
@@ -148,7 +200,9 @@ class MonitorWatchService : Service() {
       }
     }
 
+    /** The app is in front again and shows its own approval sheet, so the heads-up goes too. */
     fun stop(context: Context) {
+      context.getSystemService(NotificationManager::class.java)?.cancel(ApprovalId)
       try {
         context.stopService(Intent(context, MonitorWatchService::class.java))
       } catch (error: Exception) {
