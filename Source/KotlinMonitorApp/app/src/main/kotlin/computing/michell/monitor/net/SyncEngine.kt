@@ -58,6 +58,8 @@ private enum class FetchKind {
 }
 
 private const val BodyPersistMs = 500L
+/** Longest gap before a moving pulse cursor is saved. Epoch and conversation changes are saved at once. */
+private const val HostCursorPersistMs = 3_000L
 
 private data class FetchJob(
   val key: String,
@@ -75,7 +77,9 @@ private data class FetchJob(
   val forceBody: Boolean = false,
   val failures: Int = 0,
   val itemRevision: Long = 0,
-  val itemBytes: Long = 0
+  val itemBytes: Long = 0,
+  /** For a live outline read: the card shape the pulse showed when it was queued. */
+  val outlineShape: String = ""
 )
 
 private data class ReadRetry(val job: FetchJob, val dueAt: Long)
@@ -150,8 +154,17 @@ class SyncEngine(
   private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
   private val awaitingStored = LinkedHashMap<String, LiveTurnRef>()
-  private var liveOutlineTurnId = ""
-  private var liveOutlineRev = -1L
+  /** The live turn whose outline is in Room, and the card shape it was read for. Written by the catalogue lane. */
+  @Volatile private var liveOutlineTurnId = ""
+  @Volatile private var liveOutlineShape = ""
+  /** Pulse cursor and shown conversation, owned by the pulse lane. Room is written only when they change. */
+  private var cursorLoaded = false
+  private var cursorEpoch = ""
+  private var cursorRev = 0L
+  private var cursorSavedRev = 0L
+  private var cursorSavedAt = Long.MIN_VALUE / 4
+  private var shownConversationId = ""
+  private var shownConversationTitle = ""
   private var conversationsEtag = ""
   private var plansEtag = ""
   private var tasksEtag = ""
@@ -370,17 +383,33 @@ class SyncEngine(
 
   private fun acceptPulse(json: String, tail: LiveTailSnapshot) {
     val pulse = parsePulse(json) ?: return
-    val host = dao.host(endpoint)
-    if (host != null && host.lastEpoch == pulse.epoch && pulse.rev < host.lastRev) return
-    val epochChanged = host != null && host.lastEpoch.isNotEmpty() && host.lastEpoch != pulse.epoch
+    loadCursor()
+    if (cursorEpoch == pulse.epoch && pulse.rev < cursorRev) return
+    val epochChanged = cursorEpoch.isNotEmpty() && cursorEpoch != pulse.epoch
+    // A token pulse changes only rev. The cursor reaches Room every few seconds, on an epoch change, or with a
+    // conversation change, so the projection is not invalidated on every pulse.
+    val conversationChanged = pulse.conversationId != shownConversationId
+    val titleChanged = pulse.conversationTitle.isNotEmpty() && pulse.conversationTitle != shownConversationTitle
+    val now = clock()
+    val saveCursor = epochChanged || cursorEpoch.isEmpty() ||
+      (pulse.rev != cursorSavedRev && now - cursorSavedAt >= HostCursorPersistMs)
+    cursorEpoch = pulse.epoch
+    cursorRev = pulse.rev
+    if (saveCursor || conversationChanged || titleChanged)
     inTransaction {
-      saveHost(pulse.epoch, pulse.rev)
-      ensureConversation(pulse.conversationId, pulse.conversationTitle)
-      dao.selectCurrentConversation(endpoint, pulse.conversationId)
+      if (saveCursor) {
+        saveHost(pulse.epoch, pulse.rev)
+        cursorSavedRev = pulse.rev
+        cursorSavedAt = now
+      }
+      if (conversationChanged || titleChanged) ensureConversation(pulse.conversationId, pulse.conversationTitle)
+      if (conversationChanged) dao.selectCurrentConversation(endpoint, pulse.conversationId)
+      shownConversationId = pulse.conversationId
+      if (pulse.conversationTitle.isNotEmpty()) shownConversationTitle = pulse.conversationTitle
     }
     if (epochChanged) {
       liveOutlineTurnId = ""
-      liveOutlineRev = -1L
+      liveOutlineShape = ""
       heldBodies.clear()
       storedShortTries.clear()
       heldTail = LiveTailSnapshot.Empty
@@ -396,6 +425,16 @@ class SyncEngine(
     knownPlanEtag = pulse.planEtag
     schedule(pulse, epochChanged, json, tail)
     noteLiveBody(pulse, json, tail)
+  }
+
+  /** Reads the saved cursor once. Later pulses compare with memory, not Room. */
+  private fun loadCursor() {
+    if (cursorLoaded) return
+    cursorLoaded = true
+    val host = dao.host(endpoint) ?: return
+    cursorEpoch = host.lastEpoch
+    cursorRev = host.lastRev
+    cursorSavedRev = host.lastRev
   }
 
   private fun retryMatches(job: FetchJob, pulse: PulseView?): Boolean {
@@ -433,8 +472,9 @@ class SyncEngine(
       rememberCursor(itemId, tail)
       want(itemJob(pulse))
     }
-    if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged)) {
-      want(outlineJob(pulse))
+    val shape = if (pulse.liveTurnId == null) "" else outlineShape(json)
+    if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged, shape)) {
+      want(outlineJob(pulse, shape), replace = true)
     }
     if (finishedLive != null && !storedLineReady(finishedLive.id, finishedLive.conversationId)) {
       awaitingStored[finishedLive.id] = finishedLive
@@ -501,9 +541,10 @@ class SyncEngine(
   private fun bodyIsCurrent(row: ItemRow?, epoch: String, revision: Long): Boolean =
     row?.epoch == epoch && row.bodyRevision?.let { it >= revision } == true
 
-  private fun outlineDiffers(pulse: PulseView, epochChanged: Boolean): Boolean {
+  /** Outline rows are read once per live turn and again when a card appears, closes, or is renamed. */
+  private fun outlineDiffers(pulse: PulseView, epochChanged: Boolean, shape: String): Boolean {
     if (epochChanged) return true
-    return liveOutlineTurnId != pulse.liveTurnId || liveOutlineRev != pulse.liveTurnRev
+    return liveOutlineTurnId != pulse.liveTurnId || liveOutlineShape != shape
   }
 
   private fun planDiffers(pulse: PulseView): Boolean {
@@ -555,12 +596,12 @@ class SyncEngine(
       epoch, conversationId, turnId, turnIndex, itemId, "", "", 0L, itemRevision = revision, itemBytes = bytes)
   }
 
-  private fun outlineJob(pulse: PulseView): FetchJob {
+  private fun outlineJob(pulse: PulseView, shape: String): FetchJob {
     val turnId = pulse.liveTurnId.orEmpty()
-    jobOutlineRev["turn:$turnId:outline"] = pulse.liveTurnRev
+    // The pulse tail paints text and cards. This read only keeps the prompt, mode and card rows in Room.
     return FetchJob("turn:$turnId:outline", RankOutline,
       resource("v4", "turns", turnId, query = listOf("bodies" to "0")), FetchKind.LiveOutline,
-      pulse.epoch, pulse.conversationId, turnId, pulse.liveTurnIndex, "", "", "", 0L)
+      pulse.epoch, pulse.conversationId, turnId, pulse.liveTurnIndex, "", "", "", 0L, outlineShape = shape)
   }
 
   private fun storedLineReady(turnId: String, conversationId: String): Boolean {
@@ -801,11 +842,21 @@ class SyncEngine(
       host = endpoint
     ))
     mergeOutlineItems(job, job.turnId, parsed.items)
+    liveOutlineShape = job.outlineShape
     liveOutlineTurnId = job.turnId
-    liveOutlineRev = jobOutlineRev[job.key] ?: liveOutlineRev
   }
 
-  private val jobOutlineRev = HashMap<String, Long>()
+  /** The running item and each live card: id, kind, state, title and tool. Text and revisions are not part of it. */
+  private fun outlineShape(json: String): String {
+    val live = parseJson(json)?.field("live") ?: return ""
+    val running = live.field("item") as? JsonValue.Obj
+    val head = if (running == null) "" else listOf("id", "kind", "state").joinToString("\u0000") { running.text(it) }
+    val items = live.array("items")
+    return head + "\n" + items.joinToString("\n") { value ->
+      val item = value as? JsonValue.Obj ?: return@joinToString ""
+      listOf("id", "kind", "state", "title", "tool_name").joinToString("\u0000") { item.text(it) }
+    }
+  }
 
   private fun applyStoredTurn(job: FetchJob, body: String) {
     val parsed = parseTurn(body) ?: return

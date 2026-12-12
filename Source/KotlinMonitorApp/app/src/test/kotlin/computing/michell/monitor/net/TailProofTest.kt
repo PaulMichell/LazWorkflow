@@ -8,6 +8,11 @@ import computing.michell.monitor.data.host
 import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.ui.model.MonitorUi
 import computing.michell.monitor.ui.projectMonitor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -22,6 +27,8 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class TailProofTest {
   @Test
@@ -191,6 +198,138 @@ class TailProofTest {
     } finally {
       database.close()
     }
+  }
+
+  /** Forty token pulses must not invalidate conversation, turn, or item between body flushes. */
+  @Test
+  fun fortySuffixPulsesWriteNoRoomRowsOutsideTheBodyFlush() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val outlineReads = AtomicInteger(0)
+    val otherReads = CopyOnWriteArrayList<String>()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.startsWith("/v4/turns/t-live")) {
+          outlineReads.incrementAndGet()
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"","live":true,"mode":"build","prompt":"ask","created_at":"2026-12-12T10:00:00Z",""" +
+              """"error":"","items":[{"id":"answer","kind":"answer","state":"running","rev":1,"bytes":4}]}"""
+          )
+        }
+        otherReads.add(path)
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val now = AtomicLong(10_000L)
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { now.get() })
+    val changes = CopyOnWriteArrayList<Set<String>>()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    try {
+      val tail = LiveTail()
+      var body = "seed"
+      val seed = suffixPulse(1, body, 0, body)
+      engine.onPulse(seed, tail.apply(seed))
+      assertTrue(engine.awaitIdle())
+      assertEquals(1, outlineReads.get())
+      assertEquals(1L, database.monitor().host("desk")?.lastRev)
+
+      scope.launch {
+        database.invalidationTracker.createFlow("conversation", "turn", "item").collect { changes.add(it) }
+      }
+      waitFor { changes.isNotEmpty() }
+      Thread.sleep(300)
+      changes.clear()
+
+      for (rev in 2L..41L) {
+        val start = body.toByteArray(Charsets.UTF_8).size
+        val part = " w$rev"
+        body += part
+        now.addAndGet(5L)
+        val json = suffixPulse(rev, part, start, body)
+        engine.onPulse(json, tail.apply(json))
+      }
+      assertTrue(engine.awaitIdle())
+      Thread.sleep(300)
+      assertEquals("token pulses invalidated $changes", emptyList<Set<String>>(), changes.toList())
+      assertEquals("the outline was read again", 1, outlineReads.get())
+      assertEquals("the cursor was saved on a token pulse", 1L, database.monitor().host("desk")?.lastRev)
+
+      now.addAndGet(600L)
+      val start = body.toByteArray(Charsets.UTF_8).size
+      body += " flush"
+      val flush = suffixPulse(42, " flush", start, body)
+      engine.onPulse(flush, tail.apply(flush))
+      assertTrue(engine.awaitIdle())
+      waitFor { changes.any { "item" in it } }
+      assertTrue("the tracker did not see the body flush", changes.any { "item" in it })
+      assertEquals(body, database.monitor().item("answer")?.body)
+      assertEquals(1, outlineReads.get())
+      // The one outline read may queue one GET for a block body Room lacks. Token pulses add none.
+      assertTrue("unexpected reads $otherReads", otherReads.size <= 1 && otherReads.all { it.startsWith("/v4/items/answer") })
+    } finally {
+      scope.cancel()
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  @Test
+  fun aNewCardReadsTheOutlineOnceMore() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val outlineReads = AtomicInteger(0)
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().startsWith("/v4/turns/t-live")) {
+          outlineReads.incrementAndGet()
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"","live":true,"mode":"build","prompt":"ask","created_at":"","error":"","items":[]}"""
+          )
+        }
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 10_000L })
+    try {
+      engine.onPulse(suffixPulse(1, "a", 0, "a"))
+      assertTrue(engine.awaitIdle())
+      engine.onPulse(suffixPulse(2, "b", 1, "ab"))
+      assertTrue(engine.awaitIdle())
+      assertEquals("a token read the outline again", 1, outlineReads.get())
+      engine.onPulse(suffixPulse(3, "c", 2, "abc", toolCard = true))
+      assertTrue(engine.awaitIdle())
+      assertEquals("a new card did not read the outline", 2, outlineReads.get())
+    } finally {
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  private fun waitFor(condition: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + 3_000L
+    while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+  }
+
+  private fun suffixPulse(rev: Long, text: String, start: Int, body: String, toolCard: Boolean = false): String {
+    val bytes = body.toByteArray(Charsets.UTF_8).size
+    val tool = if (toolCard) {
+      """,{"id":"tool-1","kind":"tool","state":"running","title":"build","tool_name":"run_compile","revision":1,"bytes":0}"""
+    } else ""
+    return """{"epoch":"epoch","rev":$rev,"status":{"available":true,"busy":true,"sending":true,"mode":"build"},""" +
+      """"conversation":{"id":"c1","title":"Chat","etag":"e","turn_count":0},""" +
+      """"live":{"turn_id":"t-live","turn_index":0,"rev":$rev,""" +
+      """"item":{"id":"answer","kind":"answer","state":"running","rev":$rev,"bytes":$bytes},""" +
+      """"items":[{"id":"answer","kind":"answer","state":"running","title":"Reply","tool_name":"","revision":$rev,""" +
+      """"bytes":$bytes,"start":$start,"text":${quote(text)},"more":false,"gap":false}$tool]},""" +
+      """"closed_turn":null,"plan":{"path":"","etag":"","running":false,"item":""},""" +
+      """"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
   }
 
   private fun withItemServer(
