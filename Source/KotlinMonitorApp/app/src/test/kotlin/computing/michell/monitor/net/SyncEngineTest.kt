@@ -204,7 +204,6 @@ class SyncEngineTest {
         return host.serve(request)
       }
     }) { engine, _ ->
-      engine.followMs = 0
       engine.onPulse(host.pulse(rev = 3))
       awaitStarted(started)
       repeat(99) { engine.onPulse(host.pulse(rev = 3)) }
@@ -270,7 +269,6 @@ class SyncEngineTest {
       }
       val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 1_000L })
       try {
-        engine.followMs = 0
         engine.onPulse(script.pulse(rev = 2))
         assertTrue(engine.awaitIdle())
         drain(server)
@@ -385,7 +383,6 @@ class SyncEngineTest {
     repeat(12) { mixed += pulses.last() }
     val drops = AtomicInteger()
     withEngine(script, dropEveryThird = drops) { engine, _ ->
-      engine.followMs = 0
       engine.setPlanScreenOpen(true)
       for (pulse in mixed) {
         engine.onPulse(pulse)
@@ -418,7 +415,6 @@ class SyncEngineTest {
         return host.serve(request)
       }
     }) { engine, _ ->
-      engine.followMs = 0
       engine.onPulse(host.pulse(rev = 1))
       assertTrue(engine.awaitIdle())
       assertTrue(engine.databaseItems("t-live").none { it.body == "beta" })
@@ -441,7 +437,6 @@ class SyncEngineTest {
     val second = first.copy(itemId = "second", body = "second body", state = "running")
     var blocks = listOf(first)
     withEngine(host, dispatcher = liveBlocks(host, { blocks })) { fixture, _ ->
-      fixture.followMs = 0
       host.live = liveBlock(first, 1)
       fixture.onPulse(host.pulse(rev = 1))
       assertTrue(fixture.awaitIdle())
@@ -469,7 +464,6 @@ class SyncEngineTest {
     withEngine(host, retryClock = { now }, dispatcher = liveBlocks(host, { blocks }) { id ->
       (missNextTail && id == first.itemId).also { if (it) missNextTail = false }
     }) { fixture, _ ->
-      fixture.followMs = 0
       host.live = liveBlock(first, 1)
       fixture.onPulse(host.pulse(rev = 1))
       assertTrue(fixture.awaitIdle())
@@ -520,7 +514,6 @@ class SyncEngineTest {
         return dispatcher.dispatch(request)
       }
     }) { fixture, _ ->
-      fixture.followMs = 0
       host.live = liveBlock(old, 1)
       fixture.onPulse(host.pulse(rev = 1))
       assertTrue(fixture.awaitIdle())
@@ -569,7 +562,6 @@ class SyncEngineTest {
       server.start()
       val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
       try {
-        engine.followMs = 0
         engine.onPulse(host.pulse(rev = 2))
         assertTrue(engine.awaitIdle())
         assertEquals(prefix.dropLast(1) + "é", dao.item("item-a")?.body)
@@ -601,7 +593,6 @@ class SyncEngineTest {
         return host.serve(request)
       }
     }) { engine, _ ->
-      engine.followMs = 0
       engine.onPulse(host.pulse(rev = 1))
       assertTrue(engine.awaitIdle())
       val item = engine.databaseItems("t-live").single()
@@ -634,7 +625,6 @@ class SyncEngineTest {
         return host.serve(request)
       }
     }) { engine, server ->
-      engine.followMs = 0
       engine.onPulse(host.pulse(rev = 1))
       assertTrue(engine.awaitIdle())
       assertTrue(engine.databaseTurns().any { it.outcome == LiveTurnOutcome })
@@ -1153,9 +1143,6 @@ private class EngineFixture(
   fun setPlanScreenOpen(open: Boolean) {
     engine.planScreenOpen = open
   }
-  var followMs: Long
-    get() = engine.followMs
-    set(value) { engine.followMs = value }
 }
 
 private fun withEngine(

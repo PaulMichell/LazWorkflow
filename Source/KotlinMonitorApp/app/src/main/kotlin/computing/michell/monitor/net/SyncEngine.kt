@@ -3,13 +3,19 @@ package computing.michell.monitor.net
 /* Act on a pulse. Compare it with Room and fetch what differs.
    (c) 2026 Michell Computing.
 
-   Catalogue reads share one worker. A gap item GET has its own lane, so a
-   turn page cannot hold the open tail. A resource key is in flight at most
-   once. The pulse interval is the only cadence: the engine does not slow
-   item reads when a fetch is late. The plan document is fetched only while
-   the plan screen is open. Older history is fetched only when the reader
-   scrolls to it. State that both lanes touch is read and written only
-   under lock; the rest belongs to one lane. */
+   Two lanes. The pulse lane (SyncItem) accepts each pulse in order and runs
+   the live item GETs, so a turn page cannot hold the open tail. The
+   catalogue lane (SyncEngine) runs the body flush first, then outline,
+   turn, plan, list, approval and history reads. A resource key is in flight
+   at most once. The pulse interval is the only cadence.
+
+   A pulse writes Room only for a new epoch, conversation or title, or to
+   save the cursor at most every 3 s. The live body is flushed about every
+   500 ms while it grows, and when an item or the turn closes. The live
+   outline is read again only when the card shape changes. The plan document
+   is fetched only while the plan screen is open, and older history only
+   when the reader scrolls to it. State that both lanes touch is read and
+   written under lock; the rest belongs to one lane. */
 
 import computing.michell.monitor.data.ConversationRow
 import computing.michell.monitor.data.HostRow
@@ -28,7 +34,6 @@ import okhttp3.Request
 
 const val LiveTurnOutcome = "live"
 internal const val StoredCopyShorter = "Stored copy is shorter."
-const val DefaultFollowMs = 250L
 const val TurnPageBytes = 512 * 1024
 internal const val TaskCachePath = "\u0000tasks"
 
@@ -48,7 +53,6 @@ private const val TailCheckBytes = 64
 
 private enum class FetchKind {
   ItemTail,
-  ItemClose,
   LiveOutline,
   StoredTurn,
   TurnPage,
@@ -117,9 +121,6 @@ class SyncEngine(
   private val clock: () -> Long = { System.currentTimeMillis() },
   private val retryClock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) : AutoCloseable {
-  /** Shortest gap between live item tails. Item 6.6 drives this. */
-  @Volatile var followMs: Long = DefaultFollowMs
-
   /** When false, a scrolled-away reader does not pull item tails. */
   @Volatile var followHead: Boolean = true
 
@@ -252,16 +253,6 @@ class SyncEngine(
 
   /** Last GET /v4/approval body. Empty when the pulse has no approval id. */
   fun approvalDetail(): String = approvalBody
-
-  /** Item text the follower asked for. A close is not held back by the cadence. */
-  fun pullItem(json: String, closing: Boolean = false) {
-    val pulse = parsePulse(json) ?: return
-    if (pulse.liveTurnId == null || pulse.liveItemId == null) return
-    val job = itemJob(pulse)
-    val key = if (closing) job.key + ":close" else job.key
-    val kind = if (closing) FetchKind.ItemClose else FetchKind.ItemTail
-    want(job.copy(key = key, kind = kind))
-  }
 
   /** Older pages of a conversation. Not scheduled from a pulse. */
   fun scrollToHistory(conversationId: String) {
@@ -441,7 +432,7 @@ class SyncEngine(
   }
 
   private fun isItem(job: FetchJob): Boolean =
-    job.kind == FetchKind.ItemTail || job.kind == FetchKind.ItemClose
+    job.kind == FetchKind.ItemTail
 
   private fun catalogueBusy(): Boolean {
     if (pending.values.any { !isItem(it) }) return true
@@ -528,7 +519,7 @@ class SyncEngine(
   private fun retryStillNeeded(job: FetchJob): Boolean {
     if (!retryMatches(job, latestPulse)) return false
     return when (job.kind) {
-      FetchKind.StoredTurn, FetchKind.ItemClose -> !storedLineReady(job.turnId, job.conversationId)
+      FetchKind.StoredTurn -> !storedLineReady(job.turnId, job.conversationId)
       FetchKind.TurnPage, FetchKind.History -> job.turnIndex == 0 || storedCount(job.conversationId) <= job.turnIndex
       else -> true
     }
@@ -749,7 +740,7 @@ class SyncEngine(
   }
 
   private fun runJob(job: FetchJob): Boolean {
-    if (job.kind == FetchKind.ItemTail || job.kind == FetchKind.ItemClose) return fetchItem(job)
+    if (job.kind == FetchKind.ItemTail) return fetchItem(job)
     if (job.kind == FetchKind.PersistBody) return persistLiveBody()
     val answer = httpGet(job.url, validatorFor(job)) ?: return false
     if (answer.code == 304) return true
@@ -757,7 +748,7 @@ class SyncEngine(
     val body = answer.body
     inTransaction {
       when (job.kind) {
-        FetchKind.ItemTail, FetchKind.ItemClose -> error("Item jobs are handled before reading an outline.")
+        FetchKind.ItemTail -> error("Item jobs are handled before reading an outline.")
         FetchKind.LiveOutline -> applyOutline(job, body)
         FetchKind.StoredTurn -> applyStoredTurn(job, body)
         FetchKind.TurnPage, FetchKind.History -> applyTurnPage(job, body)

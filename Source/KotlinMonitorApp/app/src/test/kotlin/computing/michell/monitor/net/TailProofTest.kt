@@ -561,7 +561,6 @@ class TailProofTest {
     }
     server.start()
     val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
-    engine.followMs = 0
     try {
       body(engine, database)
     } finally {
