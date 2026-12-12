@@ -29,6 +29,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class TailProofTest {
   @Test
@@ -368,6 +369,77 @@ class TailProofTest {
       server.shutdown()
       database.close()
     }
+  }
+
+  /** A finished tool result too large for the pulse is sent as a gap with no text on every pulse. It is fetched once,
+      fills the tool block, and the chip leaves Catching up while the answer keeps running. The outline read fails, so
+      the fetch cannot come from the catalogue lane. */
+  @Test
+  fun aLargeFinishedToolResultInTheLiveTurnIsFetchedOnce() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    val toolBody = "r".repeat(40 * 1024)
+    val toolReads = AtomicInteger(0)
+    val otherItemReads = CopyOnWriteArrayList<String>()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.path.orEmpty()
+        if (path.startsWith("/v4/items/tool-1")) {
+          toolReads.incrementAndGet()
+          return MockResponse().setBody(
+            """{"id":"tool-1","rev":3,"state":"done","total_bytes":${toolBody.length},"start":0,"text":${quote(toolBody)}}"""
+          )
+        }
+        if (path.startsWith("/v4/items/")) otherItemReads.add(path)
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 10_000L })
+    val tail = LiveTail()
+    val latest = AtomicReference(LiveTailSnapshot.Empty)
+    engine.onLiveBody = { id, body, revision, total -> tail.acceptFetch(id, body, revision, total) { latest.set(it) } }
+    engine.onLiveFetch = { id, open -> tail.noteFetch(id, open) { latest.set(it) } }
+    try {
+      var body = ""
+      for (rev in 1L..20L) {
+        val start = body.toByteArray(Charsets.UTF_8).size
+        val part = "w$rev "
+        body += part
+        val json = toolGapPulse(rev, part, start, body, toolBody.length)
+        tail.apply(json) { latest.set(it) }
+        engine.onPulse(json, latest.get())
+        assertTrue(engine.awaitIdle())
+      }
+      waitFor { latest.get().blocks.firstOrNull { it.id == "tool-1" }?.body == toolBody }
+      val snapshot = latest.get()
+      val tool = snapshot.blocks.first { it.id == "tool-1" }
+      assertEquals("the tool block has no text", toolBody.length, tool.body.length)
+      assertFalse("the tool block is still waiting", tool.gap)
+      assertEquals(body, snapshot.blocks.first { it.id == "answer" }.body)
+      assertFalse("the chip is still Catching up", snapshot.gapOpen || !snapshot.matchesRunning)
+      assertEquals("the tool result was not fetched once", 1, toolReads.get())
+      assertEquals("the running answer was fetched", emptyList<String>(), otherItemReads.toList())
+    } finally {
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  private fun toolGapPulse(rev: Long, text: String, start: Int, body: String, toolBytes: Int): String {
+    val bytes = body.toByteArray(Charsets.UTF_8).size
+    return """{"epoch":"epoch","rev":$rev,"status":{"available":true,"busy":true,"sending":true,"mode":"build"},""" +
+      """"conversation":{"id":"c1","title":"Chat","etag":"e","turn_count":0},""" +
+      """"live":{"turn_id":"t-live","turn_index":0,"rev":1,""" +
+      """"item":{"id":"answer","kind":"answer","state":"running","rev":$rev,"bytes":$bytes},""" +
+      """"items":[{"id":"tool-1","kind":"tool","state":"done","title":"build","tool_name":"run_compile","revision":3,""" +
+      """"bytes":$toolBytes,"text":"","gap":true,"more":false},""" +
+      """{"id":"answer","kind":"answer","state":"running","title":"Reply","tool_name":"","revision":$rev,""" +
+      """"bytes":$bytes,"start":$start,"text":${quote(text)},"more":false,"gap":false}]},""" +
+      """"closed_turn":null,"plan":{"path":"","etag":"","running":false,"item":""},""" +
+      """"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
   }
 
   private fun waitFor(condition: () -> Boolean) {

@@ -23,7 +23,8 @@ class LiveTailTest {
     assertFalse(mismatched.matchesRunning)
     val waiting = tail.apply(itemPulse("", bytes = 40, start = 0, gap = true))
     assertEquals("hello world", waiting.blocks.single().body)
-    assertTrue(waiting.gapOpen)
+    assertTrue(waiting.blocks.single().gap)
+    assertTrue(tail.noteFetch("think", open = true).gapOpen)
     val replaced = tail.apply(itemPulse("replaced", bytes = 8, start = 0, gap = true))
     assertEquals("replaced", replaced.blocks.single().body)
     assertTrue(replaced.matchesRunning)
@@ -57,14 +58,37 @@ class LiveTailTest {
   @Test
   fun aFetchFillsAGapAndTheCursorClaimsThoseBytes() {
     val tail = LiveTail()
-    val waiting = tail.apply(itemPulse("", bytes = 11, start = 0, gap = true))
-    assertTrue(waiting.gapOpen)
+    tail.apply(itemPulse("", bytes = 11, start = 0, gap = true))
+    assertTrue(tail.noteFetch("think", open = true).gapOpen)
     assertEquals(0, tail.heldCursor().bytes)
     val filled = tail.acceptFetch("think", "hello world", 2, 11)
     assertEquals("hello world", filled.blocks.single().body)
     assertFalse(filled.gapOpen)
     assertEquals("think", tail.heldCursor().id)
     assertEquals(11, tail.heldCursor().bytes)
+  }
+
+  /** A gap is Catching up only while a fetch for it is queued or running. */
+  @Test
+  fun aGapWithNoFetchOpenDoesNotHoldCatchingUp() {
+    val tail = LiveTail()
+    val published = ArrayList<LiveTailSnapshot>()
+    val waiting = tail.apply(itemPulse("", bytes = 11, start = 0, gap = true))
+    assertTrue(waiting.blocks.single().gap)
+    assertFalse("no fetch is open", waiting.gapOpen)
+    assertTrue(tail.noteFetch("think", open = true) { published += it }.gapOpen)
+    assertEquals(1, published.size)
+    tail.noteFetch("think", open = true) { published += it }
+    assertEquals("an unchanged fetch set published again", 1, published.size)
+    val ended = tail.noteFetch("think", open = false) { published += it }
+    assertTrue("the block is still short", ended.blocks.single().gap)
+    assertFalse("an ended fetch kept Catching up", ended.gapOpen)
+    assertEquals(2, published.size)
+    tail.noteFetch("think", open = true)
+    val nextTurn = tail.apply(
+      """{"live":{"turn_id":"t2","turn_index":2,"item":{"id":"think"},"items":[{"id":"think","kind":"thinking","state":"running","bytes":11,"start":0,"text":"","gap":true}]}}"""
+    )
+    assertFalse("a fetch from the last turn counted", nextTurn.gapOpen)
   }
 }
 

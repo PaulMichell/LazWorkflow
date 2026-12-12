@@ -54,6 +54,8 @@ class LiveTail {
   private var closedTurnId = ""
   private var closedBlocks = emptyList<LiveTailBlock>()
   private val blocks = LinkedHashMap<String, LiveTailBlock>()
+  /** Blocks with an item GET queued or running. Only these keep [LiveTailSnapshot.gapOpen] set. */
+  private val fetching = HashSet<String>()
 
   fun clear() = synchronized(gate) { clearUnlocked() }
 
@@ -66,7 +68,18 @@ class LiveTail {
     closedTurnId = ""
     closedBlocks = emptyList()
     blocks.clear()
+    fetching.clear()
   }
+
+  /** The engine queued (open) or ended a fetch for a block. [publish] runs inside the tail lock, as for
+      [acceptFetch], and only when [LiveTailSnapshot.gapOpen] can have changed. */
+  fun noteFetch(id: String, open: Boolean, publish: (LiveTailSnapshot) -> Unit = {}): LiveTailSnapshot =
+    synchronized(gate) {
+      val changed = if (open) fetching.add(id) else fetching.remove(id)
+      val result = snapshot()
+      if (changed && blocks[id]?.gap == true) publish(result)
+      result
+    }
 
   /** Running item, including a known id whose body is still empty. */
   fun heldCursor(): HeldCursor = synchronized(gate) {
@@ -107,6 +120,7 @@ class LiveTail {
     val freshEpoch = nextEpoch.isNotEmpty() && epoch.isNotEmpty() && nextEpoch != epoch
     if (freshEpoch) {
       blocks.clear()
+      fetching.clear()
       turnId = ""
       runningId = ""
       frozen = false
@@ -131,6 +145,8 @@ class LiveTail {
         closedBlocks = blocks.values.toList()
       }
       blocks.clear()
+      // The engine reads the new turn only after this apply, so no fetch for it is lost here.
+      fetching.clear()
       turnId = nextTurn
     }
     frozen = false
@@ -173,7 +189,8 @@ class LiveTail {
 
   private fun snapshot(freshEpoch: Boolean = false): LiveTailSnapshot {
     val running = blocks[runningId]
-    val gapOpen = freshEpoch || blocks.values.any { block -> block.gap }
+    // A gap with no fetch queued or running is not Catching up: nothing is coming for it.
+    val gapOpen = freshEpoch || blocks.values.any { block -> block.gap && block.id in fetching }
     val matches = !freshEpoch && (runningId.isEmpty() || (running != null && !running.gap && utf8Size(running.body) >= running.bytes))
     return LiveTailSnapshot(
       turnId, turnIndex, runningId, blocks.values.toList(), gapOpen, matches,

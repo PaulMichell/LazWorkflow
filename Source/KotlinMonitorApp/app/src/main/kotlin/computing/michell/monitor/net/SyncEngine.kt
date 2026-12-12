@@ -126,6 +126,10 @@ class SyncEngine(
   /** Gap item text, so the in-memory tail can paint and claim those bytes on the next pulse. */
   @Volatile var onLiveBody: (String, String, Long, Long) -> Unit = { _, _, _, _ -> }
 
+  /** An item GET for a live block was queued (true), or has ended with no retry left (false). The tail counts a gap
+      block as Catching up only while its fetch is open. Called without the engine lock, from either lane. */
+  @Volatile var onLiveFetch: (String, Boolean) -> Unit = { _, _ -> }
+
   @Volatile var planScreenOpen: Boolean = false
     set(value) {
       field = value
@@ -184,6 +188,8 @@ class SyncEngine(
 
   /** Owned by the pulse lane: bodies remembered for a suffix read. Item reads run on the same lane. */
   private val heldBodies = HashMap<String, String>()
+  /** Owned by the pulse lane: the revision each live block was last fetched at, so a gap block is fetched once. */
+  private val gapFetched = HashMap<String, Long>()
   private var watchingConversationId = ""
   /** Pulse cursor and shown conversation, owned by the pulse lane. Room is written only when they change. */
   private var cursorLoaded = false
@@ -378,6 +384,7 @@ class SyncEngine(
 
   private fun finish(job: FetchJob) {
     var retry = false
+    var fetchEnded = false
     try {
       if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
     } catch (error: Exception) {
@@ -395,10 +402,25 @@ class SyncEngine(
           val delay = pulseRetryDelayMs(job.failures, 999)
           retries[job.key] = ReadRetry(job.copy(failures = (job.failures + 1).coerceAtMost(4)), retryClock() + delay)
         }
+        fetchEnded = isItem(job) && !itemFetchOpen(job.itemId)
         idle.signalAll()
         ready.signalAll()
       }
+      if (fetchEnded) onLiveFetch(job.itemId, false)
     }
+  }
+
+  /** Under lock: an item GET for this block is queued, waiting to retry, or running. */
+  private fun itemFetchOpen(itemId: String): Boolean {
+    val keys = arrayOf("item:$itemId", "item:$itemId:close")
+    return keys.any { key -> key in pending || key in retries || key in inflight }
+  }
+
+  /** Queues an item GET for a live block. The tail hears of it first, so a fetch that finishes at once cannot leave
+      the block marked open. A job that want keeps as already queued, running, or backing off is still open. */
+  private fun wantLiveItem(job: FetchJob, respectRetry: Boolean = false) {
+    onLiveFetch(job.itemId, true)
+    want(job, respectRetry = respectRetry)
   }
 
   private fun nextCatalogue(): FetchJob? {
@@ -447,8 +469,11 @@ class SyncEngine(
       shownConversationId = pulse.conversationId
       if (pulse.conversationTitle.isNotEmpty()) shownConversationTitle = pulse.conversationTitle
     }
-    if (epochChanged) heldBodies.clear()
-    lock.withLock {
+    if (epochChanged) {
+      heldBodies.clear()
+      gapFetched.clear()
+    }
+    val endedFetches = lock.withLock {
       if (epochChanged) {
         liveOutline = LiveOutlineRef.None
         storedShortTries.clear()
@@ -457,9 +482,13 @@ class SyncEngine(
         queuedFlush = null
       }
       latestPulse = pulse
-      retries.entries.removeAll { !retryMatches(it.value.job, pulse) }
-      pending.entries.removeAll { it.value.failures > 0 && !retryMatches(it.value, pulse) }
+      val dropped = retries.values.map { it.job }.filter { !retryMatches(it, pulse) }
+      dropped.forEach { retries.remove(it.key) }
+      val stale = pending.values.filter { it.failures > 0 && !retryMatches(it, pulse) }
+      stale.forEach { pending.remove(it.key) }
+      (dropped + stale).filter { isItem(it) && !itemFetchOpen(it.itemId) }.map { it.itemId }.distinct()
     }
+    endedFetches.forEach { onLiveFetch(it, false) }
     knownPlanPath = pulse.planPath
     knownPlanEtag = pulse.planEtag
     schedule(pulse, epochChanged, json, tail)
@@ -510,8 +539,9 @@ class SyncEngine(
     val itemId = pulse.liveItemId
     if (pulse.liveTurnId != null && itemId != null && followHead && itemNeedsFetch(pulse, epochChanged, json, tail)) {
       rememberCursor(itemId, tail)
-      want(itemJob(pulse))
+      wantLiveItem(itemJob(pulse))
     }
+    scheduleGapBlocks(pulse, tail)
     val shape = if (pulse.liveTurnId == null) "" else outlineShape(json)
     if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged, shape)) {
       want(outlineJob(pulse, shape), replace = true)
@@ -561,6 +591,20 @@ class SyncEngine(
     val announced = item.long("bytes").takeIf { it > 0L } ?: pulse.liveItemBytes
     val heldBytes = utf8Size(held.body).toLong()
     return held.revision != revision || held.bytes != announced || heldBytes != announced
+  }
+
+  /** A block too large for the pulse comes as a gap with no text on every pulse until it is fetched. Each such block
+      is fetched once at its revision. The running item is left to [itemNeedsFetch]. */
+  private fun scheduleGapBlocks(pulse: PulseView, tail: LiveTailSnapshot) {
+    gapFetched.keys.retainAll(tail.blocks.mapTo(HashSet()) { it.id })
+    val turnId = pulse.liveTurnId ?: return
+    if (!followHead || tail.turnId != turnId) return
+    for (block in tail.blocks) {
+      if (!block.gap || block.id == pulse.liveItemId) continue
+      if ((gapFetched[block.id] ?: -1L) >= block.revision) continue
+      wantLiveItem(itemJob(block.id, pulse.epoch, pulse.conversationId, turnId, pulse.liveTurnIndex, block.revision,
+        block.bytes), respectRetry = true)
+    }
   }
 
   private fun openItem(json: String, itemId: String): JsonValue.Obj? {
@@ -742,6 +786,7 @@ class SyncEngine(
     val row = dao.item(job.itemId)
     if (job.kind == FetchKind.ItemTail && bodyIsCurrent(row, job.epoch, job.itemRevision)) {
       val held = row?.body.orEmpty()
+      gapFetched[job.itemId] = maxOf(row?.bodyRevision ?: 0L, job.itemRevision)
       if (held.isNotEmpty()) onLiveBody(job.itemId, held, row?.bodyRevision ?: job.itemRevision, row?.byteLength ?: utf8Size(held).toLong())
       return true
     }
@@ -774,6 +819,8 @@ class SyncEngine(
         continue
       }
       inTransaction { applyItem(job, parsed, merged) }
+      // Item reads run on the pulse lane, which owns gapFetched.
+      gapFetched[job.itemId] = parsed.rev
       onLiveBody(job.itemId, merged, parsed.rev, parsed.totalBytes)
       return true
     }
@@ -1170,7 +1217,8 @@ class SyncEngine(
       // The pulse only names one item. A missed body may now belong to an older block of this live turn.
       if (followHead && latestPulse?.liveTurnId == turnId &&
         (item.bytes > 0 || body.isNotEmpty()) && (bodyEpoch != job.epoch || bodyRevision == null || bodyRevision < item.revision)) {
-        want(itemJob(item.id, job.epoch, job.conversationId, turnId, job.turnIndex, item.revision, item.bytes), respectRetry = true)
+        wantLiveItem(itemJob(item.id, job.epoch, job.conversationId, turnId, job.turnIndex, item.revision, item.bytes),
+          respectRetry = true)
       }
     }
     val activeId = latestPulse?.liveItemId

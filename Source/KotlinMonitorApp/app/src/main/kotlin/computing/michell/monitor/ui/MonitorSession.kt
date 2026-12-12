@@ -335,6 +335,9 @@ class MonitorSession internal constructor(
     engine.onLiveBody = { id, body, revision, total ->
       tail.acceptFetch(id, body, revision, total) { snapshot -> owned(attempt) { tailState.value = snapshot } }
     }
+    engine.onLiveFetch = { id, open ->
+      tail.noteFetch(id, open) { snapshot -> owned(attempt) { tailState.value = snapshot } }
+    }
     val sender = CommandSender(
       database, http.commands, url, endpoint, token,
       onSaveQuestion = { question -> scope.launch { onSaveQuestion(question) } },
