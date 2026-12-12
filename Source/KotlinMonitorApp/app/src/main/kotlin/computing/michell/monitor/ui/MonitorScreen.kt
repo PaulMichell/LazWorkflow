@@ -29,6 +29,7 @@ import computing.michell.monitor.net.int
 import computing.michell.monitor.net.parseJson
 import computing.michell.monitor.net.parseMonitorTime
 import computing.michell.monitor.net.LiveTailBlock
+import computing.michell.monitor.net.PulseView
 import computing.michell.monitor.net.LiveTailSnapshot
 import computing.michell.monitor.net.utf8Size
 import computing.michell.monitor.net.parsePulse
@@ -159,6 +160,26 @@ fun projectMonitor(
   seenAtMs: Long,
   paired: Boolean,
   previous: MonitorUi = MonitorUi(),
+  nowMs: Long = seenAtMs,
+  reviewedId: String = "",
+  approvalDetail: String = "",
+  assistantEndpoint: String = "",
+  capabilities: Set<String> = emptySet(),
+  savedPairing: Boolean = false,
+  tail: LiveTailSnapshot? = null
+): MonitorUi = projectMonitor(
+  dao, if (pulseJson.isEmpty()) null else parsePulse(pulseJson), link, seenAtMs, paired, previous, nowMs, reviewedId,
+  approvalDetail, assistantEndpoint, capabilities, savedPairing, tail
+)
+
+/** As above, for a pulse the pulse thread has already parsed. The JSON text is not read again. */
+internal fun projectMonitor(
+  dao: MonitorDao,
+  pulseView: PulseView?,
+  link: LinkState,
+  seenAtMs: Long,
+  paired: Boolean,
+  previous: MonitorUi = MonitorUi(),
   @Suppress("UNUSED_PARAMETER") nowMs: Long = seenAtMs,
   reviewedId: String = "",
   approvalDetail: String = "",
@@ -168,13 +189,13 @@ fun projectMonitor(
   tail: LiveTailSnapshot? = null
 ): MonitorUi {
   val kind = monitorLinkOf(link, paired, savedPairing)
-  val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
+  val root = pulseView?.root
   val status = pulseStatus(root)
-  val pulse = if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
+  val pulse = pulseView
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
     !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
     !closedTurnMissing(previous, tail, pulse.liveTurnId)) {
-    return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulseJson, approvalDetail, dao, assistantEndpoint)
+    return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulse, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
   val conversationId = shownConversationId(conversations, pulse?.conversationId, kind, reviewedId)
@@ -233,7 +254,7 @@ fun projectMonitor(
     mark.copy(showStatus = row == currentOutbox.lastOrNull() && row.createdAt >= latestTurnTime)
   }
   val waiting = marks.firstOrNull { it.delivery != PromptDelivery.Failed }
-  val notice = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
+  val notice = mergedApproval(approvalNoticeOf(pulse, approvalDetail), previous.approval)
   val hostEpoch = pulse?.epoch ?: previous.hostEpoch
   val hostGeneration = if (hostEpoch.isNotEmpty() && hostEpoch != previous.hostEpoch) previous.hostGeneration + 1 else previous.hostGeneration
   // The host appends the cumulative time after the per-task activity.
@@ -371,7 +392,7 @@ private fun projectOpenItem(
   tail: LiveTailSnapshot,
   kind: MonitorLink,
   seenAtMs: Long,
-  pulseJson: String,
+  pulseView: PulseView?,
   approvalDetail: String,
   dao: MonitorDao,
   assistantEndpoint: String
@@ -379,7 +400,7 @@ private fun projectOpenItem(
   val plan = root.field("plan")
   val planItem = if (plan == null) previous.planItem else plan.text("item")
   val planRunning = status.planRunning || plan?.bool("running") == true
-  val approval = mergedApproval(approvalNotice(pulseJson, approvalDetail), previous.approval)
+  val approval = mergedApproval(approvalNoticeOf(pulseView, approvalDetail), previous.approval)
   val live = if (pulse.liveTurnId.isNullOrEmpty()) null else overlayTail(previous.live, tail, pulse, status.mode, dao)
   val liveCommand = liveCommandId(root)
   val queued = outboxCommandIds(dao, assistantEndpoint)
@@ -447,11 +468,12 @@ private fun keepClosedAnswer(
   }
   val blocks = if (tail.closedTurnId == closedId && tail.closedBlocks.isNotEmpty()) tail.closedBlocks else tail.blocks
   if (blocks.isEmpty() || blocks.all { it.body.isEmpty() }) return turns
-  val held = blocks.sumOf { utf8Size(it.body) }
+  val held = blocks.sumOf { it.heldBytes }
   val index = turns.indexOfFirst { it.id == closedId }
   val existing = if (index >= 0) turns[index] else null
-  val roomBytes = blocks.sumOf { block ->
-    utf8Size(existing?.blocks?.firstOrNull { it.blockId == block.id }?.body.orEmpty())
+  // Room is measured only once the stored line has an etag, and a body equal to the held one is not encoded.
+  val roomBytes = if (etags[closedId].orEmpty().isEmpty()) 0 else blocks.sumOf { block ->
+    roomBlockBytes(existing?.blocks?.firstOrNull { it.blockId == block.id }?.body.orEmpty(), block)
   }
   if (etags[closedId].orEmpty().isNotEmpty() && roomBytes >= held) return turns
   val note = existing?.errorText.orEmpty()
@@ -486,10 +508,14 @@ private fun keepClosedAnswer(
   return turns + painted
 }
 
+/** UTF-8 size of a stored body. Equal to the held body, it is the held count, so it is not encoded. */
+private fun roomBlockBytes(roomBody: String, block: LiveTailBlock): Int =
+  if (roomBody == block.body) block.heldBytes else utf8Size(roomBody)
+
 private fun tailNeedsRoom(block: LiveTailBlock): Boolean {
   if (block.gap) return true
   if (block.body.isEmpty()) return block.bytes > 0L
-  return utf8Size(block.body).toLong() < block.bytes
+  return block.heldBytes.toLong() < block.bytes
 }
 
 /** A gap fetch lands in Room. The fast path must not keep painting the empty tail over it. */
@@ -813,8 +839,12 @@ fun approvalDelivery(activeId: String, deliveredId: String, toolId: String, deci
 }
 
 /** The pulse opens the sheet. GET /v4/approval refreshes the long summary; it does not gate the sheet. */
-fun approvalNotice(pulseJson: String, detailJson: String): ApprovalNotice? {
-  val root = if (pulseJson.isEmpty()) null else parseJson(pulseJson)
+fun approvalNotice(pulseJson: String, detailJson: String): ApprovalNotice? =
+  approvalNoticeOf(if (pulseJson.isEmpty()) null else parsePulse(pulseJson), detailJson)
+
+/** As above, for a pulse already parsed. */
+internal fun approvalNoticeOf(pulseView: PulseView?, detailJson: String): ApprovalNotice? {
+  val root = pulseView?.root
   val approval = root?.field("approval") as? JsonValue.Obj ?: return null
   val id = approval.text("id")
   if (id.isEmpty()) return null

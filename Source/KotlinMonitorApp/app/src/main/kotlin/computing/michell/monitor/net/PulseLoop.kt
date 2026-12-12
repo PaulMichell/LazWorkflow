@@ -6,7 +6,8 @@ package computing.michell.monitor.net
    attempt does not publish link state, pulse text, or timestamps. The envelope
    is validated before Connected. Occupied and unpaired wait for a state change.
    With an apply hook, a changed pulse is applied on this thread and `after`
-   advances only once it has applied, so `after` is an acknowledgement. */
+   advances only once it has applied, so `after` is an acknowledgement. Each
+   pulse is parsed once, into a `PulseView` that travels with the message. */
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
@@ -84,11 +85,14 @@ data class PulseMessage(
   val receivedAtMs: Long = System.currentTimeMillis(),
   val requestedAtNanos: Long = System.nanoTime(),
   val stopPending: Boolean = false,
-  val sending: Boolean = false
+  val sending: Boolean = false,
+  /** The pulse parsed once on the loop thread. [json] stays only for the watch bridge. */
+  val view: PulseView? = null
 )
 
 sealed class PulseFetch {
-  data class Ok(val epoch: String, val rev: Long, val json: String) : PulseFetch()
+  /** [view] is null only when a source did not decode the pulse; the loop then decodes it once. */
+  data class Ok(val epoch: String, val rev: Long, val json: String, val view: PulseView? = null) : PulseFetch()
   data class Status(val code: Int) : PulseFetch()
   data class Unauthorized(val code: Int) : PulseFetch()
   data object TimedOut : PulseFetch()
@@ -164,7 +168,7 @@ class PulseLoop(
   private val heldCursor: () -> HeldCursor = { HeldCursor.Empty },
   /** Applies a changed pulse on the loop thread. Without it, `after` is the last revision received.
       With it, `after` advances only when this returns true, and the query says so with `applied=1`. */
-  private val onPulse: ((String) -> Boolean)? = null,
+  private val onPulse: ((PulseView) -> Boolean)? = null,
   private val roll: () -> Int = { ThreadLocalRandom.current().nextInt(1000) }
 ) : AutoCloseable {
   private val states = MutableStateFlow<LinkState>(LinkState.Stopped)
@@ -332,7 +336,8 @@ class PulseLoop(
       } catch (error: Exception) {
         classifyPulseFailure(error)
       }
-      val checked = if (result is PulseFetch.Ok) decodePulse(result.json) else result
+      // The HTTP source has already parsed the pulse. Only a source that did not is parsed here.
+      val checked = if (result is PulseFetch.Ok && result.view == null) decodePulse(result.json) else result
       val accepted = synchronized(gate) {
         if (requestGeneration != generation || !running) return@synchronized null
         activeCall = null
@@ -341,7 +346,7 @@ class PulseLoop(
         else checked
       } ?: continue
       // Only this thread moves epoch and rev, so the test still holds while the hook parses outside the gate.
-      val applied = accepted !is PulseFetch.Ok || !isNewPulse(accepted) || applyPulse(accepted.json)
+      val applied = accepted !is PulseFetch.Ok || !isNewPulse(accepted) || applyPulse(accepted.view)
       val waitUntil = synchronized(gate) {
         if (requestGeneration != generation || !running) return@synchronized null
         apply(clock.now(), accepted, requestedAt, applied).also { signalChange() }
@@ -354,10 +359,11 @@ class PulseLoop(
     epoch.isEmpty() || result.epoch != epoch || result.rev != rev
   }
 
-  private fun applyPulse(json: String): Boolean {
+  private fun applyPulse(view: PulseView?): Boolean {
     val hook = onPulse ?: return true
+    if (view == null) return false
     return try {
-      hook(json)
+      hook(view)
     } catch (error: kotlinx.coroutines.CancellationException) {
       throw error
     } catch (error: Exception) {
@@ -394,11 +400,10 @@ class PulseLoop(
           }
           rev = result.rev
         }
-        val status = parseJson(result.json)?.field("status")
-        val stopPending = status?.bool("stop_pending") == true
-        val sending = status?.bool("sending") == true
+        val view = result.view
         val message = PulseMessage(
-          result.epoch, result.rev, result.json, now, requestedAtNanos = requestedAt, stopPending = stopPending, sending = sending
+          result.epoch, result.rev, result.json, now, requestedAtNanos = requestedAt,
+          stopPending = view?.stopPending == true, sending = view?.sending == true, view = view
         )
         // Connected comes before the heartbeat, which the session matches against it.
         states.value = LinkState.Connected(now)
@@ -500,5 +505,6 @@ private fun decodePulse(json: String): PulseFetch {
     root.field("conversation") !is JsonValue.Obj || root.field("plan") !is JsonValue.Obj) {
     return PulseFetch.Status(502)
   }
-  return PulseFetch.Ok(cursor.first, cursor.second, json)
+  val view = pulseViewOf(root, json) ?: return PulseFetch.Status(502)
+  return PulseFetch.Ok(cursor.first, cursor.second, json, view)
 }

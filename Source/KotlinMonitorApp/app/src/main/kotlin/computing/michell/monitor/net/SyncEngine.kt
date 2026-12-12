@@ -98,7 +98,7 @@ private data class LiveOutlineRef(val turnId: String, val shape: String) {
   }
 }
 
-private data class PulseNotice(val json: String, val tail: LiveTailSnapshot)
+private class PulseNotice(val pulse: PulseView, val tail: LiveTailSnapshot)
 
 private data class BodyFlush(
   val tail: LiveTailSnapshot,
@@ -220,9 +220,14 @@ class SyncEngine(
     start()
   }
 
+  /** Parses [json] and queues it. The session passes the view the pulse thread already parsed instead. */
   fun onPulse(json: String, tail: LiveTailSnapshot = LiveTailSnapshot.Empty) {
+    onPulse(parsePulse(json) ?: return, tail)
+  }
+
+  fun onPulse(pulse: PulseView, tail: LiveTailSnapshot = LiveTailSnapshot.Empty) {
     lock.withLock {
-      pulses.addLast(PulseNotice(json, tail))
+      pulses.addLast(PulseNotice(pulse, tail))
       ready.signalAll()
     }
   }
@@ -346,7 +351,7 @@ class SyncEngine(
       }
       if (notice != null) {
         try {
-          acceptPulse(notice.json, notice.tail)
+          acceptPulse(notice.pulse, notice.tail)
           onPulseAccepted()
         } catch (error: Exception) {
           // A bad pulse is ignored. The next one still shows any real difference.
@@ -443,8 +448,7 @@ class SyncEngine(
     return inflight.any { key -> pending[key]?.let { !isItem(it) } == true || !key.startsWith("item:") }
   }
 
-  private fun acceptPulse(json: String, tail: LiveTailSnapshot) {
-    val pulse = parsePulse(json) ?: return
+  private fun acceptPulse(pulse: PulseView, tail: LiveTailSnapshot) {
     loadCursor()
     if (cursorEpoch == pulse.epoch && pulse.rev < cursorRev) return
     val epochChanged = cursorEpoch.isNotEmpty() && cursorEpoch != pulse.epoch
@@ -491,8 +495,8 @@ class SyncEngine(
     endedFetches.forEach { onLiveFetch(it, false) }
     knownPlanPath = pulse.planPath
     knownPlanEtag = pulse.planEtag
-    schedule(pulse, epochChanged, json, tail)
-    noteLiveBody(pulse, json, tail)
+    schedule(pulse, epochChanged, tail)
+    noteLiveBody(pulse, tail)
   }
 
   /** Reads the saved cursor once. Later pulses compare with memory, not Room. */
@@ -530,19 +534,19 @@ class SyncEngine(
     }
   }
 
-  private fun schedule(pulse: PulseView, epochChanged: Boolean, json: String, tail: LiveTailSnapshot) {
+  private fun schedule(pulse: PulseView, epochChanged: Boolean, tail: LiveTailSnapshot) {
     val conversationId = pulse.conversationId
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
     val watched = lock.withLock { watchingLive }
     val finishedLive = watched?.takeIf { it.id != pulse.liveTurnId || it.conversationId != conversationId }
     val becomingStored = finishedLive?.conversationId == conversationId
     val itemId = pulse.liveItemId
-    if (pulse.liveTurnId != null && itemId != null && followHead && itemNeedsFetch(pulse, epochChanged, json, tail)) {
+    if (pulse.liveTurnId != null && itemId != null && followHead && itemNeedsFetch(pulse, epochChanged, tail)) {
       rememberCursor(itemId, tail)
       wantLiveItem(itemJob(pulse))
     }
     scheduleGapBlocks(pulse, tail)
-    val shape = if (pulse.liveTurnId == null) "" else outlineShape(json)
+    val shape = if (pulse.liveTurnId == null) "" else outlineShape(pulse)
     if (pulse.liveTurnId != null && outlineDiffers(pulse, epochChanged, shape)) {
       want(outlineJob(pulse, shape), replace = true)
     }
@@ -578,19 +582,15 @@ class SyncEngine(
   }
 
   /** A current pulse tail is not fetched. more, or a gap with no text, is one item GET. */
-  private fun itemNeedsFetch(pulse: PulseView, epochChanged: Boolean, json: String, tail: LiveTailSnapshot): Boolean {
+  private fun itemNeedsFetch(pulse: PulseView, epochChanged: Boolean, tail: LiveTailSnapshot): Boolean {
     val itemId = pulse.liveItemId ?: return false
-    val item = openItem(json, itemId) ?: return itemTailDiffers(pulse, epochChanged)
+    val item = pulse.item(itemId) ?: return itemTailDiffers(pulse, epochChanged)
     val held = tail.blocks.firstOrNull { it.id == itemId }
-    val gap = item.bool("gap")
-    val more = item.bool("more")
-    val text = if (item.field("text") == null) null else item.text("text")
-    if (more || (gap && text.isNullOrEmpty())) return true
+    if (item.more || (item.gap && item.text.isNullOrEmpty())) return true
     if (held == null) return itemTailDiffers(pulse, epochChanged)
-    val revision = item.long("revision").takeIf { it > 0L } ?: pulse.liveItemRev
-    val announced = item.long("bytes").takeIf { it > 0L } ?: pulse.liveItemBytes
-    val heldBytes = utf8Size(held.body).toLong()
-    return held.revision != revision || held.bytes != announced || heldBytes != announced
+    val revision = item.revision.takeIf { it > 0L } ?: pulse.liveItemRev
+    val announced = item.bytes.takeIf { it > 0L } ?: pulse.liveItemBytes
+    return held.revision != revision || held.bytes != announced || held.heldBytes.toLong() != announced
   }
 
   /** A block too large for the pulse comes as a gap with no text on every pulse until it is fetched. Each such block
@@ -605,11 +605,6 @@ class SyncEngine(
       wantLiveItem(itemJob(block.id, pulse.epoch, pulse.conversationId, turnId, pulse.liveTurnIndex, block.revision,
         block.bytes), respectRetry = true)
     }
-  }
-
-  private fun openItem(json: String, itemId: String): JsonValue.Obj? {
-    val items = parseJson(json)?.field("live")?.array("items") ?: return null
-    return items.firstOrNull { value -> value is JsonValue.Obj && value.text("id") == itemId } as? JsonValue.Obj
   }
 
   private fun rememberCursor(itemId: String, tail: LiveTailSnapshot) {
@@ -827,10 +822,10 @@ class SyncEngine(
   }
 
   /** Room gets the live body on close, or about every 500 ms while it grows. Not on each pulse. */
-  private fun noteLiveBody(pulse: PulseView, json: String, tail: LiveTailSnapshot) {
+  private fun noteLiveBody(pulse: PulseView, tail: LiveTailSnapshot) {
     // Only this lane writes the held tail, so the copy taken here is still current when it is replaced below.
     val (priorTail, priorTurnId) = lock.withLock { heldTail to heldTurnId }
-    val closedId = parseJson(json)?.text("closed_turn").orEmpty()
+    val closedId = pulse.closedTurn
     val turnClosed = priorTurnId.isNotEmpty() && (closedId == priorTurnId || pulse.liveTurnId != priorTurnId)
     val itemClosed = priorTail.blocks.any { previous ->
       previous.state.equals("running", ignoreCase = true) &&
@@ -838,7 +833,7 @@ class SyncEngine(
     }
     val grew = tail.blocks.any { block ->
       val previous = priorTail.blocks.firstOrNull { it.id == block.id }
-      utf8Size(block.body) > utf8Size(previous?.body.orEmpty())
+      block.heldBytes > (previous?.heldBytes ?: 0)
     }
     val flush = when {
       turnClosed && priorTail.blocks.any { it.body.isNotEmpty() } ->
@@ -872,7 +867,7 @@ class SyncEngine(
         if (block.body.isEmpty()) return@forEachIndexed
         val existing = dao.item(block.id)
         if (existing != null && existing.turnId != flush.turnId) return@forEachIndexed
-        val bytes = utf8Size(block.body).toLong()
+        val bytes = block.heldBytes.toLong()
         if (existing != null && existing.epoch == flush.epoch && (existing.bodyRevision ?: 0L) >= block.revision &&
           existing.byteLength >= bytes) return@forEachIndexed
         dao.replaceItem(ItemRow(
@@ -949,14 +944,12 @@ class SyncEngine(
   }
 
   /** The running item and each live card: id, kind, state, title and tool. Text and revisions are not part of it. */
-  private fun outlineShape(json: String): String {
-    val live = parseJson(json)?.field("live") ?: return ""
-    val running = live.field("item") as? JsonValue.Obj
-    val head = if (running == null) "" else listOf("id", "kind", "state").joinToString("\u0000") { running.text(it) }
-    val items = live.array("items")
-    return head + "\n" + items.joinToString("\n") { value ->
-      val item = value as? JsonValue.Obj ?: return@joinToString ""
-      listOf("id", "kind", "state", "title", "tool_name").joinToString("\u0000") { item.text(it) }
+  private fun outlineShape(pulse: PulseView): String {
+    if (!pulse.hasLive) return ""
+    val head = if (pulse.liveItemId == null && pulse.liveItemKind.isEmpty() && pulse.liveItemState.isEmpty()) ""
+      else listOf(pulse.liveItemId.orEmpty(), pulse.liveItemKind, pulse.liveItemState).joinToString("\u0000")
+    return head + "\n" + pulse.items.joinToString("\n") { item ->
+      listOf(item.id, item.kind, item.state, item.title, item.toolName).joinToString("\u0000")
     }
   }
 
@@ -1019,7 +1012,7 @@ class SyncEngine(
     return emptyList()
   }
 
-  private fun frozenTailBytes(turnId: String): Int = frozenBlocks(turnId).sumOf { utf8Size(it.body) }
+  private fun frozenTailBytes(turnId: String): Int = frozenBlocks(turnId).sumOf { it.heldBytes }
 
   /** The stored line was short twice. Keep the words already read and say so quietly. */
   private fun keepFrozenTail(turnId: String, job: FetchJob, etag: String) {
@@ -1029,7 +1022,7 @@ class SyncEngine(
     val existing = dao.turn(turnId) ?: return
     saveTurn(existing.copy(etag = etag, outcome = "", errorText = StoredCopyShorter))
     val roomBytes = dao.items(turnId).sumOf { utf8Size(it.body) }
-    val held = blocks.sumOf { utf8Size(it.body) }
+    val held = blocks.sumOf { it.heldBytes }
     if (held == 0 || roomBytes >= held) return
     dao.deleteItemsForTurn(turnId)
     blocks.forEachIndexed { index, block ->
@@ -1045,7 +1038,7 @@ class SyncEngine(
         body = block.body,
         revision = block.revision,
         epoch = job.epoch,
-        byteLength = utf8Size(block.body).toLong(),
+        byteLength = block.heldBytes.toLong(),
         bodyRevision = block.revision
       ))
     }
@@ -1392,7 +1385,24 @@ internal fun parseMonitorTime(text: String): Long {
   }
 }
 
-internal data class PulseView(
+/** One `live.items` entry. [text] is null when the pulse left the body out. */
+data class PulseItem(
+  val id: String,
+  val kind: String,
+  val state: String,
+  val title: String,
+  val toolName: String,
+  val revision: Long,
+  val bytes: Long,
+  val start: Int,
+  val text: String?,
+  val gap: Boolean,
+  val more: Boolean
+)
+
+/** One pulse, parsed once on the pulse thread. The tail, the engine, the heartbeat and the projection all read this,
+    not the JSON text. Not a data class: equality would compare whole bodies. */
+class PulseView internal constructor(
   val epoch: String,
   val rev: Long,
   val conversationId: String,
@@ -1412,19 +1422,52 @@ internal data class PulseView(
   val listConversations: String,
   val listPlans: String,
   val listTasks: String,
-  val approvalId: String?
-)
+  val approvalId: String?,
+  /** True when the pulse has a `live` object, even one with no turn id. */
+  val hasLive: Boolean,
+  val closedTurn: String,
+  val liveCommandId: String,
+  val canSend: Boolean,
+  val stopPending: Boolean,
+  val sending: Boolean,
+  val items: List<PulseItem>,
+  /** The parsed document, for status, plan and approval fields this view does not name. */
+  internal val root: JsonValue,
+  /** The text it was parsed from, for the watch bridge and the saved pulse. Not parsed again. */
+  val json: String
+) {
+  fun item(id: String): PulseItem? = items.firstOrNull { it.id == id }
+}
 
-internal fun parsePulse(json: String): PulseView? {
-  val root = parseJson(json) ?: return null
+internal fun parsePulse(json: String): PulseView? = parseJson(json)?.let { root -> pulseViewOf(root, json) }
+
+internal fun pulseViewOf(root: JsonValue, json: String): PulseView? {
+  if (root !is JsonValue.Obj) return null
   val conversation = root.field("conversation")
-  val live = root.field("live")
-  val liveObj = live as? JsonValue.Obj
-  val item = liveObj?.field("item")
-  val itemObj = item as? JsonValue.Obj
+  val liveObj = root.field("live") as? JsonValue.Obj
+  val itemObj = liveObj?.field("item") as? JsonValue.Obj
   val plan = root.field("plan")
   val lists = root.field("lists")
   val approval = root.field("approval") as? JsonValue.Obj
+  val status = root.field("status")
+  val items = liveObj?.array("items").orEmpty().mapNotNull { value ->
+    val item = value as? JsonValue.Obj ?: return@mapNotNull null
+    val id = item.text("id")
+    if (id.isEmpty()) return@mapNotNull null
+    PulseItem(
+      id = id,
+      kind = item.text("kind"),
+      state = item.text("state"),
+      title = item.text("title"),
+      toolName = item.text("tool_name"),
+      revision = item.long("revision"),
+      bytes = item.long("bytes"),
+      start = item.int("start"),
+      text = if (item.field("text") == null) null else item.text("text"),
+      gap = item.bool("gap"),
+      more = item.bool("more")
+    )
+  }
   return PulseView(
     epoch = root.text("epoch"),
     rev = root.long("rev"),
@@ -1445,7 +1488,16 @@ internal fun parsePulse(json: String): PulseView? {
     listConversations = lists?.text("conversations") ?: "",
     listPlans = lists?.text("plans") ?: "",
     listTasks = lists?.text("tasks") ?: "",
-    approvalId = approval?.text("id")?.ifEmpty { null }
+    approvalId = approval?.text("id")?.ifEmpty { null },
+    hasLive = liveObj != null,
+    closedTurn = root.text("closed_turn"),
+    liveCommandId = liveObj?.text("client_command_id").orEmpty(),
+    canSend = status?.bool("can_send") == true,
+    stopPending = status?.bool("stop_pending") == true,
+    sending = status?.bool("sending") == true,
+    items = items,
+    root = root,
+    json = json
   )
 }
 

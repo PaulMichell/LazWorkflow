@@ -16,6 +16,7 @@ import computing.michell.monitor.MonitorWatchService
 import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.net.ImageRequest
 import computing.michell.monitor.net.LinkState
+import computing.michell.monitor.net.parsePulse
 import computing.michell.monitor.watchSnapshotOf
 import computing.michell.monitor.ui.model.ConversationRecord
 import computing.michell.monitor.ui.model.LinkStatus
@@ -630,9 +631,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val endpoint = configuredEndpoint()
     val paired = session.paired
     val pulseJson = session.pulseJson.value
+    // The session sets the view first, so a view made from other text is newer; that pulse is then parsed here.
+    val pulseView = session.pulseView?.takeIf { it.json === pulseJson }
+      ?: if (pulseJson.isEmpty()) null else parsePulse(pulseJson)
     val projected = projectMonitor(
       dao,
-      pulseJson,
+      pulseView,
       connection,
       session.pulseReceivedAtMs,
       paired,

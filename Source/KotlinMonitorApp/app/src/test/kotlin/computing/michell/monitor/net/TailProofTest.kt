@@ -462,6 +462,90 @@ class TailProofTest {
       """"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
   }
 
+  /** Item 4.7: the tail, the engine and the projection read tracked byte counts, so a pulse that adds 10 bytes to a
+      1 MB body encodes only the suffix and the 64-byte check. Every UTF-8 encoding goes through liveTextEncoder. */
+  @Test
+  fun aTenBytePulseOnAMegabyteBodyEncodesOnlyTheSuffixAndTheCheck() {
+    val body = "a".repeat(1_048_576)
+    val suffix = "0123456789"
+    val first = parsePulse(countedPulse(1, body.length, 0, body))
+    val second = parsePulse(countedPulse(2, body.length + suffix.length, body.length, suffix))
+    assertNotNull(first)
+    assertNotNull(second)
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(400)
+    }
+    server.start()
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { 5_000L })
+    val original = liveTextEncoder
+    val encoded = AtomicLong()
+    liveTextEncoder = { text -> original(text).also { encoded.addAndGet(it.size.toLong()) } }
+    try {
+      val tail = LiveTail()
+      val dao = database.monitor()
+      val firstTail = tail.apply(first!!)
+      engine.onPulse(first, firstTail)
+      assertTrue(engine.awaitIdle())
+      var shown = projectMonitor(dao, first, LinkState.Connected(1L), 1L, true,
+        MonitorUi(showThinking = true, showTools = true), tail = firstTail, assistantEndpoint = "desk")
+
+      encoded.set(0L)
+      val secondTail = tail.apply(second!!)
+      val cursor = tail.heldCursor()
+      engine.onPulse(second, secondTail)
+      assertTrue(engine.awaitIdle())
+      shown = projectMonitor(dao, second, LinkState.Connected(2L), 2L, true, shown, tail = secondTail, assistantEndpoint = "desk")
+      val spent = encoded.get()
+
+      assertTrue("a 10-byte pulse encoded $spent bytes", spent <= suffix.length + HeldCheckBytes)
+      val whole = (body + suffix).toByteArray(Charsets.UTF_8)
+      assertEquals(whole.size, cursor.bytes)
+      assertEquals(monitorHash(whole, whole.size - HeldCheckBytes, HeldCheckBytes), cursor.check)
+      assertEquals((body + suffix).length, shown.live?.blocks?.single()?.body?.length)
+    } finally {
+      liveTextEncoder = original
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
+  @Test
+  fun theHeldCheckMatchesTheWholeBodyAcrossMultiByteAppends() {
+    val tail = LiveTail()
+    var body = ""
+    val parts = listOf("é".repeat(40), "😀".repeat(20), "x", "ü😀z", "a".repeat(70), "😀")
+    parts.forEachIndexed { index, part ->
+      val start = body.toByteArray(Charsets.UTF_8).size
+      body += part
+      val bytes = body.toByteArray(Charsets.UTF_8)
+      tail.apply(countedPulse(index + 1L, bytes.size, start, part))
+      val cursor = tail.heldCursor()
+      val expected = if (bytes.size >= HeldCheckBytes) monitorHash(bytes, bytes.size - HeldCheckBytes, HeldCheckBytes) else ""
+      assertEquals("bytes after part $index", bytes.size, cursor.bytes)
+      assertEquals("check after part $index", expected, cursor.check)
+    }
+    val replaced = "ö".repeat(50)
+    val bytes = replaced.toByteArray(Charsets.UTF_8)
+    tail.apply(countedPulse(9L, bytes.size, 0, replaced, gap = true))
+    val cursor = tail.heldCursor()
+    assertEquals(bytes.size, cursor.bytes)
+    assertEquals(monitorHash(bytes, bytes.size - HeldCheckBytes, HeldCheckBytes), cursor.check)
+  }
+
+  private fun countedPulse(rev: Long, bytes: Int, start: Int, text: String, gap: Boolean = false): String {
+    return """{"epoch":"epoch","rev":$rev,"status":{"busy":true,"sending":true},""" +
+      """"conversation":{"id":"c1","title":"Chat","etag":"e","turn_count":0},""" +
+      """"live":{"turn_id":"t-live","turn_index":0,"rev":1,""" +
+      """"item":{"id":"answer","kind":"answer","state":"running","rev":$rev,"bytes":$bytes},""" +
+      """"items":[{"id":"answer","kind":"answer","state":"running","title":"Reply","revision":$rev,"bytes":$bytes,""" +
+      """"start":$start,"text":"$text","gap":$gap,"more":false}]},""" +
+      """"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"","plans":"","tasks":""},"approval":null}"""
+  }
+
   private fun withItemServer(
     answer: (RecordedRequest) -> MockResponse,
     body: (SyncEngine, computing.michell.monitor.data.MonitorDatabase) -> Unit

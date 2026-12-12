@@ -172,12 +172,16 @@ class CommandSender(
   }
 
   fun onPulse(json: String, requestedAt: Long = System.nanoTime()) {
-    val pulse = parsePulse(json) ?: return
-    val liveCommand = parseJson(json)?.field("live")?.text("client_command_id").orEmpty()
+    onPulse(parsePulse(json) ?: return, requestedAt)
+  }
+
+  /** The heartbeat passes the view the pulse thread already parsed. */
+  fun onPulse(pulse: PulseView, requestedAt: Long = System.nanoTime()) {
+    val liveCommand = pulse.liveCommandId
     lock.withLock {
       pulseRequestedAt = requestedAt
       currentConversationId = pulse.conversationId
-      canSend = parseJson(json)?.field("status")?.bool("can_send") == true && pulse.liveTurnId == null
+      canSend = pulse.canSend && pulse.liveTurnId == null
       acknowledgeLiveCommand(liveCommand)
     }
     flushPrompts()

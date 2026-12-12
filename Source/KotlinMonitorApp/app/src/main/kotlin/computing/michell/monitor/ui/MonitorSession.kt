@@ -27,6 +27,7 @@ import computing.michell.monitor.net.pulseRetryDelayMs
 import computing.michell.monitor.net.PulseIntervalDefaultMs
 import computing.michell.monitor.net.PulseIntervalWatchMs
 import computing.michell.monitor.net.PulseLoop
+import computing.michell.monitor.net.PulseView
 import computing.michell.monitor.net.httpPulseSource
 import computing.michell.monitor.net.SyncEngine
 import computing.michell.monitor.net.WifiRoute
@@ -79,6 +80,9 @@ class MonitorSession internal constructor(
   val link: StateFlow<LinkState> = linkState.asStateFlow()
   private val pulseState = MutableStateFlow("")
   val pulseJson: StateFlow<String> = pulseState.asStateFlow()
+  /** The same pulse, parsed once on the pulse thread. Set with [pulseJson], before it. */
+  @Volatile var pulseView: PulseView? = null
+    private set
   private val tailState = MutableStateFlow(LiveTailSnapshot.Empty)
   val liveTail: StateFlow<LiveTailSnapshot> = tailState.asStateFlow()
   private val seenState = MutableStateFlow(0L)
@@ -316,12 +320,12 @@ class MonitorSession internal constructor(
     val tail = LiveTail()
     val latest = AtomicReference<AppliedPulse?>(null)
     // Runs on the pulse thread before rev advances. Parsing holds only the tail lock; publishing takes publication.
-    val applyPulse: (String) -> Boolean = { json ->
+    val applyPulse: (PulseView) -> Boolean = { pulse ->
       var published = false
-      tail.apply(json) { snapshot ->
+      tail.apply(pulse) { snapshot ->
         published = owned(attempt) {
           tailState.value = snapshot
-          latest.set(AppliedPulse(json, snapshot, System.currentTimeMillis()))
+          latest.set(AppliedPulse(pulse, snapshot, System.currentTimeMillis()))
         }
       }
       published
@@ -407,11 +411,13 @@ class MonitorSession internal constructor(
               }
             }
             pulseReceivedAtMs = applied.receivedAtMs
-            pulseState.value = applied.json
+            pulseView = applied.pulse
+            pulseState.value = applied.pulse.json
             connectingState.value = false
-            engine.onPulse(applied.json, applied.tail)
+            engine.onPulse(applied.pulse, applied.tail)
           }) return@collect
-          WatchBridge.publish(applied.json)
+          // The watch bridge is the one reader that keeps the raw text.
+          WatchBridge.publish(applied.pulse.json)
         } catch (error: Exception) {
           if (error is kotlinx.coroutines.CancellationException) throw error
           Log.e("RemoteMonitor", "Could not publish a pulse", error)
@@ -426,7 +432,7 @@ class MonitorSession internal constructor(
           val state = created.state.value
           if (state is LinkState.Connected && state.at == message.at && created.heartbeats.replayCache.lastOrNull() === message) {
             engine.onHeartbeat(message.epoch, message.rev, message.at)
-            sender.onPulse(message.json, message.requestedAtNanos)
+            message.view?.let { pulse -> sender.onPulse(pulse, message.requestedAtNanos) }
             sender.noteLink(true)
           }
         }
@@ -457,6 +463,7 @@ class MonitorSession internal constructor(
       connectingState.value = false
       pulseReceivedAtMs = 0L
       tailState.value = LiveTailSnapshot.Empty
+      pulseView = null
       pulseState.value = ""
       seenState.value = 0L
       noteControls(false, false)
@@ -490,7 +497,7 @@ class MonitorSession internal constructor(
 }
 
 /** A pulse the tail has applied, with the snapshot it made. */
-private data class AppliedPulse(val json: String, val tail: LiveTailSnapshot, val receivedAtMs: Long)
+private class AppliedPulse(val pulse: PulseView, val tail: LiveTailSnapshot, val receivedAtMs: Long)
 
 /** Latest pulse control flags. [serial] changes on every answer, including a same-revision stop. */
 data class PulseControls(

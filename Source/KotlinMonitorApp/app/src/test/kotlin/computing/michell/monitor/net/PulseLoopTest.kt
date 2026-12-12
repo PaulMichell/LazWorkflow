@@ -353,8 +353,8 @@ class PulseLoopTest {
     val source = script(okPulse("e", 1), okPulse("e", 1), okPulse("e", 2))
     val clock = VirtualClock()
     val hooked = java.util.Collections.synchronizedList(ArrayList<String>())
-    val loop = PulseLoop(source, clock, onPulse = { json ->
-      hooked.add(json)
+    val loop = PulseLoop(source, clock, onPulse = { pulse ->
+      hooked.add(pulse.json)
       hooked.size > 1
     }) { 999 }
     try {

@@ -2,9 +2,19 @@ package computing.michell.monitor.net
 
 /* In-memory live tail. A pulse applies here before Room, so the open block
    can paint the next characters without a database invalidation.
-   (c) 2026 Michell Computing. */
+   (c) 2026 Michell Computing.
+
+   Each block keeps its UTF-8 size and the check of its last 64 bytes. An
+   append adds the suffix's size; a replace measures the new body once. No
+   per-pulse path encodes a whole body. */
 
 import java.nio.charset.StandardCharsets
+
+/** Bytes covered by the held check, as the host expects for `held_check`. */
+internal const val HeldCheckBytes = 64
+
+/** Encodes live text as UTF-8. A test replaces it to count the bytes a pulse encodes. */
+@Volatile internal var liveTextEncoder: (String) -> ByteArray = { text -> text.toByteArray(StandardCharsets.UTF_8) }
 
 data class LiveTailBlock(
   val id: String,
@@ -15,7 +25,11 @@ data class LiveTailBlock(
   val revision: Long,
   val bytes: Long,
   val body: String,
-  val gap: Boolean
+  val gap: Boolean,
+  /** UTF-8 size of [body]. */
+  val heldBytes: Int,
+  /** Check of the last 64 bytes of [body]. Empty while [body] is shorter. */
+  val heldCheck: String
 )
 
 data class LiveTailSnapshot(
@@ -39,6 +53,13 @@ data class LiveTailSnapshot(
 data class HeldCursor(val id: String = "", val bytes: Int = 0, val check: String = "") {
   companion object {
     val Empty = HeldCursor()
+  }
+}
+
+/** A block body with its size and check. */
+private class HeldText(val body: String, val bytes: Int, val check: String) {
+  companion object {
+    val Empty = HeldText("", 0, "")
   }
 }
 
@@ -81,13 +102,11 @@ class LiveTail {
       result
     }
 
-  /** Running item, including a known id whose body is still empty. */
+  /** Running item, including a known id whose body is still empty. Read from the counts the last apply kept. */
   fun heldCursor(): HeldCursor = synchronized(gate) {
     val running = blocks[runningId] ?: return@synchronized HeldCursor.Empty
     if (running.id.isEmpty()) return@synchronized HeldCursor.Empty
-    val encoded = running.body.toByteArray(StandardCharsets.UTF_8)
-    val check = if (encoded.size >= 64) monitorHash(encoded, encoded.size - 64, 64) else ""
-    HeldCursor(running.id, encoded.size, check)
+    HeldCursor(running.id, running.heldBytes, running.heldCheck)
   }
 
   /** A gap GET. A shorter body must not replace text the pulse already applied.
@@ -98,25 +117,33 @@ class LiveTail {
 
   private fun acceptFetchUnlocked(id: String, body: String, revision: Long, totalBytes: Long): LiveTailSnapshot {
     val previous = blocks[id] ?: return snapshot()
-    if (body.isEmpty() || utf8Size(body) < utf8Size(previous.body)) return snapshot()
-    val size = utf8Size(body).toLong()
-    val announced = maxOf(previous.bytes, totalBytes, size)
+    if (body.isEmpty()) return snapshot()
+    val size = utf8Size(body)
+    if (size < previous.heldBytes) return snapshot()
+    val announced = maxOf(previous.bytes, totalBytes, size.toLong())
     blocks[id] = previous.copy(
       body = body,
       bytes = announced,
       revision = maxOf(previous.revision, revision),
-      gap = size < announced
+      gap = size < announced,
+      heldBytes = size,
+      heldCheck = tailCheck(body, size)
     )
     return snapshot()
   }
 
-  /** [publish] runs inside the tail lock, as for [acceptFetch]. */
-  fun apply(json: String, publish: (LiveTailSnapshot) -> Unit = {}): LiveTailSnapshot =
-    synchronized(gate) { applyUnlocked(json).also(publish) }
+  /** Parses [json] and applies it. The session passes the view the pulse thread already parsed instead. */
+  fun apply(json: String, publish: (LiveTailSnapshot) -> Unit = {}): LiveTailSnapshot {
+    val pulse = parsePulse(json) ?: return synchronized(gate) { snapshot() }
+    return apply(pulse, publish)
+  }
 
-  private fun applyUnlocked(json: String): LiveTailSnapshot {
-    val root = parseJson(json) ?: return snapshot()
-    val nextEpoch = root.text("epoch")
+  /** [publish] runs inside the tail lock, as for [acceptFetch]. */
+  fun apply(pulse: PulseView, publish: (LiveTailSnapshot) -> Unit = {}): LiveTailSnapshot =
+    synchronized(gate) { applyUnlocked(pulse).also(publish) }
+
+  private fun applyUnlocked(pulse: PulseView): LiveTailSnapshot {
+    val nextEpoch = pulse.epoch
     val freshEpoch = nextEpoch.isNotEmpty() && epoch.isNotEmpty() && nextEpoch != epoch
     if (freshEpoch) {
       blocks.clear()
@@ -128,9 +155,8 @@ class LiveTail {
       closedBlocks = emptyList()
     }
     if (nextEpoch.isNotEmpty()) epoch = nextEpoch
-    val closedId = root.text("closed_turn")
-    val live = root.field("live") as? JsonValue.Obj
-    if (live == null) {
+    val closedId = pulse.closedTurn
+    if (!pulse.hasLive) {
       frozen = turnId.isNotEmpty() && !freshEpoch
       if (frozen) {
         closedTurnId = turnId
@@ -138,7 +164,7 @@ class LiveTail {
       }
       return snapshot(freshEpoch)
     }
-    val nextTurn = live.text("turn_id")
+    val nextTurn = pulse.liveTurnId.orEmpty()
     if (nextTurn != turnId) {
       if (!freshEpoch && turnId.isNotEmpty() && (closedId.isEmpty() || closedId == turnId)) {
         closedTurnId = turnId
@@ -150,37 +176,32 @@ class LiveTail {
       turnId = nextTurn
     }
     frozen = false
-    turnIndex = live.int("turn_index")
-    runningId = (live.field("item") as? JsonValue.Obj)?.text("id").orEmpty()
+    turnIndex = pulse.liveTurnIndex
+    runningId = pulse.liveItemId.orEmpty()
     val seen = HashSet<String>()
-    for (value in live.array("items")) {
-      val item = value as? JsonValue.Obj ?: continue
-      val id = item.text("id")
-      if (id.isEmpty()) continue
-      seen += id
-      val previous = blocks[id]
-      val hasText = item.field("text") != null
-      val text = item.text("text")
-      val gap = item.bool("gap")
-      val start = item.int("start")
-      val announced = item.long("bytes")
-      val suffixOfOldEpoch = freshEpoch && !gap && start > 0
-      val body = when {
-        !hasText -> previous?.body.orEmpty()
-        suffixOfOldEpoch -> ""
-        else -> applyText(previous?.body.orEmpty(), text, gap, start)
+    for (item in pulse.items) {
+      seen += item.id
+      val previous = blocks[item.id]
+      val text = item.text
+      val suffixOfOldEpoch = freshEpoch && !item.gap && item.start > 0
+      val held = when {
+        text == null -> previous?.let { HeldText(it.body, it.heldBytes, it.heldCheck) } ?: HeldText.Empty
+        suffixOfOldEpoch -> HeldText.Empty
+        else -> applyText(previous, text, item.gap, item.start)
       }
-      val waiting = suffixOfOldEpoch || (hasText && gap && text.isEmpty() && utf8Size(body) < announced)
-      blocks[id] = LiveTailBlock(
-        id,
-        item.text("kind"),
-        item.text("state"),
-        item.text("title"),
-        item.text("tool_name"),
-        item.long("revision"),
-        announced,
-        body,
-        waiting
+      val waiting = suffixOfOldEpoch || (text != null && item.gap && text.isEmpty() && held.bytes < item.bytes)
+      blocks[item.id] = LiveTailBlock(
+        item.id,
+        item.kind,
+        item.state,
+        item.title,
+        item.toolName,
+        item.revision,
+        item.bytes,
+        held.body,
+        waiting,
+        held.bytes,
+        held.check
       )
     }
     blocks.keys.retainAll(seen)
@@ -191,30 +212,51 @@ class LiveTail {
     val running = blocks[runningId]
     // A gap with no fetch queued or running is not Catching up: nothing is coming for it.
     val gapOpen = freshEpoch || blocks.values.any { block -> block.gap && block.id in fetching }
-    val matches = !freshEpoch && (runningId.isEmpty() || (running != null && !running.gap && utf8Size(running.body) >= running.bytes))
+    val matches = !freshEpoch && (runningId.isEmpty() || (running != null && !running.gap && running.heldBytes >= running.bytes))
     return LiveTailSnapshot(
       turnId, turnIndex, runningId, blocks.values.toList(), gapOpen, matches,
       epoch, frozen, closedTurnId, closedBlocks
     )
   }
 
-  private fun applyText(held: String, text: String, gap: Boolean, start: Int): String {
-    if (gap) {
-      if (text.isEmpty()) return held
-      return text
-    }
-    val heldBytes = utf8Size(held)
-    if (start < 0 || start > heldBytes) return held
-    if (start == heldBytes) return held + text
-    return utf8Prefix(held, start) + text
+  /** An append encodes only the suffix and the last 64 characters. A replace measures the new body once. */
+  private fun applyText(previous: LiveTailBlock?, text: String, gap: Boolean, start: Int): HeldText {
+    val kept = previous?.let { HeldText(it.body, it.heldBytes, it.heldCheck) } ?: HeldText.Empty
+    if (gap) return if (text.isEmpty()) kept else measured(text)
+    val heldBytes = kept.bytes
+    if (start < 0 || start > heldBytes) return kept
+    if (start < heldBytes) return measured(utf8Prefix(kept.body, start) + text)
+    if (text.isEmpty()) return kept
+    val suffix = liveTextEncoder(text)
+    val body = kept.body + text
+    val bytes = heldBytes + suffix.size
+    val check = if (suffix.size >= HeldCheckBytes) monitorHash(suffix, suffix.size - HeldCheckBytes, HeldCheckBytes)
+      else tailCheck(body, bytes)
+    return HeldText(body, bytes, check)
+  }
+
+  private fun measured(body: String): HeldText {
+    val bytes = utf8Size(body)
+    return HeldText(body, bytes, tailCheck(body, bytes))
   }
 }
 
-internal fun utf8Size(text: String): Int = text.toByteArray(StandardCharsets.UTF_8).size
+/** Check of the last 64 bytes of [body], whose UTF-8 size is [bytes]. Encodes at most the last 65 characters:
+    64 characters hold at least 64 bytes, and one more keeps a surrogate pair whole. */
+internal fun tailCheck(body: String, bytes: Int): String {
+  if (bytes < HeldCheckBytes) return ""
+  var from = (body.length - HeldCheckBytes).coerceAtLeast(0)
+  if (from > 0 && Character.isLowSurrogate(body[from])) from -= 1
+  val encoded = liveTextEncoder(if (from == 0) body else body.substring(from))
+  if (encoded.size < HeldCheckBytes) return ""
+  return monitorHash(encoded, encoded.size - HeldCheckBytes, HeldCheckBytes)
+}
+
+internal fun utf8Size(text: String): Int = liveTextEncoder(text).size
 
 internal fun utf8Prefix(text: String, bytes: Int): String {
   if (bytes <= 0) return ""
-  val encoded = text.toByteArray(StandardCharsets.UTF_8)
+  val encoded = liveTextEncoder(text)
   if (bytes >= encoded.size) return text
   var count = bytes
   while (count > 0 && (encoded[count].toInt() and 0xC0) == 0x80) count -= 1
