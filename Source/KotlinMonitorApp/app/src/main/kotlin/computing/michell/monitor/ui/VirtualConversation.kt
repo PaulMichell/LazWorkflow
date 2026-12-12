@@ -330,6 +330,37 @@ fun followAfterMotion(following: Boolean, userScrolling: Boolean, atEnd: Boolean
   return following
 }
 
+/** What arrived below the furthest row the reader saw while away from the head. */
+data class NewBelow(val blocks: Int, val grew: Boolean) {
+  val shown: Boolean get() = blocks > 0 || grew
+}
+
+/**
+ * Rows after the seen row are new blocks. The seen row grew when its text is longer than when it was seen.
+ * A seen row that has gone (a new conversation) reports nothing rather than a guess.
+ */
+fun newBelow(rows: List<ConversationRow>, seenKey: String, seenLength: Int): NewBelow {
+  if (seenKey.isEmpty()) return NewBelow(0, false)
+  val at = rows.indexOfFirst { row -> row.key == seenKey }
+  if (at < 0) return NewBelow(0, false)
+  val grew = rows[at].block?.body.orEmpty().length > seenLength
+  return NewBelow(rows.size - 1 - at, grew)
+}
+
+fun newBelowLabel(below: NewBelow): String = when {
+  below.blocks <= 0 -> "New text below"
+  below.blocks == 1 -> "New text below · 1 block"
+  else -> "New text below · ${below.blocks} blocks"
+}
+
+/** The seen row moves down as the reader scrolls past newer rows. It never moves back up. */
+fun seenAfterScroll(rows: List<ConversationRow>, seenKey: String, seenLength: Int, lastVisible: Int): Pair<String, Int> {
+  val row = rows.getOrNull(lastVisible) ?: return seenKey to seenLength
+  val at = rows.indexOfFirst { candidate -> candidate.key == seenKey }
+  if (at < 0 || lastVisible <= at) return seenKey to seenLength
+  return row.key to row.block?.body.orEmpty().length
+}
+
 fun mergeLiveTurn(previous: WireTurn?, incoming: WireTurn?, sameGeneration: Boolean = true): WireTurn? {
   if (incoming == null) return null
   val sameTurn = sameGeneration && previous != null && previous.id.isNotEmpty() && previous.id == incoming.id

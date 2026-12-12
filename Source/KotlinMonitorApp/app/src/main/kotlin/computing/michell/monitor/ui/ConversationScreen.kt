@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -107,6 +108,7 @@ private val ToolFill = Color(0xFFF4F4F4)
 private val FailedTitle = Color(0xFF800000)
 private val QuietText = Color(0xFF666666)
 private val Bubble = RoundedCornerShape(12.dp)
+private val ChipShape = RoundedCornerShape(16.dp)
 
 val ModeChoices = listOf(
   "chat" to "Chat",
@@ -223,14 +225,18 @@ private fun ConversationPane(
     conversationRows(ui.turns, ui.live, showLive, ui.showThinking, ui.showTools)
   }
   val listState = rememberLazyListState()
-  var followHead by remember { mutableStateOf(true) }
+  // Saveable, so a screen rebuilt on the way back from the background keeps the reader's place instead of jumping.
+  var followHead by rememberSaveable { mutableStateOf(true) }
   val programmatic = remember { mutableStateOf(false) }
   val reportReading = rememberUpdatedState(onReading)
   DisposableEffect(Unit) {
     onDispose { reportReading.value(readingDemand(true, emptySet(), 0, 0)) }
   }
-  var anchorKey by remember { mutableStateOf("") }
-  var anchorOffset by remember { mutableStateOf(0) }
+  var anchorKey by rememberSaveable { mutableStateOf("") }
+  var anchorOffset by rememberSaveable { mutableStateOf(0) }
+  // The furthest row read while away from the head, and its length then. What follows it is the chip's count.
+  var seenKey by rememberSaveable { mutableStateOf("") }
+  var seenLength by rememberSaveable { mutableStateOf(0) }
   val pendingMarks = visiblePendingMarks(ui)
   val headIndex = rows.size + pendingMarks.size - 1
   LaunchedEffect(ui.pendingEpoch) {
@@ -283,6 +289,18 @@ private fun ConversationPane(
       programmatic.value = false
     }
   }
+  LaunchedEffect(followHead, rows.isEmpty()) {
+    if (followHead) {
+      seenKey = ""
+      seenLength = 0
+      return@LaunchedEffect
+    }
+    // Leaving the head, the reader had seen everything to the last row. A restored marker is kept.
+    if (seenKey.isNotEmpty()) return@LaunchedEffect
+    val last = rows.lastOrNull() ?: return@LaunchedEffect
+    seenKey = last.key
+    seenLength = last.block?.body.orEmpty().length
+  }
   LaunchedEffect(listState, rows, followHead) {
     snapshotFlow {
       val info = listState.layoutInfo
@@ -294,6 +312,10 @@ private fun ConversationPane(
       if (!followHead && firstRow != null) {
         anchorKey = firstRow.key
         anchorOffset = anchor.second
+        val lastVisible = indices.filter { index -> index < rows.size }.maxOrNull() ?: -1
+        val seen = seenAfterScroll(rows, seenKey, seenLength, lastVisible)
+        seenKey = seen.first
+        seenLength = seen.second
       }
       val visibleRows = indices.mapNotNull(rows::getOrNull)
       val visible = visibleRows.map { it.turnIndex }.filter { it >= 0 }.toSet()
@@ -305,48 +327,78 @@ private fun ConversationPane(
       ).copy(visibleImageIds = visibleImages))
     }
   }
-  LazyColumn(
-    state = listState,
-    modifier = modifier.fillMaxHeight().onSizeChanged { size ->
-      if (size.width > 0) onViewWidth(size.width)
-    },
-    verticalArrangement = Arrangement.spacedBy(8.dp)
-  ) {
-    items(rows, key = { row -> row.key }) { row ->
-      if (row.block != null) {
-        RoleBlock(
-          row.block,
-          bitmaps,
-          ui.imageReasons,
-          ui.hostGeneration,
-          foldBlockKey(ui.conversationGeneration, row.turnId, row.block.blockId, 0),
-          !ui.disconnected,
-          ui.showThinking
-        )
-      }
-    }
-    pendingMarks.forEachIndexed { index, mark ->
-      item(key = "pending:" + mark.id.ifEmpty { index.toString() }) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          val pending = WireBlock(
-            "user", "pending", "", "", "", mark.text, false, true, 0, emptyList()
+  val below = remember(rows, followHead, seenKey, seenLength) {
+    if (followHead) NewBelow(0, false) else newBelow(rows, seenKey, seenLength)
+  }
+  Box(modifier.fillMaxHeight()) {
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.fillMaxSize().onSizeChanged { size ->
+        if (size.width > 0) onViewWidth(size.width)
+      },
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      items(rows, key = { row -> row.key }) { row ->
+        if (row.block != null) {
+          RoleBlock(
+            row.block,
+            bitmaps,
+            ui.imageReasons,
+            ui.hostGeneration,
+            foldBlockKey(ui.conversationGeneration, row.turnId, row.block.blockId, 0),
+            !ui.disconnected,
+            ui.showThinking
           )
-          val (fill, edge) = when (mark.delivery) {
-            PromptDelivery.Received, PromptDelivery.Running -> UserFill to UserEdge
-            PromptDelivery.Failed -> FailedFill to FailedEdge
-            else -> PendingFill to PendingEdge
-          }
-          val caption = if (index == pendingMarks.lastIndex) promptDeliveryCaption(mark) else ""
-          BubbleBlock(pending, ui.hostGeneration, fill, edge, Alignment.End, 0.85f, bitmaps, ui.imageReasons, false, caption)
-          if (mark.id.isNotEmpty() && (mark.editable || mark.dismissable)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              if (mark.editable) TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
-              TextButton(onClick = { onDeletePending(mark.id) }) { Text("Delete") }
+        }
+      }
+      pendingMarks.forEachIndexed { index, mark ->
+        item(key = "pending:" + mark.id.ifEmpty { index.toString() }) {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val pending = WireBlock(
+              "user", "pending", "", "", "", mark.text, false, true, 0, emptyList()
+            )
+            val (fill, edge) = when (mark.delivery) {
+              PromptDelivery.Received, PromptDelivery.Running -> UserFill to UserEdge
+              PromptDelivery.Failed -> FailedFill to FailedEdge
+              else -> PendingFill to PendingEdge
+            }
+            val caption = if (index == pendingMarks.lastIndex) promptDeliveryCaption(mark) else ""
+            BubbleBlock(pending, ui.hostGeneration, fill, edge, Alignment.End, 0.85f, bitmaps, ui.imageReasons, false, caption)
+            if (mark.id.isNotEmpty() && (mark.editable || mark.dismissable)) {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mark.editable) TextButton(onClick = { onEditPending(mark.id) }) { Text("Edit") }
+                TextButton(onClick = { onDeletePending(mark.id) }) { Text("Delete") }
+              }
             }
           }
         }
       }
     }
+    // Away from the head the reader keeps their place. New text is announced, not scrolled to.
+    if (below.shown) {
+      NewTextChip(newBelowLabel(below), Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
+        // The tail effect scrolls to the head, and the seen marker clears.
+        followHead = true
+      }
+    }
+  }
+}
+
+@Composable
+private fun NewTextChip(label: String, modifier: Modifier, onClick: () -> Unit) {
+  Surface(
+    modifier = modifier.clip(ChipShape).clickable(onClickLabel = "Go to the newest text", onClick = onClick),
+    shape = ChipShape,
+    color = MaterialTheme.colorScheme.primaryContainer,
+    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    shadowElevation = 3.dp
+  ) {
+    Text(
+      "$label ↓",
+      style = MaterialTheme.typography.labelLarge,
+      maxLines = 1,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+    )
   }
 }
 

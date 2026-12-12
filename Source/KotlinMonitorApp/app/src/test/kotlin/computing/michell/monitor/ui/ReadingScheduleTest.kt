@@ -48,6 +48,38 @@ class ReadingScheduleTest {
     assertTrue(omitted.turns.isEmpty())
   }
 
+  @Test
+  fun newBlocksBelowTheSeenRowAreCountedNotScrolledTo() {
+    val seen = listOf(row("a", "first"), row("b", "answer so far"))
+    assertFalse(newBelow(seen, "b", "answer so far".length).shown)
+    val grown = listOf(row("a", "first"), row("b", "answer so far and more"))
+    val text = newBelow(grown, "b", "answer so far".length)
+    assertEquals(NewBelow(0, true), text)
+    assertEquals("New text below", newBelowLabel(text))
+    val added = grown + row("c", "tool") + row("d", "next answer")
+    assertEquals(2, newBelow(added, "b", "answer so far and more".length).blocks)
+    assertEquals("New text below · 2 blocks", newBelowLabel(newBelow(added, "b", 0)))
+    assertEquals("New text below · 1 block", newBelowLabel(NewBelow(1, false)))
+    assertFalse(newBelow(added, "", 0).shown)
+    assertFalse(newBelow(added, "gone", 0).shown)
+  }
+
+  @Test
+  fun scrollingPastNewRowsMovesTheSeenRowDownOnly() {
+    val rows = listOf(row("a", "x"), row("b", "yy"), row("c", "zzz"), row("d", "wwww"))
+    assertEquals("b" to 2, seenAfterScroll(rows, "b", 2, 0))
+    assertEquals("b" to 2, seenAfterScroll(rows, "b", 2, 1))
+    assertEquals("c" to 3, seenAfterScroll(rows, "b", 2, 2))
+    assertEquals(1, newBelow(rows, "c", 3).blocks)
+    assertEquals("gone" to 5, seenAfterScroll(rows, "gone", 5, 3))
+    assertEquals("b" to 2, seenAfterScroll(rows, "b", 2, -1))
+  }
+
+  private fun row(key: String, body: String): ConversationRow {
+    val block = WireBlock("answer", key, "", "", "", body, false, true, 0, emptyList())
+    return ConversationRow(key, "t", 0, block, key)
+  }
+
   private fun turn(index: Int, body: String): WireTurn {
     val block = WireBlock("answer", "b-$index", "", "", "", body, false, true, 0, emptyList())
     return WireTurn(index, "t-$index", "build", "", body, "", blocks = listOf(block))
