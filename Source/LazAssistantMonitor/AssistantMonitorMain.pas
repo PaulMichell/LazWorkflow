@@ -67,6 +67,24 @@ Begin
   Result := AssistantPlanHashHex(Hash);
 End;
 
+{ The in-flight turn's place among the stored turns. A plan run keeps a recorded turn live for its notes, and that turn
+  is the last stored one. }
+Function InFlightTurnIndex(Const TurnId: String): Integer;
+Var
+  Count: Integer;
+  Last: TConversationTurn;
+  LastId: String;
+Begin
+  Result := 0;
+  If Not Assigned(ProjectAssistantConversation) Then
+    Exit;
+  Count := ProjectAssistantConversation.TurnCount;
+  LastId := '';
+  If (Count > 0) And ProjectAssistantConversation.GetTurn(Count - 1, Last) Then
+    LastId := Last.Id;
+  Result := MonitorInFlightTurnIndex(Count, LastId, TurnId);
+End;
+
 Destructor TIdeSnapshotSource.Destroy;
 Begin
   If Assigned(Metadata) Then
@@ -190,6 +208,10 @@ Begin
           Snap.HasLive := Turn.Id <> '';
           Snap.LiveTurnId := Turn.Id;
           Snap.LiveTurnIndex := Turn.TurnIndex;
+          { The form marks the in-flight turn with a negative index. The phone orders and keys turns by index, so
+            send the position the turn holds in the conversation instead. }
+          If Snap.LiveTurnIndex < 0 Then
+            Snap.LiveTurnIndex := InFlightTurnIndex(Turn.Id);
           Snap.Prompt := Turn.Prompt;
           Snap.ClientCommandId := Turn.ClientCommandId;
           If Snap.ClientCommandId = '' Then

@@ -50,6 +50,9 @@ Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Cons
 { The plan etag covers the file and the rows served from it. The rows come from the form's parsed copy, which can
   lag the file, so a hash of the file alone would let stale rows keep a current etag. Empty when FileHash is. }
 Function MonitorPlanEtag(Const FileHash, RowsJson: String): String;
+{ Where the in-flight turn sits among the stored turns: after them, or on the last one once it is recorded under the
+  same id. Never negative. The phone places and keys turns by this index. }
+Function MonitorInFlightTurnIndex(StoredCount: Integer; Const LastStoredId, TurnId: String): Integer;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
 Function MonitorPlanDocumentContentType: String;
 Function MonitorImageMetaJson(Const ContentType, CacheControl: String; MaxBytes: Integer): String;
@@ -480,6 +483,15 @@ Begin
     Exit;
   Joined := AnsiString(FileHash + #10 + RowsJson);
   Result := PulseHashRange(Joined, 1, Length(Joined));
+End;
+
+Function MonitorInFlightTurnIndex(StoredCount: Integer; Const LastStoredId, TurnId: String): Integer;
+Begin
+  Result := StoredCount;
+  If Result < 0 Then
+    Result := 0;
+  If (Result > 0) And (TurnId <> '') And (LastStoredId = TurnId) Then
+    Dec(Result);
 End;
 
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;

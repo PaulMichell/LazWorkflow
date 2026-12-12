@@ -689,6 +689,15 @@ Begin
   Check('no plan file gives no plan etag', MonitorPlanEtag('', FreshRows) = '');
 End;
 
+Procedure TestInFlightTurnIndex;
+Begin
+  Check('an in-flight turn follows the stored turns', MonitorInFlightTurnIndex(27, 'turn-27', 'turn-28') = 27);
+  Check('a recorded in-flight turn keeps the last stored place', MonitorInFlightTurnIndex(28, 'turn-28', 'turn-28') = 27);
+  Check('the first turn of a conversation is index zero', MonitorInFlightTurnIndex(0, '', 'turn-1') = 0);
+  Check('an in-flight turn index is never negative', MonitorInFlightTurnIndex(-2, '', '') = 0);
+  Check('an empty id does not match an empty last id', MonitorInFlightTurnIndex(3, '', '') = 3);
+End;
+
 Procedure TestLinkFigures;
 Var
   Earlier, Later, Before, After: TMonitorLinkCounters;
@@ -777,6 +786,7 @@ Begin
   TestClosedTurnTransition;
   TestAppliedAcknowledgement;
   TestPlanEtag;
+  TestInFlightTurnIndex;
   TestLinkFigures;
   TestLiveCopySkipsCatalogue;
   If FailCount = 0 Then
