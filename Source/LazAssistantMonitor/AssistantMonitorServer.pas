@@ -8,7 +8,14 @@ Unit AssistantMonitorServer;
   otherwise kill the IDE. Stop closes the listening socket before the accept
   thread is joined. TThread.WaitFor pumps the IDE message loop and can crash
   shutdown while the port is still held. fphttpserver reports a failed bind as
-  the port number, so the operating-system error is read before listen. }
+  the port number, so the operating-system error is read before listen.
+
+  Item and turn reads, and a pulse over 4 KiB, are gzipped when the phone sends
+  Accept-Encoding: gzip. They are mostly Markdown and tool output, which
+  compress about 4:1, and OkHttp decompresses them on its own. paszlib writes a
+  raw deflate stream; the RFC 1952 header and the CRC-32 and length trailer are
+  added here. A short body is sent as it is, because the framing would make it
+  longer. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -18,7 +25,13 @@ Unit AssistantMonitorServer;
 Interface
 
 Uses
-  SysUtils;
+  Classes, SysUtils;
+
+Const
+  { A pulse is compressed only from here: most pulses are a few hundred bytes. }
+  MonitorGzipPulseMinimum = 4096;
+  { Item and turn reads are compressed from here. }
+  MonitorGzipReadMinimum = 512;
 
 Function StartMonitorHttps(Const Address: String; Port: Integer; Out ErrorText: String): Boolean;
 Procedure StopMonitorHttps;
@@ -27,6 +40,13 @@ Function MonitorHttpsAddress: String;
 Function MonitorHttpsPort: Integer;
 { Empty when a listening socket can be created. Otherwise the reason bind would fail. }
 Function MonitorBindFailureText(Const Address: String; Port: Integer): String;
+
+{ True when an Accept-Encoding value allows gzip. A q of zero refuses it. }
+Function MonitorAcceptsGzip(Const AcceptEncoding: String): Boolean;
+{ True when the client allows gzip and Body is at least Minimum bytes. }
+Function MonitorShouldGzip(Const AcceptEncoding, Body: String; Minimum: Integer): Boolean;
+{ Writes one gzip member holding Body to Target, from its current position. }
+Procedure WriteMonitorGzip(Const Body: String; Target: TStream);
 
 Implementation
 
@@ -37,10 +57,10 @@ Uses
   {$IFDEF WINDOWS}
   Windows,
   {$ENDIF}
-  Classes, SyncObjs, fpjson, fphttpserver, ssockets, Sockets, openssl, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
+  SyncObjs, fpjson, fphttpserver, ssockets, Sockets, openssl, AssistantHttps, AssistantMonitorSettings, AssistantMonitorTls, WorkflowLog,
   AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages, AssistantMonitorCommands, AssistantMonitorPair,
   AssistantMonitorCodec, AssistantMonitorSnapshot,
-  AssistantMonitorApproval;
+  AssistantMonitorApproval, zstream, crc;
 
 Type
   TMonitorListenThread = Class(TThread)
@@ -123,6 +143,161 @@ Begin
     Result := Copy(Uri, 1, QueryAt - 1)
   Else
     Result := Uri;
+End;
+
+Function QualityRefuses(Const Parameters: String): Boolean;
+Var
+  Rest, Part, Value: String;
+  At, Index: Integer;
+Begin
+  Result := False;
+  Rest := Parameters;
+  While Rest <> '' Do
+    Begin
+      At := Pos(';', Rest);
+      If At = 0 Then
+        Begin
+          Part := Trim(Rest);
+          Rest := '';
+        End
+      Else
+        Begin
+          Part := Trim(Copy(Rest, 1, At - 1));
+          Delete(Rest, 1, At);
+        End;
+      If Not SameText(Copy(Part, 1, 2), 'q=') Then
+        Continue;
+      Value := Trim(Copy(Part, 3, MaxInt));
+      If Value = '' Then
+        Continue;
+      { A q value runs from 0 to 1 with at most three decimals. Only zero digits refuse. }
+      Result := True;
+      For Index := 1 To Length(Value) Do
+        If Not (Value[Index] In ['0', '.']) Then
+          Begin
+            Result := False;
+            Break;
+          End;
+    End;
+End;
+
+Function MonitorAcceptsGzip(Const AcceptEncoding: String): Boolean;
+Var
+  Rest, Entry, Name: String;
+  At: Integer;
+  Wildcard, Named: Boolean;
+Begin
+  Result := False;
+  Wildcard := False;
+  Named := False;
+  Rest := AcceptEncoding;
+  While Rest <> '' Do
+    Begin
+      At := Pos(',', Rest);
+      If At = 0 Then
+        Begin
+          Entry := Rest;
+          Rest := '';
+        End
+      Else
+        Begin
+          Entry := Copy(Rest, 1, At - 1);
+          Delete(Rest, 1, At);
+        End;
+      At := Pos(';', Entry);
+      If At = 0 Then
+        Name := Trim(Entry)
+      Else
+        Name := Trim(Copy(Entry, 1, At - 1));
+      If SameText(Name, 'gzip') Or SameText(Name, 'x-gzip') Then
+        Begin
+          Named := True;
+          If (At = 0) Or Not QualityRefuses(Copy(Entry, At + 1, MaxInt)) Then
+            Result := True;
+        End
+      Else If Name = '*' Then
+        Wildcard := (At = 0) Or Not QualityRefuses(Copy(Entry, At + 1, MaxInt));
+    End;
+  { A named gzip entry decides; otherwise a wildcard stands for it. }
+  If Not Named Then
+    Result := Wildcard;
+End;
+
+Function MonitorShouldGzip(Const AcceptEncoding, Body: String; Minimum: Integer): Boolean;
+Begin
+  Result := (Length(Body) >= Minimum) And MonitorAcceptsGzip(AcceptEncoding);
+End;
+
+Procedure WriteLittleEndian(Target: TStream; Value: Cardinal);
+Var
+  Bytes: Array[0..3] Of Byte;
+Begin
+  Bytes[0] := Value And $FF;
+  Bytes[1] := (Value Shr 8) And $FF;
+  Bytes[2] := (Value Shr 16) And $FF;
+  Bytes[3] := (Value Shr 24) And $FF;
+  Target.WriteBuffer(Bytes, SizeOf(Bytes));
+End;
+
+Procedure WriteMonitorGzip(Const Body: String; Target: TStream);
+Const
+  { Magic, deflate, no flags, no time, no extra flags, unknown system. }
+  Header: Array[0..9] Of Byte = ($1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF);
+Var
+  Deflater: TCompressionStream;
+  Check: Cardinal;
+Begin
+  Target.WriteBuffer(Header, SizeOf(Header));
+  { True skips the zlib wrapper, so the stream is the raw deflate that gzip carries. }
+  Deflater := TCompressionStream.Create(clDefault, Target, True);
+  Try
+    If Body <> '' Then
+      Deflater.WriteBuffer(Body[1], Length(Body));
+  Finally
+    { Free flushes the final deflate block into Target. }
+    Deflater.Free;
+  End;
+  Check := crc32(0, Nil, 0);
+  If Body <> '' Then
+    Check := crc32(Check, PByte(@Body[1]), Length(Body));
+  WriteLittleEndian(Target, Check);
+  WriteLittleEndian(Target, Cardinal(Length(Body)));
+End;
+
+{ Sends Body, gzipped when the phone accepts it and Body reaches Minimum. The caller sets the content type. }
+Procedure WriteCompressibleBody(ARequest: TFPHTTPConnectionRequest; Var AResponse: TFPHTTPConnectionResponse; Const Body: String;
+  Minimum: Integer);
+Var
+  Encoded: TMemoryStream;
+Begin
+  AResponse.SetCustomHeader('Vary', 'Accept-Encoding');
+  If Not MonitorShouldGzip(ARequest.GetFieldByName('Accept-Encoding'), Body, Minimum) Then
+    Begin
+      AResponse.Content := Body;
+      Exit;
+    End;
+  Encoded := TMemoryStream.Create;
+  Try
+    WriteMonitorGzip(Body, Encoded);
+    Encoded.Position := 0;
+  Except
+    Encoded.Free;
+    Raise;
+  End;
+  AResponse.SetCustomHeader('Content-Encoding', 'gzip');
+  AResponse.ContentStream := Encoded;
+  AResponse.FreeContentStream := True;
+End;
+
+{ Item and turn reads carry answer bodies. Plans, lists and the hello stay plain. }
+Function CompressibleRead(Const Path: String): Boolean;
+Const
+  ConversationPrefix = '/v4/conversations/';
+  TurnsSuffix = '/turns';
+Begin
+  Result := SameText(Copy(Path, 1, 10), '/v4/items/') Or SameText(Copy(Path, 1, 10), '/v4/turns/') Or
+    (SameText(Copy(Path, 1, Length(ConversationPrefix)), ConversationPrefix) And (Length(Path) > Length(ConversationPrefix) +
+    Length(TurnsSuffix)) And SameText(Copy(Path, Length(Path) - Length(TurnsSuffix) + 1, MaxInt), TurnsSuffix));
 End;
 
 Function BearerToken(ARequest: TFPHTTPConnectionRequest): String;
@@ -377,7 +552,7 @@ Begin
         NoteMonitorPulseAnswered(ARequest.RemoteAddress, ARequest.UserAgent, Length(PulseBody));
       AResponse.Code := PulseStatus;
       AResponse.ContentType := 'application/json; charset=utf-8';
-      AResponse.Content := PulseBody;
+      WriteCompressibleBody(ARequest, AResponse, PulseBody, MonitorGzipPulseMinimum);
       Exit;
     End;
   If (Method = 'GET') And (Copy(Path, 1, Length(ImagePrefix)) = ImagePrefix) Then
@@ -424,7 +599,10 @@ Begin
             AResponse.ContentType := MonitorPlanDocumentContentType
           Else
             AResponse.ContentType := 'application/json; charset=utf-8';
-          AResponse.Content := ReadBody;
+          If CompressibleRead(Path) Then
+            WriteCompressibleBody(ARequest, AResponse, ReadBody, MonitorGzipReadMinimum)
+          Else
+            AResponse.Content := ReadBody;
         End;
       Exit;
     End;

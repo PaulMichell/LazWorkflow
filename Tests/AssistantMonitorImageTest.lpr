@@ -1,6 +1,7 @@
 Program AssistantMonitorImageTest;
 
 { Image bytes are the display file, and a slow read does not hold the pulse or a command.
+  The listener's gzip body for large item, turn and pulse answers inflates back to the text.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -14,7 +15,7 @@ Uses
   {$ENDIF}
   Interfaces, Classes, SysUtils, FileUtil, SyncObjs, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorSnapshot,
   AssistantMonitorPulse, AssistantMonitorStore, AssistantMonitorImages, AssistantMonitorPair, AssistantMonitorServer,
-  fphttpclient, opensslsockets, WorkflowSettings;
+  fphttpclient, opensslsockets, WorkflowSettings, zstream, crc;
 
 Var
   FailCount: Integer;
@@ -58,6 +59,65 @@ Begin
   Snap.Available := True;
   Snap.StatusText := Text;
   Result := True;
+End;
+
+Function ReadLittleEndian(Data: TMemoryStream; At: Int64): Cardinal;
+Var
+  Bytes: PByte;
+Begin
+  Bytes := PByte(Data.Memory) + At;
+  Result := Cardinal(Bytes[0]) Or (Cardinal(Bytes[1]) Shl 8) Or (Cardinal(Bytes[2]) Shl 16) Or (Cardinal(Bytes[3]) Shl 24);
+End;
+
+{ The listener's gzip body is one RFC 1952 member that inflates back to the text. }
+Procedure TestGzipBody;
+Var
+  Body, Inflated: String;
+  Encoded: TMemoryStream;
+  Middle: TMemoryStream;
+  Inflater: TDecompressionStream;
+  Header: PByte;
+  Index, Got: Integer;
+Begin
+  Check('gzip accepted plainly', MonitorAcceptsGzip('gzip'));
+  Check('gzip accepted among others', MonitorAcceptsGzip('deflate, gzip;q=0.8, br'));
+  Check('gzip refused at q zero', Not MonitorAcceptsGzip('gzip;q=0, *'));
+  Check('wildcard stands for gzip', MonitorAcceptsGzip('identity, *;q=0.5'));
+  Check('no header means no gzip', Not MonitorAcceptsGzip(''));
+  Check('identity alone means no gzip', Not MonitorAcceptsGzip('identity'));
+  Check('short body stays plain', Not MonitorShouldGzip('gzip', 'short', MonitorGzipReadMinimum));
+  Body := '';
+  For Index := 1 To 400 Do
+    Body := Body + '- Line ' + IntToStr(Index) + ' of **Markdown** with `code` and tool output, ünïcode.' + LineEnding;
+  Check('long body is gzipped', MonitorShouldGzip('gzip', Body, MonitorGzipPulseMinimum));
+  Encoded := TMemoryStream.Create;
+  Middle := TMemoryStream.Create;
+  Try
+    WriteMonitorGzip(Body, Encoded);
+    Check('gzip is at least four times smaller', Encoded.Size * 4 <= Length(Body));
+    Header := PByte(Encoded.Memory);
+    Check('gzip magic and deflate method', (Header[0] = $1F) And (Header[1] = $8B) And (Header[2] = 8) And (Header[3] = 0));
+    Check('gzip trailer carries the CRC-32',
+      ReadLittleEndian(Encoded, Encoded.Size - 8) = crc32(crc32(0, Nil, 0), PByte(@Body[1]), Length(Body)));
+    Check('gzip trailer carries the length', ReadLittleEndian(Encoded, Encoded.Size - 4) = Cardinal(Length(Body)));
+    Middle.WriteBuffer((PByte(Encoded.Memory) + 10)^, Encoded.Size - 18);
+    Middle.Position := 0;
+    SetLength(Inflated, Length(Body) + 16);
+    Inflater := TDecompressionStream.Create(Middle, True);
+    Try
+      Got := Inflater.Read(Inflated[1], Length(Inflated));
+    Finally
+      Inflater.Free;
+    End;
+    SetLength(Inflated, Got);
+    Check('gzip inflates back to the body', Inflated = Body);
+    Encoded.Clear;
+    WriteMonitorGzip('', Encoded);
+    Check('empty body is a valid member', (Encoded.Size >= 20) And (ReadLittleEndian(Encoded, Encoded.Size - 4) = 0));
+  Finally
+    Middle.Free;
+    Encoded.Free;
+  End;
 End;
 
 Procedure TPulseThread.Execute;
@@ -281,6 +341,7 @@ End;
 Begin
   FailCount := 0;
   TempSerial := 0;
+  TestGzipBody;
   TestBytesAndMissing;
   If ParamStr(1) = '--https' Then
     TestImageRoute;
