@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +41,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -339,7 +342,9 @@ fun AppMenu(
   onClose: () -> Unit,
   onMode: (String) -> Unit,
   onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit
+  onConversation: (String) -> Unit,
+  onShowThinking: (Boolean) -> Unit,
+  onShowTools: (Boolean) -> Unit
 ) {
   Column(
     Modifier
@@ -367,6 +372,25 @@ fun AppMenu(
         onConversation = onConversation
       )
     }
+    // Display choices on this phone. Nothing is sent to the desktop, so they stay on during a running turn.
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+    MenuTickLine("Show Thinking", ui.showThinking, onShowThinking)
+    MenuTickLine("Show Tool Calls", ui.showTools, onShowTools)
+  }
+}
+
+@Composable
+private fun MenuTickLine(caption: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .defaultMinSize(minHeight = 48.dp)
+      .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Checkbox(checked = checked, onCheckedChange = null)
+    Spacer(Modifier.width(8.dp))
+    Text(caption, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
   }
 }
 

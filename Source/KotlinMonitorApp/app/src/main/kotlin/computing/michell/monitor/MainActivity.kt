@@ -320,7 +320,8 @@ private fun MonitorShell(model: MonitorViewModel) {
             ) {
               AppMenu(
                 ui, shownFlyout, { menuFlyout = it }, dismissDrawer,
-                model::setMode, model::selectPlanPath, model::selectConversation
+                model::setMode, model::selectPlanPath, model::selectConversation,
+                model::setShowThinking, model::setShowTools
               )
             }
           },
