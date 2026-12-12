@@ -537,11 +537,6 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) { session.stopPlan() }
   }
 
-  fun workOnPlan() {
-    val row = uiState.value.planRows.getOrNull(uiState.value.selectedPlan) ?: return
-    viewModelScope.launch(Dispatchers.IO) { session.workOnPlan(row.index) }
-  }
-
   fun selectTask(id: String) {
     viewModelScope.launch(Dispatchers.IO) { session.runTask(id, "") }
   }
@@ -551,8 +546,6 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun newPlan() = navigateOnDesktop("new_plan")
-
-  fun closePlan() = navigateOnDesktop("close_plan")
 
   fun cancelPlanFetch() {}
 

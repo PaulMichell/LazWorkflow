@@ -102,8 +102,6 @@ class CommandSender(
 
   fun runPlan(): String = actNow("run_plan", planArgs(false), holdSave = true)
 
-  fun workOnPlan(section: Int): String = actNow("work_on_plan", """{"section":$section}""")
-
   fun insertTask(taskId: String, note: String): String = actNow("insert_task", taskArgs(taskId, note, false))
 
   fun approval(toolId: String, decision: String): String {

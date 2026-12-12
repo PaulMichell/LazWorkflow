@@ -139,8 +139,6 @@ class MonitorSession internal constructor(
 
   fun stopPlan(): String = commands?.stopPlan().orEmpty()
 
-  fun workOnPlan(section: Int): String = commands?.workOnPlan(section).orEmpty()
-
   fun runTask(taskId: String, note: String): String = commands?.runTask(taskId, note).orEmpty()
 
   fun insertTask(taskId: String, note: String): String = commands?.insertTask(taskId, note).orEmpty()

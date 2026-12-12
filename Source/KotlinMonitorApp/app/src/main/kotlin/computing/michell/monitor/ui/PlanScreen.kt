@@ -70,17 +70,10 @@ fun planRunEnabled(loaded: Boolean, online: Boolean, running: Boolean, sending: 
   return !sending
 }
 
-/** New, Open, and Close wait until the run ends. Stop stays on the Run button. */
-fun planHostButtonEnabled(loaded: Boolean, online: Boolean, running: Boolean): Boolean =
-  loaded && online && !running
-
+/** New and Preview wait until the run ends. Stop stays on the Run button. */
 fun planNewEnabled(online: Boolean, running: Boolean): Boolean = online && !running
 
 fun planOpenEnabled(loaded: Boolean, running: Boolean): Boolean = loaded && !running
-
-fun planWorkEnabled(loaded: Boolean, online: Boolean, running: Boolean, selected: Int): Boolean {
-  return loaded && online && !running && selected >= 0
-}
 
 fun keptPlanBody(
   previousPath: String,
@@ -209,8 +202,6 @@ fun PlanScreen(
   onRun: () -> Unit,
   onStop: () -> Unit,
   onNew: () -> Unit,
-  onClose: () -> Unit,
-  onWork: () -> Unit = {},
   onPreview: () -> Unit,
   onPreviewSection: (PlanRow) -> Unit,
   onCancelFetch: () -> Unit = {},
@@ -255,9 +246,6 @@ fun PlanScreen(
       if ("new_plan" in ui.capabilities)
         Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
       Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Preview") }
-      if ("close_plan" in ui.capabilities)
-        Button(onClick = onClose, enabled = planHostButtonEnabled(loaded, online, running)) { Text("Close") }
-      Button(onClick = onWork, enabled = commandWired(ui.capabilities, "work_on_plan", planWorkEnabled(loaded, online, running, ui.selectedPlan))) { Text("Work") }
     }
     if (planFetchVisible(ui.planTotal, ui.planReceived, ui.planIncomplete)) {
       PlanFetchCard(ui.planReceived, ui.planTotal, ui.planIncomplete, onCancelFetch, onContinueFetch)

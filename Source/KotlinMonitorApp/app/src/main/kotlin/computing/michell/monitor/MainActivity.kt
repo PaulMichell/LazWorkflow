@@ -381,8 +381,7 @@ private fun MonitorShell(model: MonitorViewModel) {
                       )
                     }
                     AppTab.Plan -> PlanScreen(
-                      ui, model::selectPlan, model::runPlan, model::stopPlan, model::newPlan, model::closePlan,
-                      onWork = model::workOnPlan,
+                      ui, model::selectPlan, model::runPlan, model::stopPlan, model::newPlan,
                       onPreview = {
                         planPreviewOpen = true
                         sectionPreview = null

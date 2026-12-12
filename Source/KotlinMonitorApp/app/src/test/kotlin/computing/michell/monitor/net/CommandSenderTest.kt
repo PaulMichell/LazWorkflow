@@ -33,15 +33,15 @@ class CommandSenderTest {
     withSender(dispatcher = object : Dispatcher() {
       override fun dispatch(request: RecordedRequest): MockResponse {
         val command = parseJson(request.body.clone().readUtf8())
-        return if (command?.text("type") == "close_plan") MockResponse().setResponseCode(409)
+        return if (command?.text("type") == "new_plan") MockResponse().setResponseCode(409)
           .setBody("""{"reason":"busy","message":"Wait for the plan to finish."}""")
         else MockResponse().setBody("""{"state":"done"}""")
       }
     }) { sender, server, _ ->
       val commands = listOf("select_conversation" to "chat-id", "select_plan" to "Documents/Plan.md",
-        "new_conversation" to "", "new_plan" to "", "close_plan" to "")
+        "new_conversation" to "", "new_plan" to "")
       for ((type, value) in commands) {
-        assertEquals(if (type == "close_plan") "Wait for the plan to finish." else null, sender.navigationFailure(type, value))
+        assertEquals(if (type == "new_plan") "Wait for the plan to finish." else null, sender.navigationFailure(type, value))
         val request = server.takeRequest(5, TimeUnit.SECONDS) ?: error("No navigation request")
         val command = parseJson(request.body.readUtf8())
         assertEquals(type, command?.text("type"))
