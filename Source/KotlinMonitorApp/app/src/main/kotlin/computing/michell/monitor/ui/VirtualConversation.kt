@@ -204,8 +204,21 @@ fun shownBlocks(turn: WireTurn?, showThinking: Boolean, showTools: Boolean): Lis
     blocks.indexOfFirst { displayKind(it) == "user" }
   }
   return blocks.mapIndexed { index, block ->
-    if (index == emptyUser) block.copy(body = preview) else block
+    val shown = if (index == emptyUser) block.copy(body = preview) else block
+    if (displayKind(shown) == "user") shown.copy(body = withoutContextNote(shown.body)) else shown
   }.filter { block -> blockShown(block, showThinking, showTools) }
+}
+
+private const val ContextNote = "(IDE context attached for the model: selected target + relevant editor.)"
+
+/** The desktop adds this note to a prompt sent with IDE context. Its own card hides it, and so does the phone. */
+fun withoutContextNote(text: String): String {
+  val at = text.indexOf(ContextNote)
+  if (at < 0) return text
+  val start = if (at > 0 && text[at - 1] == '*') at - 1 else at
+  var end = at + ContextNote.length
+  if (end < text.length && text[end] == '*') end++
+  return (text.substring(0, start) + text.substring(end)).trimEnd()
 }
 
 data class ConversationRow(

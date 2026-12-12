@@ -47,6 +47,15 @@ class PromptAcknowledgementTest {
   }
 
   @Test
+  fun theDesktopContextNoteIsNotShownInAUserCard() {
+    val noted = "fix this\n\n*(IDE context attached for the model: selected target + relevant editor.)*"
+    val shown = shownBlocks(turn("new", noted), showThinking = true, showTools = true)
+    assertEquals("fix this", shown.single().body)
+    assertEquals("fix this", withoutContextNote("fix this\n\n(IDE context attached for the model: selected target + relevant editor.)"))
+    assertEquals("plain prompt", withoutContextNote("plain prompt"))
+  }
+
+  @Test
   fun aPromptOnItsOwnLineAfterANoteIsTheSamePrompt() {
     assertTrue(samePromptText("?FishAudioDrama3", "Working\n?FishAudioDrama3"))
     assertFalse(samePromptText("?FishAudioDrama3", "Working on FishAudioDrama3"))
