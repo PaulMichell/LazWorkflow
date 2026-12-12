@@ -78,7 +78,9 @@ fun SettingsScreen(
   pairingFeedback: String = "",
   pairingCertificate: String = "",
   onCancelPairing: () -> Unit = {},
-  onConfirmCertificate: () -> Unit = {}
+  onConfirmCertificate: () -> Unit = {},
+  lagOverlay: Boolean = false,
+  onLagOverlay: (Boolean) -> Unit = {}
 ) {
   val shownError = settingsErrorText(errorText, failureReason)
   Column(modifier = Modifier.fillMaxSize()) {
@@ -200,6 +202,14 @@ fun SettingsScreen(
         )
       }
       Button(onClick = onCached, modifier = Modifier.fillMaxWidth()) { Text("Cached conversations") }
+      HorizontalDivider()
+      Text("Developer", style = MaterialTheme.typography.titleMedium)
+      SwitchRow("Show lag overlay", lagOverlay, onLagOverlay)
+      Text(
+        "Shows published-to-received lag, apply time and pulse rate over the last two minutes. Turning it on starts a new window.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
     }
   }
 }

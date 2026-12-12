@@ -1425,14 +1425,24 @@ class PulseView internal constructor(
   /** The parsed document, for status, plan and approval fields this view does not name. */
   internal val root: JsonValue,
   /** The text it was parsed from, for the watch bridge and the saved pulse. Not parsed again. */
-  val json: String
+  val json: String,
+  /** `server_time` in Unix milliseconds: the host clock when this answer was encoded. Zero when absent. */
+  val serverTimeMs: Long = 0L,
+  /** `published_ms`: the host clock when the encoded snapshot was published. Zero from an older host. */
+  val publishedMs: Long = 0L,
+  /** The phone clock when the body had been read, before it was parsed. */
+  val receivedAtMs: Long = 0L,
+  /** [System.nanoTime] at the same moment, for the apply time. Zero when unknown. */
+  val receivedAtNanos: Long = 0L
 ) {
   fun item(id: String): PulseItem? = items.firstOrNull { it.id == id }
 }
 
 internal fun parsePulse(json: String): PulseView? = parseJson(json)?.let { root -> pulseViewOf(root, json) }
 
-internal fun pulseViewOf(root: JsonValue, json: String): PulseView? {
+internal fun pulseViewOf(
+  root: JsonValue, json: String, receivedAtMs: Long = System.currentTimeMillis(), receivedAtNanos: Long = 0L
+): PulseView? {
   if (root !is JsonValue.Obj) return null
   val conversation = root.field("conversation")
   val liveObj = root.field("live") as? JsonValue.Obj
@@ -1488,7 +1498,11 @@ internal fun pulseViewOf(root: JsonValue, json: String): PulseView? {
     sending = status?.bool("sending") == true,
     items = items,
     root = root,
-    json = json
+    json = json,
+    serverTimeMs = parseMonitorTime(root.text("server_time")),
+    publishedMs = root.long("published_ms"),
+    receivedAtMs = receivedAtMs,
+    receivedAtNanos = receivedAtNanos
   )
 }
 

@@ -499,12 +499,104 @@ private fun requestPulse(
 }
 
 private fun decodePulse(json: String): PulseFetch {
+  // Received is taken before the parse, so the lag overlay counts parsing as part of applying.
+  val receivedAtMs = System.currentTimeMillis()
+  val receivedAtNanos = System.nanoTime()
   val root = parseJson(json)
   val cursor = pulseCursor(root)
   if (cursor == null || root?.field("status") !is JsonValue.Obj ||
     root.field("conversation") !is JsonValue.Obj || root.field("plan") !is JsonValue.Obj) {
     return PulseFetch.Status(502)
   }
-  val view = pulseViewOf(root, json) ?: return PulseFetch.Status(502)
+  val view = pulseViewOf(root, json, receivedAtMs, receivedAtNanos) ?: return PulseFetch.Status(502)
   return PulseFetch.Ok(cursor.first, cursor.second, json, view)
+}
+
+const val LagWindowMs = 120_000L
+const val LagRateWindowMs = 5_000L
+private const val LagSampleCap = 4096
+
+/** Figures for the developer lag overlay. A lag or apply figure is -1 when no sample has it. */
+data class LagFigures(
+  /** Pulses in the window that carried `published_ms` and `server_time`. */
+  val samples: Int = 0,
+  val lastLagMs: Long = -1L,
+  val medianLagMs: Long = -1L,
+  val p95LagMs: Long = -1L,
+  val lastApplyMs: Double = -1.0,
+  val medianApplyMs: Double = -1.0,
+  val pulsesPerSecond: Double = 0.0
+) {
+  fun describe(): String {
+    val lag = if (samples == 0) "Lag  no published_ms yet"
+    else "Lag  $lastLagMs ms · median $medianLagMs · p95 $p95LagMs (n=$samples)"
+    val apply = if (lastApplyMs < 0.0) "Apply  none yet"
+    else "Apply  ${"%.1f".format(lastApplyMs)} ms · median ${"%.1f".format(medianApplyMs)}"
+    return "$lag\n$apply\nPulses  ${"%.1f".format(pulsesPerSecond)}/s"
+  }
+}
+
+/**
+ * Published-to-received lag, apply time and pulse rate for the pulses that changed, over [windowMs].
+ *
+ * The phone and host clocks differ by an unknown amount. Each pulse gives receive time minus `server_time`, which is
+ * that difference plus the one-way trip. The smallest value in the window is the best estimate of the difference, so
+ * a pulse's lag is its receive time, less that smallest offset, less `published_ms`. That keeps the host's hold
+ * before answering and any transit jitter in the figure, and leaves out only the fastest one-way trip.
+ */
+class LagMeter(private val windowMs: Long = LagWindowMs, private val rateWindowMs: Long = LagRateWindowMs) {
+  private class Sample(val atMs: Long, val offsetMs: Long?, val publishedMs: Long, val applyMs: Double)
+
+  private val samples = ArrayDeque<Sample>()
+
+  /** Notes one applied pulse. [appliedAtNanos] is [System.nanoTime] when the apply finished. */
+  fun note(view: PulseView, appliedAtNanos: Long = System.nanoTime()) {
+    val applyMs = if (view.receivedAtNanos == 0L) -1.0 else (appliedAtNanos - view.receivedAtNanos) / 1_000_000.0
+    note(view.receivedAtMs, view.serverTimeMs, view.publishedMs, applyMs)
+  }
+
+  @Synchronized
+  fun note(receivedAtMs: Long, serverTimeMs: Long, publishedMs: Long, applyMs: Double) {
+    if (receivedAtMs <= 0L) return
+    val offset = if (serverTimeMs > 0L && publishedMs > 0L) receivedAtMs - serverTimeMs else null
+    samples.addLast(Sample(receivedAtMs, offset, publishedMs, applyMs))
+    while (samples.size > LagSampleCap) samples.removeFirst()
+    prune(receivedAtMs)
+  }
+
+  @Synchronized
+  fun clear() = samples.clear()
+
+  @Synchronized
+  fun figures(nowMs: Long = System.currentTimeMillis()): LagFigures {
+    prune(nowMs)
+    if (samples.isEmpty()) return LagFigures()
+    val timed = samples.filter { it.offsetMs != null }
+    val bestOffset = timed.minOfOrNull { it.offsetMs!! } ?: 0L
+    val lags = timed.map { (it.atMs - bestOffset - it.publishedMs).coerceAtLeast(0L) }
+    val applies = samples.map { it.applyMs }.filter { it >= 0.0 }
+    val recent = samples.count { it.atMs > nowMs - rateWindowMs }
+    val sortedLags = lags.sorted()
+    val sortedApplies = applies.sorted()
+    return LagFigures(
+      samples = lags.size,
+      lastLagMs = lags.lastOrNull() ?: -1L,
+      medianLagMs = nearestRank(sortedLags, 0.5) ?: -1L,
+      p95LagMs = nearestRank(sortedLags, 0.95) ?: -1L,
+      lastApplyMs = applies.lastOrNull() ?: -1.0,
+      medianApplyMs = nearestRank(sortedApplies, 0.5) ?: -1.0,
+      pulsesPerSecond = recent * 1000.0 / rateWindowMs
+    )
+  }
+
+  private fun prune(nowMs: Long) {
+    while (samples.isNotEmpty() && samples.first().atMs <= nowMs - windowMs) samples.removeFirst()
+  }
+}
+
+/** Nearest-rank percentile of a sorted list, or null when it is empty. */
+internal fun <T> nearestRank(sorted: List<T>, fraction: Double): T? {
+  if (sorted.isEmpty()) return null
+  val rank = kotlin.math.ceil(fraction * sorted.size).toInt().coerceIn(1, sorted.size)
+  return sorted[rank - 1]
 }

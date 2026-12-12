@@ -13,7 +13,11 @@ Unit AssistantMonitorPulse;
   live items each answer delivered in full. An item unchanged since after is
   listed without text. Without applied=1, an unknown after, or another epoch,
   every item with a body carries text. Two answers at one revision keep only
-  the items both delivered, so the claim never exceeds what the phone holds. }
+  the items both delivered, so the claim never exceeds what the phone holds.
+
+  The listener reports each answered pulse here, with its size and client, for
+  the Remote Monitor dialog's link figures (plan item 6.1 of
+  Documents/Plan-20261211-202317.md). }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -46,6 +50,34 @@ Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; I
 Procedure ServeMonitorPulse(Const Token, ClientEpoch: String; AfterRev: Int64; IntervalMs: Integer;
   Const HeldId: String; HeldBytes: Integer; Const HeldCheck: String; Applied: Boolean; Out Status: Integer;
   Out Body: String);
+
+Type
+  { Link totals for the Remote Monitor dialog, which samples them once a second and turns two samples into rates. }
+  TMonitorLinkCounters = Record
+    { GetTickCount64 when the sample was taken. }
+    Tick: QWord;
+    Pulses: Int64;
+    PulseBytes: Int64;
+    LiveCopies: Int64;
+    ClientAddress: String;
+    ClientAgent: String;
+    { GetTickCount64 of the last answered pulse. Zero before the first. }
+    LastPulseTick: QWord;
+  End;
+
+  TMonitorLinkRates = Record
+    PulsesPerSecond: Double;
+    { Over the pulses between the two samples. Zero when there were none. }
+    AveragePulseBytes: Double;
+    LiveCopiesPerSecond: Double;
+  End;
+
+{ The listener calls this for each pulse it answers with 200. }
+Procedure NoteMonitorPulseAnswered(Const ClientAddress, ClientAgent: String; Bytes: Integer);
+Function MonitorLinkCounters: TMonitorLinkCounters;
+Function MonitorLinkRates(Const Earlier, Later: TMonitorLinkCounters): TMonitorLinkRates;
+{ Two lines for the dialog. A client silent for SilenceMs or longer is shown as not connected. }
+Function MonitorLinkCaption(Const Counters: TMonitorLinkCounters; Const Rates: TMonitorLinkRates; SilenceMs: QWord): String;
 
 Implementation
 
@@ -87,6 +119,8 @@ Var
   PulseInFlight: Integer;
   HeldWaiter: TPulseWaiter;
   SessionClient: TPulseClient;
+  { Under PulseLock. Tick and LiveCopies are filled only in the copy MonitorLinkCounters returns. }
+  LinkTotals: TMonitorLinkCounters;
 
 Function ClampInterval(IntervalMs: Integer): Integer;
 Begin
@@ -487,6 +521,87 @@ Begin
     RTLEventDestroy(Waiter.Event);
     Waiter.Free;
   End;
+End;
+
+Procedure NoteMonitorPulseAnswered(Const ClientAddress, ClientAgent: String; Bytes: Integer);
+Begin
+  EnterCriticalSection(PulseLock);
+  Try
+    Inc(LinkTotals.Pulses);
+    Inc(LinkTotals.PulseBytes, Bytes);
+    LinkTotals.ClientAddress := ClientAddress;
+    LinkTotals.ClientAgent := ClientAgent;
+    LinkTotals.LastPulseTick := GetTickCount64;
+  Finally
+    LeaveCriticalSection(PulseLock);
+  End;
+End;
+
+Function MonitorLinkCounters: TMonitorLinkCounters;
+Begin
+  EnterCriticalSection(PulseLock);
+  Try
+    Result := LinkTotals;
+    { The caller keeps its own buffers. The listener thread replaces these strings on the next pulse. }
+    UniqueString(Result.ClientAddress);
+    UniqueString(Result.ClientAgent);
+  Finally
+    LeaveCriticalSection(PulseLock);
+  End;
+  Result.LiveCopies := MonitorSnapshotLiveCopies;
+  Result.Tick := GetTickCount64;
+End;
+
+Function MonitorLinkRates(Const Earlier, Later: TMonitorLinkCounters): TMonitorLinkRates;
+Var
+  Seconds: Double;
+  Pulses: Int64;
+Begin
+  Result := Default(TMonitorLinkRates);
+  If Later.Tick <= Earlier.Tick Then
+    Exit;
+  Pulses := Later.Pulses - Earlier.Pulses;
+  { Samples taken out of order give negative counts. Show nothing rather than a negative rate. }
+  If (Pulses < 0) Or (Later.LiveCopies < Earlier.LiveCopies) Then
+    Exit;
+  Seconds := (Later.Tick - Earlier.Tick) / 1000;
+  Result.PulsesPerSecond := Pulses / Seconds;
+  If Pulses > 0 Then
+    Result.AveragePulseBytes := (Later.PulseBytes - Earlier.PulseBytes) / Pulses;
+  Result.LiveCopiesPerSecond := (Later.LiveCopies - Earlier.LiveCopies) / Seconds;
+End;
+
+Function LinkByteCaption(Bytes: Double): String;
+Begin
+  If Bytes < 1024 Then
+    Result := Format('%.0f B', [Bytes])
+  Else
+    Result := Format('%.1f KiB', [Bytes / 1024]);
+End;
+
+Function MonitorLinkCaption(Const Counters: TMonitorLinkCounters; Const Rates: TMonitorLinkRates; SilenceMs: QWord): String;
+Var
+  QuietMs: QWord;
+Begin
+  If (Counters.LastPulseTick = 0) Or (Counters.Tick < Counters.LastPulseTick) Then
+    QuietMs := High(QWord)
+  Else
+    QuietMs := Counters.Tick - Counters.LastPulseTick;
+  If QuietMs >= SilenceMs Then
+    Result := 'Client  none connected'
+  Else
+    Begin
+      Result := 'Client  ' + Counters.ClientAddress;
+      If Counters.ClientAgent <> '' Then
+        Result := Result + ' (' + Counters.ClientAgent + ')';
+      Result := Result + Format(', last pulse %.1f s ago', [QuietMs / 1000]);
+    End;
+  Result := Result + LineEnding + Format('Pulses  %.1f/s, average ', [Rates.PulsesPerSecond]);
+  If Rates.AveragePulseBytes > 0 Then
+    Result := Result + LinkByteCaption(Rates.AveragePulseBytes)
+  Else
+    Result := Result + 'none';
+  Result := Result + Format('.  Live copies  %.1f/s', [Rates.LiveCopiesPerSecond]);
 End;
 
 Procedure SetMonitorPulseEpoch(Const Epoch: String);

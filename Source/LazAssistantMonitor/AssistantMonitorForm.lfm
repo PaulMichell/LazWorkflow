@@ -208,4 +208,16 @@ object AssistantMonitorForm: TAssistantMonitorForm
     Top = 149
     Left = 40
   end
+  object LinkLabel: TLabel
+    Left = 12
+    Height = 36
+    Top = 400
+    Width = 696
+    Align = alTop
+    BorderSpacing.Left = 12
+    BorderSpacing.Right = 12
+    BorderSpacing.Top = 8
+    Caption = 'Client  none connected'
+    WordWrap = True
+  end
 end

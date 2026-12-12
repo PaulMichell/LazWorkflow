@@ -130,6 +130,8 @@ Var
 Begin
   Snap := TMonitorSnapshot.Create;
   Snap.Rev := 18234;
+  { 2026-11-24T10:15:02.080Z, 40 ms before server_time. }
+  Snap.PublishedMs := 1795515302080;
   Snap.Available := True;
   Snap.Busy := True;
   Snap.Sending := True;
@@ -177,6 +179,7 @@ Var
 Begin
   Snap := TMonitorSnapshot.Create;
   Snap.Rev := 10;
+  Snap.PublishedMs := 1795515302080;
   Snap.Available := True;
   Snap.CanSend := True;
   Snap.CanChangeMode := True;
@@ -483,25 +486,31 @@ Begin
   Result := False;
 End;
 
-Function RevOf(Const Body: String): Int64;
+{ The first whole-number field Name in Body, or -1. }
+Function NumberOf(Const Body, Name: String): Int64;
 Var
   At, EndAt: Integer;
 Begin
   Result := -1;
-  At := Pos('"rev":', Body);
+  At := Pos('"' + Name + '":', Body);
   If At = 0 Then
     Exit;
-  At := At + 6;
+  At := At + Length(Name) + 3;
   EndAt := At;
   While (EndAt <= Length(Body)) And (Body[EndAt] In ['0'..'9']) Do
     Inc(EndAt);
   Result := StrToInt64Def(Copy(Body, At, EndAt - At), -1);
 End;
 
+Function RevOf(Const Body: String): Int64;
+Begin
+  Result := NumberOf(Body, 'rev');
+End;
+
 Procedure TestLatestBodyBurst;
 Var
   Source: TBurstSource;
-  Before, After: Int64;
+  Before, After, CopiesBefore, PublishedMs, WallMs: Int64;
   CatalogueBefore, FillsBefore: Integer;
   Settled: Boolean;
   Index: Integer;
@@ -521,6 +530,7 @@ Begin
     SetMonitorSnapshotClock(@FakeClock);
     FillsBefore := Source.LiveFills;
     Before := MonitorSnapshotRev;
+    CopiesBefore := MonitorSnapshotLiveCopies;
     PublishCount := 0;
     SetMonitorPublishWake(@CountPublish);
     ResetAssistantPlanHashCallCount;
@@ -545,16 +555,23 @@ Begin
     Check('the last slot copies when it is due', PumpUntilSettled);
     Check('fifty bumps 10 ms apart make nine copies', Source.LiveFills - FillsBefore = 9);
     Seen := '';
+    PublishedMs := 0;
     Snap := PublishedMonitorSnapshot;
     If Assigned(Snap) Then
       Begin
         If Length(Snap.Items) > 0 Then
           Seen := String(Snap.Items[0].Body);
+        PublishedMs := Snap.PublishedMs;
         Snap.Release;
       End;
+    WallMs := MonitorWallClockMs;
     After := MonitorSnapshotRev;
     Check('fifty body bumps publish the latest body', Seen = 'body-50');
     Check('fifty body bumps publish nine snapshots', (After - Before = 9) And (PublishCount = 9));
+    Check('each of the nine is counted as a live copy', MonitorSnapshotLiveCopies - CopiesBefore = 9);
+    { The fake clock drives the schedule only. published_ms is the wall clock, so it is at most a few seconds old. }
+    Check('a published snapshot carries the wall-clock publish time',
+      (PublishedMs > 0) And (PublishedMs <= WallMs) And (WallMs - PublishedMs < 10000));
     Check('a transcript burst does not call the plan hash', AssistantPlanHashCallCount = 0);
     Check('a transcript burst does not call the history list', ConversationListHistoryCallCount = 0);
     Check('transcript wakes do not fill the catalogue', Source.CatalogueFills = CatalogueBefore);
@@ -584,6 +601,8 @@ Begin
   Try
     ServeMonitorPulse('phone', 'epoch-tail', 0, 50, '', 0, '', Status, Body);
     Check('a live pulse has no closed_turn', (Status = 200) And (Pos('"closed_turn":null', Body) > 0));
+    Check('a served pulse carries the publish time of its snapshot',
+      (NumberOf(Body, 'published_ms') > 0) And (NumberOf(Body, 'published_ms') <= MonitorWallClockMs));
     Rev := RevOf(Body);
     Source.Live := False;
     Source.StatusText := 'done';
@@ -657,6 +676,46 @@ Begin
   End;
 End;
 
+Procedure TestLinkFigures;
+Var
+  Earlier, Later, Before, After: TMonitorLinkCounters;
+  Rates: TMonitorLinkRates;
+  Caption: String;
+Begin
+  Earlier := Default(TMonitorLinkCounters);
+  Earlier.Tick := 10000;
+  Earlier.Pulses := 100;
+  Earlier.PulseBytes := 100000;
+  Earlier.LiveCopies := 40;
+  Later := Earlier;
+  Later.Tick := 12000;
+  Later.Pulses := 140;
+  Later.PulseBytes := 100000 + 40 * 1536;
+  Later.LiveCopies := 78;
+  Later.ClientAddress := '192.168.1.20';
+  Later.ClientAgent := 'okhttp/4.12.0';
+  Later.LastPulseTick := 11800;
+  Rates := MonitorLinkRates(Earlier, Later);
+  Check('forty pulses in two seconds are twenty a second', Abs(Rates.PulsesPerSecond - 20) < 0.001);
+  Check('the average pulse size covers only the pulses between samples', Abs(Rates.AveragePulseBytes - 1536) < 0.001);
+  Check('thirty-eight live copies in two seconds are nineteen a second', Abs(Rates.LiveCopiesPerSecond - 19) < 0.001);
+  Caption := MonitorLinkCaption(Later, Rates, 20000);
+  Check('the caption names the client and its agent', Pos('Client  192.168.1.20 (okhttp/4.12.0)', Caption) = 1);
+  Check('the caption gives the figures', (Pos('Pulses  20.0/s', Caption) > 0) And (Pos('1.5 KiB', Caption) > 0) And
+    (Pos('Live copies  19.0/s', Caption) > 0));
+  Later.Tick := Later.LastPulseTick + 20000;
+  Check('a client silent for the slot window is not shown as connected',
+    Pos('Client  none connected', MonitorLinkCaption(Later, Rates, 20000)) = 1);
+  Check('samples out of order give no rates', MonitorLinkRates(Later, Earlier).PulsesPerSecond = 0);
+  Before := MonitorLinkCounters;
+  NoteMonitorPulseAnswered('10.0.0.7', 'phone-agent', 300);
+  NoteMonitorPulseAnswered('10.0.0.7', 'phone-agent', 500);
+  After := MonitorLinkCounters;
+  Check('answered pulses are counted with their size',
+    (After.Pulses - Before.Pulses = 2) And (After.PulseBytes - Before.PulseBytes = 800));
+  Check('the last answered pulse names the client', (After.ClientAddress = '10.0.0.7') And (After.ClientAgent = 'phone-agent'));
+End;
+
 Procedure TestLiveCopySkipsCatalogue;
 Var
   Form: TProjectAssistantForm;
@@ -704,6 +763,7 @@ Begin
   TestLatestBodyBurst;
   TestClosedTurnTransition;
   TestAppliedAcknowledgement;
+  TestLinkFigures;
   TestLiveCopySkipsCatalogue;
   If FailCount = 0 Then
     WriteLn('All monitor fixture checks passed.')

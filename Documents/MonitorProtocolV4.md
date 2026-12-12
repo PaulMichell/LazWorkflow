@@ -80,6 +80,11 @@ item's `held_*` cursor still applies, so a grown item gets a suffix rather than 
 `live.client_command_id` is the id of the `send` or `run_task` that started the live turn, omitted when empty. `live` is null when no turn is sending. `closed_turn` is the turn id on the transition from a live turn to no
 live turn, once per transition, and null otherwise. `approval` is null when nothing is waiting. The phone shows
 the activity clock from `activity` and `activity_since`, corrected by `server_time`, and ticks it locally.
+`published_ms` is the host's UTC wall clock, in Unix milliseconds, when the snapshot this pulse encodes was
+published. It is on the same clock as `server_time`, which is stamped when the answer is encoded, and is 0 when
+nothing has been published. The phone's lag overlay uses it: published to received is the receive time, less
+the smallest `server_time` offset seen in the window, less `published_ms`. Using the smallest offset keeps transit
+jitter in the figure and leaves out only the fastest one-way trip and the clock difference.
 `stop_pending` stays true until a priority stop has run on the IDE thread. See `pulse-live.json`,
 `pulse-idle.json` and `pulse-sending.json`.
 

@@ -692,6 +692,66 @@ class PulseLoopTest {
     }
   }
 
+  @Test
+  fun thePulseViewCarriesPublishedMsAndServerTime() {
+    val json = """{"epoch":"e","rev":3,"server_time":"2026-11-24T10:15:02.120Z","published_ms":1795515302080,"status":{},"conversation":{},"plan":{}}"""
+    val view = parsePulse(json)!!
+    assertEquals(1_795_515_302_080L, view.publishedMs)
+    assertEquals(1_795_515_302_120L, view.serverTimeMs)
+    assertEquals(0L, parsePulse(envelope("e", 3))!!.publishedMs)
+  }
+
+  @Test
+  fun lagUsesTheSmallestServerTimeOffsetInTheWindow() {
+    // The phone clock runs 5 seconds behind the host. The first pulse had the faster trip.
+    val host = 1_795_515_302_000L
+    val skew = -5_000L
+    val meter = LagMeter()
+    meter.note(host + 1_040L + skew + 10L, host + 1_040L, host + 1_000L, 1.5)
+    meter.note(host + 2_050L + skew + 60L, host + 2_050L, host + 2_000L, 2.5)
+    val figures = meter.figures(host + 2_200L + skew)
+    assertEquals(2, figures.samples)
+    // 40 ms from publish to answer, then the fastest trip. The second adds 10 ms of hold and 50 ms of jitter.
+    assertEquals(100L, figures.lastLagMs)
+    assertEquals(40L, figures.medianLagMs)
+    assertEquals(100L, figures.p95LagMs)
+    assertEquals(2.5, figures.lastApplyMs, 0.0001)
+    assertEquals(1.5, figures.medianApplyMs, 0.0001)
+  }
+
+  @Test
+  fun pulseRateCoversTheLastFiveSecondsAndOldSamplesLeaveTheWindow() {
+    val meter = LagMeter()
+    val start = 1_000_000L
+    for (index in 0 until 10) meter.note(start + index * 100L, start + index * 100L, start + index * 100L - 20L, 1.0)
+    val figures = meter.figures(start + 1_000L)
+    assertEquals(2.0, figures.pulsesPerSecond, 0.0001)
+    assertEquals(10, figures.samples)
+    val later = meter.figures(start + LagWindowMs + 1_000L)
+    assertEquals(0, later.samples)
+    assertEquals(0.0, later.pulsesPerSecond, 0.0001)
+  }
+
+  @Test
+  fun aPulseWithoutPublishedMsCountsTowardTheRateButNotTheLag() {
+    val meter = LagMeter()
+    meter.note(5_000L, 5_000L, 0L, 0.8)
+    val figures = meter.figures(5_100L)
+    assertEquals(0, figures.samples)
+    assertEquals(0.2, figures.pulsesPerSecond, 0.0001)
+    assertTrue(figures.describe().contains("no published_ms"))
+    meter.clear()
+    assertEquals(LagFigures(), meter.figures(5_100L))
+  }
+
+  @Test
+  fun nearestRankPicksTheRankAtOrAboveTheFraction() {
+    val values = (1L..20L).toList()
+    assertEquals(10L, nearestRank(values, 0.5))
+    assertEquals(19L, nearestRank(values, 0.95))
+    assertEquals(null, nearestRank(emptyList<Long>(), 0.5))
+  }
+
   private fun assertFirstDelay(failure: PulseFetch) {
     val source = script(failure, okPulse("e", 1))
     val clock = VirtualClock()

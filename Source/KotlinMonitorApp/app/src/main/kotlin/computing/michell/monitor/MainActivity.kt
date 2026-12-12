@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -92,7 +94,9 @@ import computing.michell.monitor.ui.pageForTab
 import computing.michell.monitor.ui.tabAfterSwipe
 import computing.michell.monitor.ui.tabCaption
 import computing.michell.monitor.ui.tabForPage
+import computing.michell.monitor.net.LagFigures
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val MonitorTeal = Color(0xFF006C4C)
@@ -156,6 +160,7 @@ private fun MonitorShell(model: MonitorViewModel) {
   val pairingCertificate by model.pairingCertificate.collectAsState()
   val conversationCap by model.conversationCapText.collectAsState()
   val imageBudget by model.imageBudgetText.collectAsState()
+  val lagOverlay by model.lagOverlay.collectAsState()
   val showSettings = ui.settingsOpen
   val context = LocalContext.current
   val statusNoticeText = statusNotice(ui.banner)
@@ -284,7 +289,9 @@ private fun MonitorShell(model: MonitorViewModel) {
           pairingFeedback = pairingFeedback,
           pairingCertificate = pairingCertificate,
           onCancelPairing = model::cancelPairing,
-          onConfirmCertificate = model::confirmPairCertificate
+          onConfirmCertificate = model::confirmPairCertificate,
+          lagOverlay = lagOverlay,
+          onLagOverlay = model::setLagOverlay
         )
       }
     } else {
@@ -375,6 +382,8 @@ private fun MonitorShell(model: MonitorViewModel) {
                   }
                 }
               }
+              // Above both pages. A plan preview, drawn after it, covers it while open.
+              if (lagOverlay) LagOverlay(model::lagFigures, Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 8.dp))
               val shownSection = sectionPreview
               var planWindow by remember { mutableStateOf("") }
               LaunchedEffect(planPreviewOpen, shownSection, ui.planPath, ui.planBody, ui.planTotal) {
@@ -473,6 +482,25 @@ private fun DrawerScrimClose(drawerState: DrawerState, hostWidthPx: Int, sheetWi
       .fillMaxHeight()
       .semantics { contentDescription = "Close menu" }
       .pointerInput(onClose) { detectTapGestures { onClose() } }
+  )
+}
+
+@Composable
+private fun LagOverlay(figures: () -> LagFigures, modifier: Modifier = Modifier) {
+  // Developer lag figures, read twice a second while shown. Plain text, so taps reach the page underneath.
+  var text by remember { mutableStateOf(figures().describe()) }
+  LaunchedEffect(figures) {
+    while (true) {
+      text = figures().describe()
+      delay(500L)
+    }
+  }
+  Text(
+    text,
+    modifier = modifier.background(Color(0xCC000000)).padding(horizontal = 6.dp, vertical = 4.dp),
+    color = Color.White,
+    fontFamily = FontFamily.Monospace,
+    style = MaterialTheme.typography.labelSmall
   )
 }
 

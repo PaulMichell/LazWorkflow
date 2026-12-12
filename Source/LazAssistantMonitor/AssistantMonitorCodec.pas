@@ -443,15 +443,16 @@ Begin
       Lists := '{"conversations":"","plans":"","tasks":""}';
       Approval := 'null';
     End;
+  { published_ms is on the server_time clock, so the phone can tell how long ago the encoded snapshot was published. }
   Result := '{"epoch":' + MonitorJsonQuote(Epoch) + ',"rev":' + IntToStr(0) + ',"server_time":' +
-    MonitorJsonQuote(ServerTime) + ',"status":' + Status + ',"conversation":' + Conversation +
+    MonitorJsonQuote(ServerTime) + ',"published_ms":0,"status":' + Status + ',"conversation":' + Conversation +
     ',"live":' + Live + ',"closed_turn":' + Closed + ',"plan":' + Plan + ',"lists":' + Lists +
     ',"approval":' + Approval + '}';
   If Assigned(Snap) Then
     Result := '{"epoch":' + MonitorJsonQuote(Epoch) + ',"rev":' + IntToStr(Snap.Rev) + ',"server_time":' +
-      MonitorJsonQuote(ServerTime) + ',"status":' + Status + ',"conversation":' + Conversation +
-      ',"live":' + Live + ',"closed_turn":' + Closed + ',"plan":' + Plan + ',"lists":' + Lists +
-      ',"approval":' + Approval + '}';
+      MonitorJsonQuote(ServerTime) + ',"published_ms":' + IntToStr(Snap.PublishedMs) + ',"status":' + Status +
+      ',"conversation":' + Conversation + ',"live":' + Live + ',"closed_turn":' + Closed + ',"plan":' + Plan +
+      ',"lists":' + Lists + ',"approval":' + Approval + '}';
 End;
 
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;

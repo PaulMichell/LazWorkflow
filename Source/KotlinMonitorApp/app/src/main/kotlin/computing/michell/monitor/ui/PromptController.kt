@@ -99,6 +99,13 @@ class PromptController(
     preferences.edit().putBoolean(DisplayToolsKey, value).apply()
   }
 
+  /** Developer setting. Off unless turned on in Settings. */
+  fun lagOverlay(): Boolean = preferences.getBoolean(DisplayLagOverlayKey, false)
+
+  fun setLagOverlay(value: Boolean) {
+    preferences.edit().putBoolean(DisplayLagOverlayKey, value).apply()
+  }
+
   fun conversationCapText(): String = preferences.getInt(ConversationCapKey, 50).toString()
 
   fun imageBudgetText(): String = preferences.getInt(ImageBudgetKey, 128).toString()
@@ -357,6 +364,7 @@ private fun speechFailureMessage(code: Int): String {
 
 private const val DisplayThinkingKey = "thinking"
 private const val DisplayToolsKey = "tools"
+private const val DisplayLagOverlayKey = "lag-overlay"
 private const val ConversationCapKey = "conversation-cap"
 private const val ImageBudgetKey = "image-budget-mib"
 private const val DictationPermissionAskedKey = "dictation-asked"

@@ -12,7 +12,11 @@ Unit AssistantMonitorForm;
 
   LoadFields sets FieldsLoading while it fills the controls. Setting
   RemoteApprovalCheck.Checked fires its OnClick, and that handler must not
-  save half-loaded fields (plan item 3.4 of Documents/Plan-20261105-130659.md). }
+  save half-loaded fields (plan item 3.4 of Documents/Plan-20261105-130659.md).
+
+  LinkLabel shows the connected client, pulses per second, average pulse size
+  and live copies per second. Only the status timer samples the link totals,
+  so each rate covers one timer interval, not the gap to a button click. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -22,7 +26,7 @@ Unit AssistantMonitorForm;
 Interface
 
 Uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ActnList, Spin, Dialogs;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ActnList, Spin, Dialogs, AssistantMonitorPulse;
 
 Type
   TAssistantMonitorForm = Class(TForm)
@@ -44,6 +48,7 @@ Type
     EndpointLabel: TLabel;
     FingerprintLabel: TLabel;
     StatusMemo: TMemo;
+    LinkLabel: TLabel;
     StatusTimer: TTimer;
     PairCodeEdit: TEdit;
     PairButton: TButton;
@@ -62,6 +67,8 @@ Type
   Private
     { True while LoadFields fills the controls. Control events do not save then. }
     FieldsLoading: Boolean;
+    { The link totals at the previous timer tick. }
+    LinkSample: TMonitorLinkCounters;
     Procedure LoadFields;
     Procedure FillAddressChoices;
     Function EndpointCaption: String;
@@ -69,6 +76,7 @@ Type
       clear it merely because the listener is stopped. }
     Procedure SaveFields(WriteEnabled, NewEnabled: Boolean);
     Procedure RefreshState;
+    Procedure RefreshLinkFigures;
   Public
     Destructor Destroy; Override;
   End;
@@ -245,10 +253,25 @@ Begin
   StatusMemo.Text := Status;
 End;
 
+Procedure TAssistantMonitorForm.RefreshLinkFigures;
+Var
+  Latest: TMonitorLinkCounters;
+Begin
+  Latest := MonitorLinkCounters;
+  If ListenerRunning Then
+    LinkLabel.Caption := MonitorLinkCaption(Latest, MonitorLinkRates(LinkSample, Latest), MonitorSlotSilenceMs)
+  Else
+    LinkLabel.Caption := 'Client  none connected' + LineEnding + 'Listener stopped.';
+  LinkSample := Latest;
+End;
+
 Procedure TAssistantMonitorForm.FormCreate(Sender: TObject);
 Begin
   LoadFields;
   RefreshState;
+  { The first rate needs two samples, so the label waits for the first timer tick. }
+  LinkSample := MonitorLinkCounters;
+  LinkLabel.Caption := 'Client  measuring…';
 End;
 
 Procedure TAssistantMonitorForm.FormShow(Sender: TObject);
@@ -330,6 +353,7 @@ End;
 Procedure TAssistantMonitorForm.StatusTimerTimer(Sender: TObject);
 Begin
   RefreshState;
+  RefreshLinkFigures;
 End;
 
 Procedure TAssistantMonitorForm.BindAllCheckClick(Sender: TObject);

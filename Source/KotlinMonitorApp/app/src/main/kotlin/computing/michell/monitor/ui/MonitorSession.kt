@@ -14,6 +14,7 @@ import computing.michell.monitor.net.ConnectResult
 import computing.michell.monitor.net.CommandSender
 import computing.michell.monitor.net.ImageLoader
 import computing.michell.monitor.net.ImageRequest
+import computing.michell.monitor.net.LagMeter
 import computing.michell.monitor.net.RetryWake
 import computing.michell.monitor.net.connectEndpoint
 import computing.michell.monitor.net.SaveQuestion
@@ -89,6 +90,8 @@ class MonitorSession internal constructor(
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
   @Volatile var pulseReceivedAtMs: Long = 0L
     private set
+  /** Lag, apply time and pulse rate for the developer overlay. Fed on the pulse thread; read when the overlay asks. */
+  val lagMeter = LagMeter()
   private var controlSerial = 0L
   private val controlState = MutableStateFlow(PulseControls())
   val pulseControls: StateFlow<PulseControls> = controlState.asStateFlow()
@@ -328,6 +331,8 @@ class MonitorSession internal constructor(
           latest.set(AppliedPulse(pulse, snapshot, System.currentTimeMillis()))
         }
       }
+      // Apply time runs from the body being read to the tail being published, so it includes the parse.
+      if (published) lagMeter.note(pulse)
       published
     }
     val created = PulseLoop(

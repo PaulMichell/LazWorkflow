@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import computing.michell.monitor.MonitorWatchService
 import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.net.ImageRequest
+import computing.michell.monitor.net.LagFigures
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.net.parsePulse
 import computing.michell.monitor.watchSnapshotOf
@@ -81,6 +82,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val pairPin = MutableStateFlow(session.savedPin())
   val conversationCapText = MutableStateFlow(prompts.conversationCapText())
   val imageBudgetText = MutableStateFlow(prompts.imageBudgetText())
+  /** Developer lag overlay. Kept out of [MonitorUi], so the projection never has to carry it. */
+  val lagOverlay = MutableStateFlow(prompts.lagOverlay())
   val holdNotice = MutableStateFlow("")
   val cacheListOpen = MutableStateFlow(false)
   val storedBoard = MutableStateFlow<BoardContent?>(null)
@@ -261,6 +264,15 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     prompts.setTools(value)
     uiState.update { it.copy(showTools = value) }
   }
+
+  /** Turning the overlay on starts a fresh two-minute window, so a measured run is not mixed with older pulses. */
+  fun setLagOverlay(value: Boolean) {
+    prompts.setLagOverlay(value)
+    if (value) session.lagMeter.clear()
+    lagOverlay.value = value
+  }
+
+  fun lagFigures(): LagFigures = session.lagMeter.figures()
 
   fun setConversationCapText(text: String) {
     prompts.setConversationCapText(text)

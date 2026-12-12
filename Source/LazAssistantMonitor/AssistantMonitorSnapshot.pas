@@ -53,6 +53,8 @@ Type
     FRef: Integer;
   Public
     Rev: Int64;
+    { MonitorWallClockMs when the publisher published this copy. Zero for a copy that was never published. }
+    PublishedMs: Int64;
     Available, Busy, Sending, PlanRunning, SignedIn: Boolean;
     CanSend, CanSteer, CanStop, CanChangeMode, RemoteApproval, StopPending: Boolean;
     Mode, Phase, StatusText, Activity, ActivitySince, TurnStartedAt: AnsiString;
@@ -101,11 +103,16 @@ Procedure SetMonitorPublishWake(Wake: TProcedure);
 Procedure SetMonitorSnapshotClock(Clock: TMonitorSnapshotClock);
 { True when no copy is due at the current clock and none is running. }
 Function MonitorSnapshotSettled: Boolean;
+{ UTC wall clock in Unix milliseconds: the clock of server_time and published_ms. Not the copy schedule's clock. }
+Function MonitorWallClockMs: Int64;
+{ Snapshots published because the live slot was due, since the package loaded. The Remote Monitor dialog turns
+  two readings into copies per second. }
+Function MonitorSnapshotLiveCopies: Int64;
 
 Implementation
 
 Uses
-  Classes, SyncObjs, WorkflowLog;
+  Classes, SyncObjs, DateUtils, WorkflowLog;
 
 Const
   { Conversation and task lists ride on session, target, and tasks notices. }
@@ -144,6 +151,8 @@ Var
   Publisher: TMonitorSnapshotPublisher;
   PublishWake: TProcedure;
   SnapshotClock: TMonitorSnapshotClock;
+  { Written under Publisher.Lock. Read under it while a publisher exists; nothing writes it otherwise. }
+  LiveCopies: Int64;
 
 Function SnapshotNow: QWord;
 Begin
@@ -551,6 +560,23 @@ Begin
   SnapshotClock := Clock;
 End;
 
+Function MonitorWallClockMs: Int64;
+Begin
+  Result := Round((LocalTimeToUniversal(Now) - UnixDateDelta) * MSecsPerDay);
+End;
+
+Function MonitorSnapshotLiveCopies: Int64;
+Begin
+  If Not Assigned(Publisher) Then
+    Exit(LiveCopies);
+  EnterCriticalSection(Publisher.Lock);
+  Try
+    Result := LiveCopies;
+  Finally
+    LeaveCriticalSection(Publisher.Lock);
+  End;
+End;
+
 Function MonitorSnapshotSettled: Boolean;
 Begin
   Result := True;
@@ -641,10 +667,14 @@ Begin
               NextRev := PublishedSnap.Rev + 1
             Else
               NextRev := 1;
+            If DoLive Then
+              Inc(LiveCopies);
           Finally
             LeaveCriticalSection(Lock);
           End;
           Next.Rev := NextRev;
+          { Stamped last, so the phone's published-to-received figure includes this copy's own build time. }
+          Next.PublishedMs := MonitorWallClockMs;
           Publish(Next);
         End;
     Finally
