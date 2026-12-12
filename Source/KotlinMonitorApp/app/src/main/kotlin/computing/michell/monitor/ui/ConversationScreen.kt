@@ -590,7 +590,8 @@ fun ActivityStatus(
       overflow = TextOverflow.Ellipsis,
       textAlign = TextAlign.End,
       style = statusStyle,
-      modifier = if (planActivity.isEmpty()) Modifier.weight(1f) else Modifier.padding(start = 4.dp)
+      // Equal weights on all three keep the centre box centred on the bar, plan run or not.
+      modifier = Modifier.weight(1f)
     )
   }
   if (usageOpen && centreText.isNotEmpty()) {
