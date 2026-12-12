@@ -424,11 +424,29 @@ Begin
   Check(Title + ' does not say the figure is pending', Pos('not been reported', Click.Body) = 0);
 End;
 
+Procedure TestClaudeClick;
+Var
+  Click: TAccountUsageClick;
+Begin
+  Check('claude has no plan-usage query', Not AccountUsageReportsPlan('claude', ''));
+  { The figure comes from the turn stream. A click shows it and never starts a read or a turn. }
+  Click := AccountUsageClick('conn-1', 'claude', '', '5h 81% left', 'Weekly 98% left', '', False, True);
+  Check('claude figure is information', Not Click.Warning);
+  Check('claude figure does not start a read', Not Click.StartRead);
+  Check('claude figure does not follow up', Not Click.FollowUp);
+  CheckText('claude figure message', Click.Body, '5h 81% left' + LineEnding + LineEnding + 'Weekly 98% left');
+  Click := AccountUsageClick('conn-1', 'claude', '', '', '', '', False, True);
+  Check('claude without a figure is information', Not Click.Warning);
+  Check('claude without a figure does not start a read', Not Click.StartRead);
+  Check('claude without a figure says when it fills in', Pos('next turn starts', Click.Body) > 0);
+  Check('claude without a figure does not say it is not reported', Pos('does not report', Click.Body) = 0);
+  Check('claude click does not call transport', TransportCalls = 0);
+End;
+
 Procedure TestCannotReportClick;
 Var
   Click: TAccountUsageClick;
 Begin
-  CheckDoesNotReport('claude', 'claude', '');
   CheckDoesNotReport('custom compatible base', 'openai-compatible', 'https://example.invalid/v1');
   Check('openrouter can report plan usage', AccountUsageReportsPlan('openai-compatible', AssistantOpenRouterApiBase));
   Check('grok can report plan usage', AccountUsageReportsPlan('grok', ''));
@@ -579,6 +597,7 @@ Begin
     TestFooterChoice;
     TestNoConnectionClick;
     TestCannotReportClick;
+  TestClaudeClick;
     TestUsageClickRead;
     TestFooterAfterRead;
     TestRefreshDue;

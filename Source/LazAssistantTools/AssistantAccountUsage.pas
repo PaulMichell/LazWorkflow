@@ -297,6 +297,22 @@ Begin
       Result.Body := 'No connection is active. Choose a connection before reading plan usage.';
       Exit;
     End;
+  If Backend = 'claude' Then
+    Begin
+      { Claude Code reports the subscription windows only inside a turn, so there is no read to start. A turn is never
+        spent just to read them. }
+      If (Caption <> '') Or (Hint <> '') Then
+        Begin
+          Result.Body := Caption;
+          If (Hint <> '') And (Result.Body <> '') Then
+            Result.Body := Result.Body + LineEnding + LineEnding;
+          Result.Body := Result.Body + Hint;
+        End
+      Else
+        Result.Body := 'Claude Code reports plan usage only while a turn runs, so it cannot be read on demand.' +
+          LineEnding + LineEnding + 'The Credits item fills in when the next turn starts.';
+      Exit;
+    End;
   If Not AccountUsageReportsPlan(Backend, ApiBase) Then
     Begin
       Result.Body := 'This connection does not report plan usage.';
