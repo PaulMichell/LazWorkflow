@@ -360,7 +360,7 @@ Var
   Item: TMenuItem;
   I: Integer;
 Const
-  Captions: Array[0..4] Of String = ('Copy', 'Copy Markdown', 'Select word', 'Select line', 'Select all');
+  Captions: Array[0..4] Of String = ('Copy', 'Copy Markdown', 'Select Word', 'Select Line', 'Select All');
 Begin
   Inherited Create(AOwner);
   FFollowTail := True;
@@ -396,23 +396,22 @@ Begin
       Item.OnClick := @MenuClick;
       PopupMenu.Items.Add(Item);
     End;
-  ContextSummaryItem := TMenuItem.Create(PopupMenu);
-  ContextSummaryItem.Caption := 'Context summary';
-  ContextSummaryItem.OnClick := @ContextSummaryClick;
-  ContextSummaryItem.Visible := False;
-  For I := 0 To PopupMenu.Items.Count - 1 Do
-    If PopupMenu.Items[I].Caption = 'Copy Markdown' Then
-      Begin
-        PopupMenu.Items.Insert(I + 1, ContextSummaryItem);
-        Break;
-      End;
   Item := TMenuItem.Create(PopupMenu);
-  Item.Caption := 'Select conversation';
+  Item.Caption := 'Select Conversation';
   Item.Tag := 5;
   Item.OnClick := @MenuClick;
   PopupMenu.Items.Add(Item);
+  { The copy and select items above are the clipboard group. }
   Item := TMenuItem.Create(PopupMenu);
-  Item.Caption := 'Jump to latest';
+  Item.Caption := '-';
+  PopupMenu.Items.Add(Item);
+  ContextSummaryItem := TMenuItem.Create(PopupMenu);
+  ContextSummaryItem.Caption := 'Context Summary';
+  ContextSummaryItem.OnClick := @ContextSummaryClick;
+  ContextSummaryItem.Visible := False;
+  PopupMenu.Items.Add(ContextSummaryItem);
+  Item := TMenuItem.Create(PopupMenu);
+  Item.Caption := 'Jump To Latest';
   Item.Tag := 6;
   Item.OnClick := @MenuClick;
   PopupMenu.Items.Add(Item);
