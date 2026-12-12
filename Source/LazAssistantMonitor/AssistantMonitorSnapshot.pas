@@ -85,6 +85,9 @@ Type
     Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Virtual;
   End;
 
+  { Millisecond tick. Tests replace it so the copy schedule does not depend on machine load. }
+  TMonitorSnapshotClock = Function: QWord;
+
 Procedure CopyMonitorTurn(Const Turn: TAssistantMonitorTurn; Snap: TMonitorSnapshot);
 Procedure StartMonitorSnapshot(Source: TMonitorSnapshotSource);
 Procedure StopMonitorSnapshot;
@@ -94,6 +97,10 @@ Function PublishedMonitorSnapshot: TMonitorSnapshot;
 Function MonitorSnapshotRev: Int64;
 { Called after a snapshot is published, outside the publisher lock. }
 Procedure SetMonitorPublishWake(Wake: TProcedure);
+{ Nil restores GetTickCount64. Change it only while no copy is pending, such as just after StartMonitorSnapshot. }
+Procedure SetMonitorSnapshotClock(Clock: TMonitorSnapshotClock);
+{ True when no copy is due at the current clock and none is running. }
+Function MonitorSnapshotSettled: Boolean;
 
 Implementation
 
@@ -136,6 +143,15 @@ Type
 Var
   Publisher: TMonitorSnapshotPublisher;
   PublishWake: TProcedure;
+  SnapshotClock: TMonitorSnapshotClock;
+
+Function SnapshotNow: QWord;
+Begin
+  If Assigned(SnapshotClock) Then
+    Result := SnapshotClock()
+  Else
+    Result := GetTickCount64;
+End;
 
 Constructor TMonitorSnapshot.Create;
 Begin
@@ -410,7 +426,7 @@ Procedure TMonitorSnapshotPublisher.NoteLive;
 Var
   NowTick: QWord;
 Begin
-  NowTick := GetTickCount64;
+  NowTick := SnapshotNow;
   EnterCriticalSection(Lock);
   Try
     LiveDirty := True;
@@ -433,7 +449,7 @@ Procedure TMonitorSnapshotPublisher.NoteCatalogue;
 Var
   NowTick, Soon, Backstop: QWord;
 Begin
-  NowTick := GetTickCount64;
+  NowTick := SnapshotNow;
   EnterCriticalSection(Lock);
   Try
     CatalogueDirty := True;
@@ -476,7 +492,7 @@ Function TMonitorSnapshotPublisher.DueWhileLocked: Boolean;
 Var
   NowTick: QWord;
 Begin
-  NowTick := GetTickCount64;
+  NowTick := SnapshotNow;
   Result := (LiveDirty And (NowTick >= LiveDue)) Or (CatalogueDirty And (NowTick >= CatalogueDue));
 End;
 
@@ -500,7 +516,7 @@ Var
   End;
 
 Begin
-  NowTick := GetTickCount64;
+  NowTick := SnapshotNow;
   Wait := MonitorSnapshotIdleWaitMs;
   Consider(LiveDirty, LiveDue);
   Consider(CatalogueDirty, CatalogueDue);
@@ -530,6 +546,24 @@ Begin
   PublishWake := Wake;
 End;
 
+Procedure SetMonitorSnapshotClock(Clock: TMonitorSnapshotClock);
+Begin
+  SnapshotClock := Clock;
+End;
+
+Function MonitorSnapshotSettled: Boolean;
+Begin
+  Result := True;
+  If Not Assigned(Publisher) Then
+    Exit;
+  EnterCriticalSection(Publisher.Lock);
+  Try
+    Result := (Not Publisher.Building) And (Not Publisher.DueWhileLocked);
+  Finally
+    LeaveCriticalSection(Publisher.Lock);
+  End;
+End;
+
 Procedure TMonitorSnapshotPublisher.Build;
 Var
   Next, Current: TMonitorSnapshot;
@@ -539,7 +573,7 @@ Var
 Begin
   If Not Assigned(Source) Or Stopping Then
     Exit;
-  NowTick := GetTickCount64;
+  NowTick := SnapshotNow;
   DoLive := False;
   DoCatalogue := False;
   EnterCriticalSection(Lock);

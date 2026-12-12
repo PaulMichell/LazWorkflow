@@ -20,6 +20,7 @@ Var
   FailCount: Integer;
   WriteMode: Boolean;
   PublishCount: Integer;
+  FakeTick: QWord;
 
 Type
   TBurstSource = Class(TMonitorSnapshotSource)
@@ -28,6 +29,9 @@ Type
     Live: Boolean;
     TurnId: String;
     StatusText: String;
+    { A finished tool card listed after the answer when not empty. }
+    ToolBody: String;
+    LiveFills: Integer;
     CatalogueFills: Integer;
     Function FillLive(Snap: TMonitorSnapshot): Boolean; Override;
     Function FillCatalogue(Snap: TMonitorSnapshot): Boolean; Override;
@@ -387,6 +391,7 @@ End;
 
 Function TBurstSource.FillLive(Snap: TMonitorSnapshot): Boolean;
 Begin
+  Inc(LiveFills);
   Snap.Available := True;
   Snap.Sending := Live;
   Snap.HasLive := Live;
@@ -401,6 +406,17 @@ Begin
       Snap.Items[0].Title := 'Reply';
       Snap.Items[0].Revision := Revision;
       Snap.Items[0].Body := Body;
+      If ToolBody <> '' Then
+        Begin
+          SetLength(Snap.Items, 2);
+          Snap.Items[1].Id := 'tool';
+          Snap.Items[1].Kind := 'tool';
+          Snap.Items[1].State := 'done';
+          Snap.Items[1].Title := 'build';
+          Snap.Items[1].ToolName := 'run_compile';
+          Snap.Items[1].Revision := 1;
+          Snap.Items[1].Body := ToolBody;
+        End;
     End
   Else
     SetLength(Snap.Items, 0);
@@ -446,6 +462,27 @@ Begin
     End;
 End;
 
+Function FakeClock: QWord;
+Begin
+  Result := FakeTick;
+End;
+
+{ Runs queued copies until none is due at the fake clock. The real timeout only guards a hang; the count of copies
+  depends on the fake clock alone. }
+Function PumpUntilSettled: Boolean;
+Var
+  Started: QWord;
+Begin
+  Started := GetTickCount64;
+  Repeat
+    CheckSynchronize;
+    If MonitorSnapshotSettled Then
+      Exit(True);
+    Sleep(1);
+  Until GetTickCount64 - Started >= 5000;
+  Result := False;
+End;
+
 Function RevOf(Const Body: String): Int64;
 Var
   At, EndAt: Integer;
@@ -465,9 +502,9 @@ Procedure TestLatestBodyBurst;
 Var
   Source: TBurstSource;
   Before, After: Int64;
-  CatalogueBefore: Integer;
+  CatalogueBefore, FillsBefore: Integer;
+  Settled: Boolean;
   Index: Integer;
-  Started: QWord;
   Snap: TMonitorSnapshot;
   Seen: String;
 Begin
@@ -479,21 +516,34 @@ Begin
   Source.StatusText := 'Running';
   StartMonitorSnapshot(Source);
   Try
+    { Nothing is pending after the first copy, so the clock can change here. }
+    FakeTick := GetTickCount64;
+    SetMonitorSnapshotClock(@FakeClock);
+    FillsBefore := Source.LiveFills;
     Before := MonitorSnapshotRev;
     PublishCount := 0;
     SetMonitorPublishWake(@CountPublish);
     ResetAssistantPlanHashCallCount;
     ResetConversationListHistoryCallCount;
     CatalogueBefore := Source.CatalogueFills;
-    Started := GetTickCount64;
+    Settled := True;
     For Index := 1 To 50 Do
       Begin
         Source.Revision := QWord(Index + 1);
         Source.Body := 'body-' + IntToStr(Index);
+        Inc(FakeTick, 10);
         TouchAssistantMirror;
+        If Not PumpUntilSettled Then
+          Settled := False;
       End;
-    Check('fifty body bumps fit inside 200 ms', GetTickCount64 - Started < 200);
-    Pump(400);
+    { The slot opens at the first bump and copies 50 ms later, so bumps 6, 12, ... 48 each close a slot. }
+    Check('every copy due at the fake clock ran', Settled);
+    Check('fifty bumps 10 ms apart make eight copies by the last bump', Source.LiveFills - FillsBefore = 8);
+    Pump(100);
+    Check('a pending copy waits for the fake clock', Source.LiveFills - FillsBefore = 8);
+    Inc(FakeTick, MonitorLiveDelayMs);
+    Check('the last slot copies when it is due', PumpUntilSettled);
+    Check('fifty bumps 10 ms apart make nine copies', Source.LiveFills - FillsBefore = 9);
     Seen := '';
     Snap := PublishedMonitorSnapshot;
     If Assigned(Snap) Then
@@ -504,13 +554,13 @@ Begin
       End;
     After := MonitorSnapshotRev;
     Check('fifty body bumps publish the latest body', Seen = 'body-50');
-    Check('fifty body bumps are not fifty snapshots', (After > Before) And (After - Before < 50) And (PublishCount > 0) And
-      (PublishCount < 50));
+    Check('fifty body bumps publish nine snapshots', (After - Before = 9) And (PublishCount = 9));
     Check('a transcript burst does not call the plan hash', AssistantPlanHashCallCount = 0);
     Check('a transcript burst does not call the history list', ConversationListHistoryCallCount = 0);
     Check('transcript wakes do not fill the catalogue', Source.CatalogueFills = CatalogueBefore);
   Finally
     SetMonitorPublishWake(Nil);
+    SetMonitorSnapshotClock(Nil);
     StopMonitorSnapshot;
   End;
 End;
@@ -565,6 +615,7 @@ Begin
   Source.Live := True;
   Source.TurnId := 'turn-ack';
   Source.Body := 'acknowledged body';
+  Source.ToolBody := 'tool output';
   Source.Revision := 1;
   Source.StatusText := 'Running';
   ResetMonitorPulseClients;
@@ -573,6 +624,7 @@ Begin
   Try
     ServeMonitorPulse('phone', 'epoch-ack', 0, 50, '', 0, '', True, Status, Body);
     Check('the first applied pulse carries the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    Check('the first applied pulse carries the finished item', Pos('"text":"tool output"', Body) > 0);
     FirstRev := RevOf(Body);
     Source.StatusText := 'Still running';
     TouchAssistantMirror;
@@ -581,10 +633,13 @@ Begin
     SecondRev := RevOf(Body);
     Check('an applied pulse lists the held item without text', (Status = 200) And (SecondRev > FirstRev) And
       (Pos('"id":"answer"', Body) > 0) And (Pos('"text":', Body) = 0));
+    Check('a finished item unchanged since after is listed without text',
+      (Pos('"id":"tool"', Body) > 0) And (Pos('"text":"tool output"', Body) = 0));
     ServeMonitorPulse('phone', 'epoch-ack', FirstRev, 50, '', 0, '', False, Status, Body);
     Check('without applied=1 the body is sent again', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
     ServeMonitorPulse('phone', 'epoch-ack', 0, 50, '', 0, '', True, Status, Body);
     Check('an after outside the ring sends the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
+    Check('an after outside the ring sends the finished item too', Pos('"text":"tool output"', Body) > 0);
     ServeMonitorPulse('phone', 'epoch-old', FirstRev, 50, '', 0, '', True, Status, Body);
     Check('another epoch sends the body', (Status = 200) And (Pos('"text":"acknowledged body"', Body) > 0));
     Source.Body := 'acknowledged body grew';
@@ -594,6 +649,8 @@ Begin
     ServeMonitorPulse('phone', 'epoch-ack', SecondRev, 50, '', 0, '', True, Status, Body);
     Check('an item changed since after carries its new text',
       (Status = 200) And (Pos('"text":"acknowledged body grew"', Body) > 0));
+    Check('the unchanged finished item still has no text',
+      (Pos('"id":"tool"', Body) > 0) And (Pos('"text":"tool output"', Body) = 0));
   Finally
     StopMonitorSnapshot;
     ResetMonitorPulseClients;
