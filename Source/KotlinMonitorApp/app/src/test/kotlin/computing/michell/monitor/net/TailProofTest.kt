@@ -277,6 +277,64 @@ class TailProofTest {
     }
   }
 
+  /** A flush asked for while the previous one is still writing must reach Room, not be dropped as in flight. */
+  @Test
+  fun aFlushRequestedWhileThePreviousOneRunsIsWritten() {
+    val database = openTestDatabase()
+    val server = MockWebServer()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().startsWith("/v4/turns/t-live")) {
+          return MockResponse().setBody(
+            """{"id":"t-live","etag":"","live":true,"mode":"build","prompt":"ask","created_at":"2026-12-12T10:00:00Z",""" +
+              """"error":"","items":[{"id":"answer","kind":"answer","state":"running","rev":1,"bytes":5}]}"""
+          )
+        }
+        return MockResponse().setResponseCode(400)
+      }
+    }
+    server.start()
+    val now = AtomicLong(10_000L)
+    val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    val engine = SyncEngine(database, client, server.url("/"), "desk", clock = { now.get() })
+    val flushes = AtomicInteger(0)
+    val accepted = AtomicInteger(0)
+    val firstFlushRunning = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    engine.onBodyFlush = {
+      if (flushes.incrementAndGet() == 1) {
+        firstFlushRunning.countDown()
+        release.await(5, TimeUnit.SECONDS)
+      }
+    }
+    engine.onPulseAccepted = { accepted.incrementAndGet() }
+    try {
+      val tail = LiveTail()
+      var body = "first"
+      val first = suffixPulse(1, body, 0, body)
+      engine.onPulse(first, tail.apply(first))
+      assertTrue("the first flush did not start", firstFlushRunning.await(3, TimeUnit.SECONDS))
+
+      now.addAndGet(600L)
+      val start = body.toByteArray(Charsets.UTF_8).size
+      body += " second"
+      val second = suffixPulse(2, " second", start, body)
+      engine.onPulse(second, tail.apply(second))
+      waitFor { accepted.get() >= 2 }
+      assertEquals("the second pulse was not accepted", 2, accepted.get())
+
+      release.countDown()
+      assertTrue(engine.awaitIdle())
+      assertEquals(body, database.monitor().item("answer")?.body)
+      assertEquals(2, flushes.get())
+    } finally {
+      release.countDown()
+      engine.close()
+      server.shutdown()
+      database.close()
+    }
+  }
+
   @Test
   fun aNewCardReadsTheOutlineOnceMore() {
     val database = openTestDatabase()

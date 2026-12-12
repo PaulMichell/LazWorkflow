@@ -33,12 +33,16 @@ const val TurnPageBytes = 512 * 1024
 internal const val TaskCachePath = "\u0000tasks"
 
 private const val RankItem = 0
-private const val RankOutline = 1
-private const val RankTurns = 2
-private const val RankPlan = 3
-private const val RankLists = 4
-private const val RankApproval = 5
-private const val RankHistory = 6
+/** A body flush is a Room write, not a read. It leads the catalogue lane, so no page can hold a turn-close write. */
+private const val RankBodyFlush = 1
+private const val RankOutline = 2
+private const val RankTurns = 3
+private const val RankPlan = 4
+private const val RankLists = 5
+private const val RankApproval = 6
+private const val RankHistory = 7
+
+private const val BodyFlushKey = "persist:live"
 
 private const val TailCheckBytes = 64
 
@@ -159,6 +163,8 @@ class SyncEngine(
   private var heldTurnId = ""
   /** The live body waiting for the persist job. The pulse lane puts it; the catalogue lane takes it. */
   private var queuedFlush: BodyFlush? = null
+  /** A flush asked for while the last one runs. `finish` queues it again, so the newest body is never dropped. */
+  private var flushDirty: FetchJob? = null
   /** The live turn seen on the last pulse. The catalogue lane clears it once the stored line is in Room. */
   private var watchingLive: LiveTurnRef? = null
   /** Finished live turns whose stored line has not been read yet. */
@@ -172,6 +178,9 @@ class SyncEngine(
   @Volatile private var lastBodyWriteAt = Long.MIN_VALUE / 4
   /** Set by a test to see an exception that a lane would otherwise swallow. */
   @Volatile internal var onLaneFault: (Throwable) -> Unit = {}
+  /** Set by a test: called once a pulse has been accepted, and when a body flush has taken its body. */
+  @Volatile internal var onPulseAccepted: () -> Unit = {}
+  @Volatile internal var onBodyFlush: () -> Unit = {}
 
   /** Owned by the pulse lane: bodies remembered for a suffix read. Item reads run on the same lane. */
   private val heldBodies = HashMap<String, String>()
@@ -332,6 +341,7 @@ class SyncEngine(
       if (notice != null) {
         try {
           acceptPulse(notice.json, notice.tail)
+          onPulseAccepted()
         } catch (error: Exception) {
           // A bad pulse is ignored. The next one still shows any real difference.
           onLaneFault(error)
@@ -376,7 +386,12 @@ class SyncEngine(
     } finally {
       lock.withLock {
         inflight -= job.key
-        if (retry && !closed && retryMatches(job, latestPulse)) {
+        val again = if (job.key == BodyFlushKey) flushDirty.also { flushDirty = null } else null
+        if (again != null && !closed) {
+          // The rerun takes the newest queued body, so it also covers a failed one.
+          retries.remove(job.key)
+          pending[job.key] = again.copy(seq = jobSeq++)
+        } else if (retry && !closed && retryMatches(job, latestPulse)) {
           val delay = pulseRetryDelayMs(job.failures, 999)
           retries[job.key] = ReadRetry(job.copy(failures = (job.failures + 1).coerceAtMost(4)), retryClock() + delay)
         }
@@ -679,7 +694,11 @@ class SyncEngine(
 
   private fun want(job: FetchJob, replace: Boolean = false, respectRetry: Boolean = false) {
     lock.withLock {
-      if (job.key in inflight) return
+      if (job.key in inflight) {
+        // The running flush may already have taken its body. Mark it dirty so finish runs it once more.
+        if (job.key == BodyFlushKey) flushDirty = job
+        return
+      }
       val queued = pending[job.key]
       if (!replace && queued != null && (queued.epoch == job.epoch && queued.itemRevision >= job.itemRevision)) return
       if (respectRetry && retries[job.key]?.job?.let { it.epoch == job.epoch && it.itemRevision >= job.itemRevision } == true) return
@@ -789,13 +808,14 @@ class SyncEngine(
     }
     if (flush == null || !queued) return
     want(FetchJob(
-      "persist:live", RankHistory, "", FetchKind.PersistBody, flush.epoch, flush.conversationId,
+      BodyFlushKey, RankBodyFlush, "", FetchKind.PersistBody, flush.epoch, flush.conversationId,
       flush.turnId, flush.turnIndex, "", "", "", 0L
     ), replace = true)
   }
 
   private fun persistLiveBody(): Boolean {
     val flush = lock.withLock { queuedFlush.also { queuedFlush = null } } ?: return true
+    onBodyFlush()
     inTransaction {
       // A stored line replaces live rows. A flush that reaches Room after it must not put live text back.
       if (storedLineReady(flush.turnId, flush.conversationId)) return@inTransaction
