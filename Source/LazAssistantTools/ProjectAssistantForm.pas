@@ -268,6 +268,8 @@ Type
     Procedure ReleaseClaudeProcess;
     { Adds a message, with any pictures, to the running Claude turn. False when there is none to add it to. }
     Function ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
+    { A steer the Claude or Codex run accepted. Those runs raise no steer event, so the card is added here. }
+    Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
     Function StartClaudeTools(Scope: TAssistantWriteScope; Out ConfigFile, ErrorText: String): Boolean;
     Procedure ReleaseClaudeTools;
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
@@ -6188,8 +6190,13 @@ Begin
     Exit;
   If Assigned(FCodexRun) Then
     Begin
-      If FCodexRun.Steer(UserText) Then SetStreamPhase(AssistantPhaseSteering)
-      Else InputMemo.Text := UserText;
+      If FCodexRun.Steer(UserText) Then
+        Begin
+          NoteDirectSteer(UserText, Nil);
+          SetStreamPhase(AssistantPhaseSteering);
+        End
+      Else
+        InputMemo.Text := UserText;
       Exit;
     End;
   If Assigned(FClaudeRun) Then
@@ -6226,7 +6233,27 @@ Begin
     Exit;
   Result := FClaudeRun.Steer(ClaudeUserMessageLine(AssistantImageModelText(SteerText, Length(Refs)), Images));
   If Result Then
-    WorkflowLogger.Info('ProjectAssistant', 'Claude steer added (' + IntToStr(Length(Trim(SteerText))) + ' chars)');
+    Begin
+      NoteDirectSteer(SteerText, Refs);
+      WorkflowLogger.Info('ProjectAssistant', 'Claude steer added (' + IntToStr(Length(Trim(SteerText))) + ' chars)');
+    End;
+End;
+
+Procedure TProjectAssistantForm.NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
+Var
+  Block: TTraceBlock;
+Begin
+  { The card is in the trace, so the stored turn and the phone keep the steer. The run has taken the message, so the
+    card does not wait on a later event. }
+  If (Not Assigned(FTrace)) Or (Not FSending) Then
+    Exit;
+  Block := FTrace.AddSteer(Trim(SteerText));
+  Block.Running := False;
+  If Length(Refs) > 0 Then
+    FTrace.AppendUserImages(AssistantImageRefsToJson(Refs));
+  If FViewingLive And Assigned(FTraceView) Then
+    FTraceView.Sync(FTrace, True);
+  AssistantSessionObserve.TouchAssistantMirror;
 End;
 
 Procedure TProjectAssistantForm.PopupAboveControl(Host: TControl; Popup: TPopupMenu);
@@ -7066,6 +7093,7 @@ Begin
                     PicturesStay;
                   Exit;
                 End;
+              NoteDirectSteer(UserText, Refs);
             End
           Else If FActiveBackend = 'claude' Then
             Begin
@@ -9306,6 +9334,7 @@ Begin
             ErrorText := 'This connection cannot steer.';
           Exit;
         End;
+      NoteDirectSteer(MessageText, Refs);
     End
   Else If FActiveBackend = 'claude' Then
     Begin
