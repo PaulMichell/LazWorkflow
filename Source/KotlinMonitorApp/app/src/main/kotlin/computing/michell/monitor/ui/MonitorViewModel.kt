@@ -115,6 +115,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch(Dispatchers.IO) {
       for (request in projectionRequests) projectLatest()
     }
+    viewModelScope.launch {
+      session.incidents.collect { text -> incidentRingText.value = text }
+    }
     viewModelScope.launch(Dispatchers.IO) {
       session.link.distinctUntilChanged { previous, next -> previous::class == next::class }.collect { state ->
         if (tabState.value == AppTab.Plan) session.planOpen(state is LinkState.Connected)
@@ -640,6 +643,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       projectLatestNow()
     } catch (error: Exception) {
       Log.e("RemoteMonitor", "Could not project the screen", error)
+      session.noteIncident("projection failed ${error.javaClass.simpleName}: ${error.message.orEmpty().take(160)}")
     }
   }
 

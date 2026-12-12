@@ -86,6 +86,12 @@ class MonitorSession internal constructor(
     private set
   private val tailState = MutableStateFlow(LiveTailSnapshot.Empty)
   val liveTail: StateFlow<LiveTailSnapshot> = tailState.asStateFlow()
+  private val incidentRing = IncidentRing()
+  /** The newest sync incidents, oldest first, one per line. Empty until the first one. Kept across attempts. */
+  val incidents: StateFlow<String> = incidentRing.text
+
+  /** Adds a line from outside the sync engine, such as a projection that failed. */
+  fun noteIncident(line: String) = incidentRing.add(line)
   private val seenState = MutableStateFlow(0L)
   val seenAtMs: StateFlow<Long> = seenState.asStateFlow()
   @Volatile var pulseReceivedAtMs: Long = 0L
@@ -341,6 +347,7 @@ class MonitorSession internal constructor(
     created.intervalMs = if (pollingAllowed.value) PulseIntervalWatchMs else PulseIntervalDefaultMs
     val endpoint = "${url.host}:${url.port}"
     val engine = SyncEngine(database, http.reads, url, endpoint, token)
+    engine.onIncident = incidentRing::add
     engine.onLiveBody = { id, body, revision, total ->
       tail.acceptFetch(id, body, revision, total) { snapshot -> owned(attempt) { tailState.value = snapshot } }
     }
@@ -503,6 +510,22 @@ class MonitorSession internal constructor(
 
 /** A pulse the tail has applied, with the snapshot it made. */
 private class AppliedPulse(val pulse: PulseView, val tail: LiveTailSnapshot, val receivedAtMs: Long)
+
+/** The newest [capacity] incident lines, each stamped with the phone's local time. Safe from any thread. */
+internal class IncidentRing(private val capacity: Int = 40, private val clock: () -> Long = { System.currentTimeMillis() }) {
+  private val lines = ArrayDeque<String>()
+  private val state = MutableStateFlow("")
+  val text: StateFlow<String> = state.asStateFlow()
+
+  fun add(line: String) {
+    val stamp = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0)
+    synchronized(lines) {
+      lines.addLast("$stamp $line")
+      while (lines.size > capacity) lines.removeFirst()
+      state.value = lines.joinToString("\n")
+    }
+  }
+}
 
 /** Latest pulse control flags. [serial] changes on every answer, including a same-revision stop. */
 data class PulseControls(

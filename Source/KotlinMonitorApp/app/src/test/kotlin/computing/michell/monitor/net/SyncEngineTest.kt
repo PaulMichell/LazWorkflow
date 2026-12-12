@@ -244,6 +244,43 @@ class SyncEngineTest {
   }
 
   @Test
+  fun aTurnLiveUnderTheOldMarkerIsStoredAfterTheStoredTurns() {
+    val host = scriptHost()
+    host.live = LiveView("t-live", -2, 4, "i-live", "thinking", "running", 3, 5)
+    withEngine(host) { engine, _ ->
+      engine.onPulse(host.pulse(rev = 1))
+      assertTrue(engine.awaitIdle())
+      host.live = null
+      host.conversationEtag = "c-stored"
+      host.turnCount = 3
+      host.turns += HostTurn("t-live", 2, "t-stored", "hello", "i-live", "stored answer", 8, "done")
+      engine.onPulse(host.pulse(rev = 2))
+      assertTrue(engine.awaitIdle())
+      val stored = engine.databaseTurns().single { it.id == "t-live" }
+      assertEquals("t-stored", stored.etag)
+      assertEquals(2, stored.index)
+      assertTrue(engine.databaseTurns().none { it.index < 0 })
+    }
+  }
+
+  @Test
+  fun aPageReadMovesATurnStoredUnderTheOldMarker() {
+    val host = scriptHost()
+    withEngine(host) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      dao.replaceHost(host("desk"))
+      dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat", current = true).copy(host = "desk"))
+      dao.replaceTurn(turn("t0", index = 0, prompt = "first", conversationId = "c1", host = "desk").copy(etag = "t0"))
+      dao.replaceTurn(turn("t1", index = -2, prompt = "second", conversationId = "c1", host = "desk").copy(etag = "t1"))
+      fixture.engine.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      val turns = dao.turnsForAssistant("desk", "c1")
+      assertEquals(listOf("t0", "t1"), turns.map { it.id })
+      assertEquals(listOf(0, 1), turns.map { it.index })
+    }
+  }
+
+  @Test
   fun anEpochChangeKeepsCachedStoredTurns() {
     val database = openTestDatabase()
     val server = MockWebServer()

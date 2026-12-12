@@ -183,6 +183,9 @@ class SyncEngine(
   @Volatile private var lastBodyWriteAt = Long.MIN_VALUE / 4
   /** Set by a test to see an exception that a lane would otherwise swallow. */
   @Volatile internal var onLaneFault: (Throwable) -> Unit = {}
+  /** One line for each read that failed or was turned away, each lane fault, and each fallback. The session keeps the
+      newest lines for the incident ring in Settings. Called from either lane, without the engine lock. */
+  @Volatile var onIncident: (String) -> Unit = {}
   /** Set by a test: called once a pulse has been accepted, and when a body flush has taken its body. */
   @Volatile internal var onPulseAccepted: () -> Unit = {}
   @Volatile internal var onBodyFlush: () -> Unit = {}
@@ -192,6 +195,8 @@ class SyncEngine(
   /** Owned by the pulse lane: the revision each live block was last fetched at, so a gap block is fetched once. */
   private val gapFetched = HashMap<String, Long>()
   private var watchingConversationId = ""
+  /** Owned by the pulse lane: conversations already checked for turns stored without a place. */
+  private val placesChecked = HashSet<String>()
   /** Pulse cursor and shown conversation, owned by the pulse lane. Room is written only when they change. */
   private var cursorLoaded = false
   private var cursorEpoch = ""
@@ -296,7 +301,7 @@ class SyncEngine(
           scheduleHistory(historyId)
         } catch (error: Exception) {
           // The scroll can be repeated.
-          onLaneFault(error)
+          laneFault(error)
         }
         continue
       }
@@ -306,7 +311,7 @@ class SyncEngine(
           scheduleShownPlan()
         } catch (error: Exception) {
           // The next pulse fetches the document if it is still missing.
-          onLaneFault(error)
+          laneFault(error)
         }
         continue
       }
@@ -346,7 +351,7 @@ class SyncEngine(
           onPulseAccepted()
         } catch (error: Exception) {
           // A bad pulse is ignored. The next one still shows any real difference.
-          onLaneFault(error)
+          laneFault(error)
         } finally {
           lock.withLock {
             accepting -= 1
@@ -385,7 +390,7 @@ class SyncEngine(
       if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
     } catch (error: Exception) {
       retry = true
-      onLaneFault(error)
+      laneFault(error)
     } finally {
       lock.withLock {
         inflight -= job.key
@@ -403,7 +408,20 @@ class SyncEngine(
         ready.signalAll()
       }
       if (fetchEnded) onLiveFetch(job.itemId, false)
+      if (retry && job.key != BodyFlushKey) onIncident("retry ${job.kind} ${job.url.substringAfter("/v4/")} (failure ${job.failures + 1})")
+      // The stored line of a watched turn comes only from its single-turn read. When that has failed twice, read the
+      // conversation page as well, the way a restart would, so the turn is not left missing until one.
+      if (retry && job.kind == FetchKind.StoredTurn && job.failures >= 1 && job.conversationId.isNotEmpty()) {
+        val from = storedCount(job.conversationId)
+        onIncident("fallback: turn ${job.turnId.takeLast(8)} not stored, reading the page from $from")
+        want(turnPageJob(job.conversationId, from, job.epoch))
+      }
     }
+  }
+
+  private fun laneFault(error: Throwable) {
+    onLaneFault(error)
+    onIncident("fault ${error.javaClass.simpleName}: ${error.message.orEmpty().take(160)}")
   }
 
   /** Under lock: an item GET for this block is queued, waiting to retry, or running. */
@@ -552,6 +570,12 @@ class SyncEngine(
     if (conversationId.isNotEmpty() && (epochChanged || switched || missing > 0)) {
       val from = if (epochChanged || switched) 0 else stored
       want(turnPageJob(pulse, from))
+    }
+    if (conversationId.isNotEmpty() && placesChecked.add(conversationId) &&
+      dao.countMisplacedTurns(endpoint, conversationId, LiveTurnOutcome) > 0) {
+      // Turns an older host stored at its in-flight marker. Reading from 0 moves each to its place.
+      onIncident("repair: reading ${conversationId.take(8)} from 0 to place misplaced turns")
+      want(turnPageJob(pulse, 0))
     }
     if (conversationId.isNotEmpty()) watchingConversationId = conversationId
     if (pulse.planPath.isNotEmpty() && planDiffers(pulse)) want(planJob(pulse))
@@ -742,9 +766,14 @@ class SyncEngine(
   private fun runJob(job: FetchJob): Boolean {
     if (job.kind == FetchKind.ItemTail) return fetchItem(job)
     if (job.kind == FetchKind.PersistBody) return persistLiveBody()
-    val answer = httpGet(job.url, validatorFor(job)) ?: return false
+    val answer = httpGet(job.url, validatorFor(job)) ?: return false.also {
+      onIncident("no answer ${job.kind} ${job.url.substringAfter("/v4/")}")
+    }
     if (answer.code == 304) return true
-    if (answer.code !in 200..299) return !retryableReadStatus(answer.code)
+    if (answer.code !in 200..299) {
+      onIncident("HTTP ${answer.code} ${job.kind} ${job.url.substringAfter("/v4/")}")
+      return !retryableReadStatus(answer.code)
+    }
     val body = answer.body
     inTransaction {
       when (job.kind) {
@@ -786,8 +815,11 @@ class SyncEngine(
       val query = if (from == 0) listOf("from" to "0")
         else listOf("from" to from.toString(), "check" to monitorHash(bytes, from - TailCheckBytes, TailCheckBytes))
       val url = resource("v4", "items", job.itemId, query = query)
-      val answer = httpGet(url, "") ?: return false
-      if (answer.code !in 200..299) return !retryableReadStatus(answer.code)
+      val answer = httpGet(url, "") ?: return false.also { onIncident("no answer item ${job.itemId.takeLast(8)}") }
+      if (answer.code !in 200..299) {
+        onIncident("HTTP ${answer.code} item ${job.itemId.takeLast(8)}")
+        return !retryableReadStatus(answer.code)
+      }
 
       val parsed = parseTail(answer.body) ?: return false
       if (parsed.id != job.itemId || parsed.rev < job.itemRevision) return false
@@ -945,11 +977,14 @@ class SyncEngine(
   }
 
   private fun applyStoredTurn(job: FetchJob, body: String) {
-    val parsed = parseTurn(body) ?: return
+    val parsed = parseTurn(body) ?: return onIncident("stored ${job.turnId.takeLast(8)}: body did not parse")
     val turnId = parsed.id.ifEmpty { job.turnId }
-    if (parsed.live || parsed.etag.isEmpty() || turnId != job.turnId) return
+    if (parsed.live || parsed.etag.isEmpty() || turnId != job.turnId) {
+      return onIncident("stored ${job.turnId.takeLast(8)}: turned away (live=${parsed.live}, etag=${parsed.etag.isNotEmpty()}, " +
+        "id=${turnId.takeLast(8)})")
+    }
     val existing = dao.turn(turnId)
-    if (existing != null && existing.host != endpoint) return
+    if (existing != null && existing.host != endpoint) return onIncident("stored ${turnId.takeLast(8)}: another host's turn")
     if (existing != null && existing.conversationId == job.conversationId &&
       existing.etag == parsed.etag && existing.outcome != LiveTurnOutcome) {
       finishStoredTurn(turnId, job.conversationId)
@@ -959,6 +994,7 @@ class SyncEngine(
     val stored = parsed.items.sumOf { utf8Size(it.body.orEmpty()) }
     if (held > 0 && stored < held) {
       val tries = lock.withLock { ((storedShortTries[turnId] ?: 0) + 1).also { storedShortTries[turnId] = it } }
+      onIncident("stored ${turnId.takeLast(8)}: $stored bytes, shorter than the $held held (try $tries)")
       if (tries < 2) return
       keepFrozenTail(turnId, job, parsed.etag)
       finishStoredTurn(turnId, job.conversationId)
@@ -1043,11 +1079,13 @@ class SyncEngine(
     page.turns.forEachIndexed { offset, parsed ->
       val existing = dao.turn(parsed.id)
       if (existing != null && existing.host != endpoint) return@forEachIndexed
+      val index = page.from + offset
       if (existing != null && existing.conversationId == conversationId && existing.etag.isNotEmpty() && existing.etag == parsed.etag) {
+        // The same text in the wrong place, from a host that sent the in-flight marker. Move it; keep its items.
+        if (existing.index != index) saveTurn(existing.copy(index = index))
         if (!parsed.live) finishStoredTurn(parsed.id, conversationId)
         return@forEachIndexed
       }
-      val index = page.from + offset
       dao.deleteItemsForTurn(parsed.id)
       saveTurn(TurnRow(
         id = parsed.id,
@@ -1254,17 +1292,28 @@ class SyncEngine(
 
   private fun ensureTurn(turnId: String, conversationId: String, index: Int, outcome: String) {
     if (turnId.isEmpty() || dao.turn(turnId) != null) return
-    dao.replaceTurn(TurnRow(turnId, conversationId, index, "", "", "", 0L, outcome, 0, "", "", endpoint))
+    dao.replaceTurn(TurnRow(turnId, conversationId, placedIndex(index, conversationId, outcome), "", "", "", 0L, outcome, 0,
+      "", "", endpoint))
   }
 
   private fun saveTurn(row: TurnRow) {
     val existing = dao.turn(row.id)
+    val index = placedIndex(row.index, row.conversationId, row.outcome)
     if (existing == null) {
-      dao.replaceTurn(row.copy(host = endpoint))
+      dao.replaceTurn(row.copy(index = index, host = endpoint))
     } else {
-      dao.updateTurn(row.id, row.conversationId, row.index, row.etag, row.prompt, row.mode, row.createdAt, row.outcome,
+      dao.updateTurn(row.id, row.conversationId, index, row.etag, row.prompt, row.mode, row.createdAt, row.outcome,
         row.duration, row.errorText, row.clientCommandId)
     }
+  }
+
+  /** The screen places and keys stored turns by index. An older host sends -2 for the in-flight turn. The live row may
+      keep it, since the screen puts a negative live turn last, but a finished turn without a place goes after the
+      stored turns: by then the pages are read, and the row is not yet counted among them. */
+  private fun placedIndex(index: Int, conversationId: String, outcome: String): Int = when {
+    index >= 0 || outcome == LiveTurnOutcome -> index
+    conversationId.isEmpty() -> 0
+    else -> storedCount(conversationId)
   }
 
   private fun ensureConversation(id: String, title: String = "", etag: String? = null, turnCount: Int? = null) {

@@ -70,6 +70,10 @@ abstract class MonitorDao {
   @Query("SELECT COUNT(*) FROM turn WHERE host = :endpoint AND conversationId = :conversationId AND outcome != :excludedOutcome")
   abstract fun countStoredTurns(endpoint: String, conversationId: String, excludedOutcome: String): Int
 
+  /** Stored turns saved with the host's old in-flight marker. A page read from 0 gives them their place. */
+  @Query("SELECT COUNT(*) FROM turn WHERE host = :endpoint AND conversationId = :conversationId AND turnIndex < 0 AND outcome != :excludedOutcome")
+  abstract fun countMisplacedTurns(endpoint: String, conversationId: String, excludedOutcome: String): Int
+
   @Query("SELECT COUNT(item.id) FROM item INNER JOIN turn ON turn.id = item.turnId WHERE turn.host = :endpoint AND turn.conversationId = :conversationId AND turn.outcome != :excludedOutcome")
   abstract fun countStoredItems(endpoint: String, conversationId: String, excludedOutcome: String): Int
 
