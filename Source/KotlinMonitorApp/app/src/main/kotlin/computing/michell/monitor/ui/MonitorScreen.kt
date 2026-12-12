@@ -213,7 +213,10 @@ internal fun projectMonitor(
   val fallbackPlans = if (host.isEmpty()) dao.plans().filter { it.path != TaskCachePath } else emptyList()
   val planChoices = if (host.isEmpty()) fallbackPlans.map { PlanChoice(it.path, it.title.ifEmpty { it.path }) }
     else dao.planChoicesForAssistant(host, TaskCachePath).map { PlanChoice(it.path, it.title.ifEmpty { it.path }) }
-  val pulsePath = if (pulse == null) planChoices.firstOrNull()?.path.orEmpty() else pulse.planPath
+  val pulsePath = if (pulse != null) pulse.planPath else offlinePlanPath(
+    previous.planPath,
+    if (host.isEmpty()) fallbackPlans else dao.plansForAssistant(host).filter { it.path != TaskCachePath }
+  )
   val plan = when {
     pulsePath.isEmpty() -> null
     host.isEmpty() -> fallbackPlans.firstOrNull { it.path == pulsePath }
@@ -803,6 +806,18 @@ private fun previewOf(prompt: String): String {
   val line = prompt.lineSequence().firstOrNull()?.trim().orEmpty()
   if (line.length <= 80) return line
   return line.substring(0, 80)
+}
+
+/**
+ * The plan to show with no pulse, so no host word on which plan is current.
+ * The plan already on screen stays. Otherwise the newest cached plan with rows,
+ * since only a current plan has its rows read, and plan names carry their date.
+ * A listed plan whose rows were never read is the last resort.
+ */
+internal fun offlinePlanPath(shownPath: String, plans: List<PlanCacheRow>): String {
+  if (shownPath.isNotEmpty() && plans.any { it.path == shownPath }) return shownPath
+  val withRows = plans.filter { planRowsOf(it.rowsJson).isNotEmpty() }.maxByOrNull { it.path }
+  return withRows?.path ?: plans.firstOrNull()?.path.orEmpty()
 }
 
 private fun planRowsOf(json: String): List<PlanRow> {

@@ -147,6 +147,33 @@ class OfflinePromptListTest {
   }
 }
 
+class OfflinePlanTest {
+  @Test
+  fun withNoPulseThePlanTabKeepsAPlanWithRows() {
+    val database = openTestDatabase()
+    val dao = database.monitor()
+    try {
+      dao.replaceHost(HostRow(Endpoint, "", Endpoint, "", 4L))
+      dao.replaceConversation(ConversationRow("c1", Endpoint, "Notes", "etag", 0, true, 5_000L))
+      dao.replacePlan(PlanCacheRow(Endpoint, "Documents/Plan-20261116-221159.md", "Old", "", "[]", ""))
+      dao.replacePlan(PlanCacheRow(Endpoint, "Documents/Plan-20261201-100000.md", "Middle", "m",
+        """[{"index":0,"title":"Earlier","status":"complete"}]""", ""))
+      dao.replacePlan(PlanCacheRow(Endpoint, "Documents/Plan-20261211-202317.md", "Current", "p",
+        """[{"index":0,"title":"Review","status":"in progress"}]""", ""))
+      dao.replacePlan(PlanCacheRow(Endpoint, "Documents/Plan-20261212-000000.md", "Listed only", "", "[]", ""))
+      val fresh = projectMonitor(dao, "", LinkState.Stopped, 1L, true, MonitorUi(), assistantEndpoint = Endpoint)
+      assertEquals("Documents/Plan-20261211-202317.md", fresh.planPath)
+      assertEquals("Review", fresh.planRows.single().title)
+      val shown = MonitorUi(planPath = "Documents/Plan-20261201-100000.md")
+      val kept = projectMonitor(dao, "", LinkState.Stopped, 1L, true, shown, assistantEndpoint = Endpoint)
+      assertEquals("Documents/Plan-20261201-100000.md", kept.planPath)
+      assertEquals("Earlier", kept.planRows.single().title)
+    } finally {
+      database.close()
+    }
+  }
+}
+
 private const val Endpoint = "10.0.0.8:56122"
 
 private fun project(
