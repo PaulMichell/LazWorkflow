@@ -47,6 +47,9 @@ Function MonitorPulseJson(Snap: TMonitorSnapshot; Const Epoch, ServerTime: Strin
   Const Acked: TMonitorPulseHeldArray; Out Delivered: TMonitorPulseHeldArray): String;
 Function MonitorApprovalBody(Const ToolId, ToolName, Summary, ModeCaption: String; DecisionsAccepted: Boolean): String;
 Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Const RowsJson: String): String;
+{ The plan etag covers the file and the rows served from it. The rows come from the form's parsed copy, which can
+  lag the file, so a hash of the file alone would let stale rows keep a current etag. Empty when FileHash is. }
+Function MonitorPlanEtag(Const FileHash, RowsJson: String): String;
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;
 Function MonitorPlanDocumentContentType: String;
 Function MonitorImageMetaJson(Const ContentType, CacheControl: String; MaxBytes: Integer): String;
@@ -466,6 +469,17 @@ Function MonitorPlanJson(Const Path, Title, ETag: String; Running: Boolean; Cons
 Begin
   Result := '{"path":' + MonitorJsonQuote(Path) + ',"title":' + MonitorJsonQuote(Title) +
     ',"etag":' + MonitorJsonQuote(ETag) + ',"running":' + BoolText(Running) + ',"rows":' + RowsJson + '}';
+End;
+
+Function MonitorPlanEtag(Const FileHash, RowsJson: String): String;
+Var
+  Joined: AnsiString;
+Begin
+  Result := '';
+  If FileHash = '' Then
+    Exit;
+  Joined := AnsiString(FileHash + #10 + RowsJson);
+  Result := PulseHashRange(Joined, 1, Length(Joined));
 End;
 
 Function MonitorChoiceListJson(Const Kind, BodyJson: String): String;

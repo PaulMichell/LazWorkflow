@@ -375,6 +375,9 @@ Begin
             End;
           Metadata.TasksJson := Joined + ']';
         End;
+      { The rows are the form's parsed copy, which can trail a save. When it catches up, its asnPlan refill gives the
+        same file hash, so the rows must change the etag or the phone keeps the stale rows. }
+      Metadata.PlanEtag := MonitorPlanEtag(Metadata.PlanEtag, Metadata.PlanRowsJson);
       MetadataPlanAge := PlanAge;
       MetadataPlanSize := PlanSize;
     End;

@@ -676,6 +676,19 @@ Begin
   End;
 End;
 
+Procedure TestPlanEtag;
+Const
+  StaleRows = '[{"index":0,"level":3,"title":"6.4 Resume","parent_title":"","status":"in progress","actionable":true}]';
+  FreshRows = '[{"index":0,"level":3,"title":"6.4 Resume","parent_title":"","status":"complete","actionable":true}]';
+Begin
+  Check('the plan etag is stable for the same file and rows',
+    MonitorPlanEtag('filehash', FreshRows) = MonitorPlanEtag('filehash', FreshRows));
+  Check('rows that catch up with an unchanged file change the plan etag',
+    MonitorPlanEtag('filehash', StaleRows) <> MonitorPlanEtag('filehash', FreshRows));
+  Check('a changed file changes the plan etag', MonitorPlanEtag('filehash', FreshRows) <> MonitorPlanEtag('other', FreshRows));
+  Check('no plan file gives no plan etag', MonitorPlanEtag('', FreshRows) = '');
+End;
+
 Procedure TestLinkFigures;
 Var
   Earlier, Later, Before, After: TMonitorLinkCounters;
@@ -763,6 +776,7 @@ Begin
   TestLatestBodyBurst;
   TestClosedTurnTransition;
   TestAppliedAcknowledgement;
+  TestPlanEtag;
   TestLinkFigures;
   TestLiveCopySkipsCatalogue;
   If FailCount = 0 Then
