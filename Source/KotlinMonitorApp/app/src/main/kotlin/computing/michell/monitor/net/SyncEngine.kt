@@ -8,7 +8,8 @@ package computing.michell.monitor.net
    once. The pulse interval is the only cadence: the engine does not slow
    item reads when a fetch is late. The plan document is fetched only while
    the plan screen is open. Older history is fetched only when the reader
-   scrolls to it. */
+   scrolls to it. State that both lanes touch is read and written only
+   under lock; the rest belongs to one lane. */
 
 import computing.michell.monitor.data.ConversationRow
 import computing.michell.monitor.data.HostRow
@@ -86,6 +87,13 @@ private data class ReadRetry(val job: FetchJob, val dueAt: Long)
 
 private data class LiveTurnRef(val id: String, val conversationId: String, val index: Int)
 
+/** The live turn whose outline is in Room, and the card shape it was read for. */
+private data class LiveOutlineRef(val turnId: String, val shape: String) {
+  companion object {
+    val None = LiveOutlineRef("", "")
+  }
+}
+
 private data class PulseNotice(val json: String, val tail: LiveTailSnapshot)
 
 private data class BodyFlush(
@@ -133,30 +141,41 @@ class SyncEngine(
   private val lock = ReentrantLock()
   private val ready = lock.newCondition()
   private val idle = lock.newCondition()
+  /* Shared by the pulse lane (SyncItem) and the catalogue lane (SyncEngine). Read and written only under lock. */
   private val pulses = ArrayDeque<PulseNotice>()
-  private val heldBodies = HashMap<String, String>()
-  private val storedShortTries = HashMap<String, Int>()
   private val history = ArrayDeque<String>()
   private val pending = LinkedHashMap<String, FetchJob>()
   private val retries = LinkedHashMap<String, ReadRetry>()
-  private var latestPulse: PulseView? = null
   private val inflight = HashSet<String>()
   private var closed = false
   private var busy = false
   private var openPlan = false
   private var jobSeq = 0L
   private var accepting = 0
-  private var lastBodyWriteAt = Long.MIN_VALUE / 4
+  /** Stored reads that came back shorter than the held tail, by turn id. */
+  private val storedShortTries = HashMap<String, Int>()
+  /** The last pulse tail and its turn. The pulse lane writes them; a stored read compares with them. */
   private var heldTail = LiveTailSnapshot.Empty
   private var heldTurnId = ""
+  /** The live body waiting for the persist job. The pulse lane puts it; the catalogue lane takes it. */
   private var queuedFlush: BodyFlush? = null
+  /** The live turn seen on the last pulse. The catalogue lane clears it once the stored line is in Room. */
   private var watchingLive: LiveTurnRef? = null
-  private var watchingConversationId = ""
   /** Finished live turns whose stored line has not been read yet. */
   private val awaitingStored = LinkedHashMap<String, LiveTurnRef>()
-  /** The live turn whose outline is in Room, and the card shape it was read for. Written by the catalogue lane. */
-  @Volatile private var liveOutlineTurnId = ""
-  @Volatile private var liveOutlineShape = ""
+  /** Written by the catalogue lane after an outline read, cleared by the pulse lane on an epoch change. */
+  private var liveOutline = LiveOutlineRef.None
+
+  /** Written under lock by the pulse lane. Volatile so either lane may read it without the lock. */
+  @Volatile private var latestPulse: PulseView? = null
+  /** Written by the catalogue lane after a body flush, read by the pulse lane for the cadence. */
+  @Volatile private var lastBodyWriteAt = Long.MIN_VALUE / 4
+  /** Set by a test to see an exception that a lane would otherwise swallow. */
+  @Volatile internal var onLaneFault: (Throwable) -> Unit = {}
+
+  /** Owned by the pulse lane: bodies remembered for a suffix read. Item reads run on the same lane. */
+  private val heldBodies = HashMap<String, String>()
+  private var watchingConversationId = ""
   /** Pulse cursor and shown conversation, owned by the pulse lane. Room is written only when they change. */
   private var cursorLoaded = false
   private var cursorEpoch = ""
@@ -165,14 +184,16 @@ class SyncEngine(
   private var cursorSavedAt = Long.MIN_VALUE / 4
   private var shownConversationId = ""
   private var shownConversationTitle = ""
-  private var conversationsEtag = ""
-  private var plansEtag = ""
-  private var tasksEtag = ""
-  private var approvalFetchedId = ""
+  /* Catalogue validators. The catalogue lane writes them after a read and the pulse lane compares with them, so each
+     is one volatile reference. A stale read only queues a read that answers 304 or rewrites the same row. */
+  @Volatile private var conversationsEtag = ""
+  @Volatile private var plansEtag = ""
+  @Volatile private var tasksEtag = ""
+  @Volatile private var approvalFetchedId = ""
   @Volatile private var approvalBody = ""
-  private var knownPlanPath = ""
-  private var knownPlanEtag = ""
-  private var documentForEtag = ""
+  @Volatile private var knownPlanPath = ""
+  @Volatile private var knownPlanEtag = ""
+  @Volatile private var documentForEtag = ""
 
   private val thread = Thread(::loop, "SyncEngine").apply {
     isDaemon = true
@@ -264,6 +285,7 @@ class SyncEngine(
           scheduleHistory(historyId)
         } catch (error: Exception) {
           // The scroll can be repeated.
+          onLaneFault(error)
         }
         continue
       }
@@ -273,6 +295,7 @@ class SyncEngine(
           scheduleShownPlan()
         } catch (error: Exception) {
           // The next pulse fetches the document if it is still missing.
+          onLaneFault(error)
         }
         continue
       }
@@ -311,6 +334,7 @@ class SyncEngine(
           acceptPulse(notice.json, notice.tail)
         } catch (error: Exception) {
           // A bad pulse is ignored. The next one still shows any real difference.
+          onLaneFault(error)
         } finally {
           lock.withLock {
             accepting -= 1
@@ -348,6 +372,7 @@ class SyncEngine(
       if (job.failures == 0 || retryStillNeeded(job)) retry = !runJob(job)
     } catch (error: Exception) {
       retry = true
+      onLaneFault(error)
     } finally {
       lock.withLock {
         inflight -= job.key
@@ -407,16 +432,15 @@ class SyncEngine(
       shownConversationId = pulse.conversationId
       if (pulse.conversationTitle.isNotEmpty()) shownConversationTitle = pulse.conversationTitle
     }
-    if (epochChanged) {
-      liveOutlineTurnId = ""
-      liveOutlineShape = ""
-      heldBodies.clear()
-      storedShortTries.clear()
-      heldTail = LiveTailSnapshot.Empty
-      heldTurnId = ""
-      queuedFlush = null
-    }
+    if (epochChanged) heldBodies.clear()
     lock.withLock {
+      if (epochChanged) {
+        liveOutline = LiveOutlineRef.None
+        storedShortTries.clear()
+        heldTail = LiveTailSnapshot.Empty
+        heldTurnId = ""
+        queuedFlush = null
+      }
       latestPulse = pulse
       retries.entries.removeAll { !retryMatches(it.value.job, pulse) }
       pending.entries.removeAll { it.value.failures > 0 && !retryMatches(it.value, pulse) }
@@ -465,7 +489,8 @@ class SyncEngine(
   private fun schedule(pulse: PulseView, epochChanged: Boolean, json: String, tail: LiveTailSnapshot) {
     val conversationId = pulse.conversationId
     val stored = if (conversationId.isEmpty()) 0 else storedCount(conversationId)
-    val finishedLive = watchingLive?.takeIf { it.id != pulse.liveTurnId || it.conversationId != conversationId }
+    val watched = lock.withLock { watchingLive }
+    val finishedLive = watched?.takeIf { it.id != pulse.liveTurnId || it.conversationId != conversationId }
     val becomingStored = finishedLive?.conversationId == conversationId
     val itemId = pulse.liveItemId
     if (pulse.liveTurnId != null && itemId != null && followHead && itemNeedsFetch(pulse, epochChanged, json, tail)) {
@@ -477,7 +502,7 @@ class SyncEngine(
       want(outlineJob(pulse, shape), replace = true)
     }
     if (finishedLive != null && !storedLineReady(finishedLive.id, finishedLive.conversationId)) {
-      awaitingStored[finishedLive.id] = finishedLive
+      lock.withLock { awaitingStored[finishedLive.id] = finishedLive }
     }
     retryAwaitingStored(pulse)
     val missing = pulse.turnCount - stored - if (becomingStored) 1 else 0
@@ -502,8 +527,9 @@ class SyncEngine(
       approvalFetchedId = ""
       approvalBody = ""
     }
-    watchingLive = pulse.liveTurnId?.takeIf { conversationId.isNotEmpty() }
+    val nextLive = pulse.liveTurnId?.takeIf { conversationId.isNotEmpty() }
       ?.let { LiveTurnRef(it, conversationId, pulse.liveTurnIndex) }
+    lock.withLock { watchingLive = nextLive }
   }
 
   /** A current pulse tail is not fetched. more, or a gap with no text, is one item GET. */
@@ -544,7 +570,8 @@ class SyncEngine(
   /** Outline rows are read once per live turn and again when a card appears, closes, or is renamed. */
   private fun outlineDiffers(pulse: PulseView, epochChanged: Boolean, shape: String): Boolean {
     if (epochChanged) return true
-    return liveOutlineTurnId != pulse.liveTurnId || liveOutlineShape != shape
+    val known = lock.withLock { liveOutline }
+    return known.turnId != pulse.liveTurnId || known.shape != shape
   }
 
   private fun planDiffers(pulse: PulseView): Boolean {
@@ -611,12 +638,12 @@ class SyncEngine(
   }
 
   private fun retryAwaitingStored(pulse: PulseView) {
-    val turns = awaitingStored.values.iterator()
-    while (turns.hasNext()) {
-      val turn = turns.next()
+    // A copy, so the Room reads below run without the lock while the catalogue lane may finish a turn.
+    val turns = lock.withLock { awaitingStored.values.toList() }
+    for (turn in turns) {
       if (turn.id == pulse.liveTurnId) continue
       if (storedLineReady(turn.id, turn.conversationId)) {
-        turns.remove()
+        lock.withLock { if (awaitingStored[turn.id] == turn) awaitingStored.remove(turn.id) }
         continue
       }
       want(FetchJob("turn:${turn.id}:stored", RankTurns, resource("v4", "turns", turn.id, query = listOf("bodies" to "1")),
@@ -686,7 +713,7 @@ class SyncEngine(
       }
     }
     // An idle pulse can arrive before the final stored body is visible.
-    return job.kind != FetchKind.StoredTurn || job.turnId !in awaitingStored
+    return job.kind != FetchKind.StoredTurn || lock.withLock { job.turnId !in awaitingStored }
   }
 
   private fun retryableReadStatus(code: Int): Boolean = code in 500..599 || code == 404 || code == 408 || code == 429
@@ -735,27 +762,32 @@ class SyncEngine(
 
   /** Room gets the live body on close, or about every 500 ms while it grows. Not on each pulse. */
   private fun noteLiveBody(pulse: PulseView, json: String, tail: LiveTailSnapshot) {
+    // Only this lane writes the held tail, so the copy taken here is still current when it is replaced below.
+    val (priorTail, priorTurnId) = lock.withLock { heldTail to heldTurnId }
     val closedId = parseJson(json)?.text("closed_turn").orEmpty()
-    val turnClosed = heldTurnId.isNotEmpty() && (closedId == heldTurnId || pulse.liveTurnId != heldTurnId)
-    val itemClosed = heldTail.blocks.any { previous ->
+    val turnClosed = priorTurnId.isNotEmpty() && (closedId == priorTurnId || pulse.liveTurnId != priorTurnId)
+    val itemClosed = priorTail.blocks.any { previous ->
       previous.state.equals("running", ignoreCase = true) &&
         tail.blocks.none { it.id == previous.id && it.state.equals("running", ignoreCase = true) }
     }
     val grew = tail.blocks.any { block ->
-      val previous = heldTail.blocks.firstOrNull { it.id == block.id }
+      val previous = priorTail.blocks.firstOrNull { it.id == block.id }
       utf8Size(block.body) > utf8Size(previous?.body.orEmpty())
     }
     val flush = when {
-      turnClosed && heldTail.blocks.any { it.body.isNotEmpty() } ->
-        BodyFlush(heldTail, pulse.epoch, pulse.conversationId, heldTurnId, heldTail.turnIndex)
+      turnClosed && priorTail.blocks.any { it.body.isNotEmpty() } ->
+        BodyFlush(priorTail, pulse.epoch, pulse.conversationId, priorTurnId, priorTail.turnIndex)
       (itemClosed || (grew && clock() - lastBodyWriteAt >= BodyPersistMs)) && tail.blocks.any { it.body.isNotEmpty() } ->
         BodyFlush(tail, pulse.epoch, pulse.conversationId, tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }, tail.turnIndex)
       else -> null
     }
-    heldTail = tail
-    heldTurnId = tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }
-    if (flush == null || flush.turnId.isEmpty() || flush.conversationId.isEmpty()) return
-    queuedFlush = flush
+    val queued = flush != null && flush.turnId.isNotEmpty() && flush.conversationId.isNotEmpty()
+    lock.withLock {
+      heldTail = tail
+      heldTurnId = tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }
+      if (queued) queuedFlush = flush
+    }
+    if (flush == null || !queued) return
     want(FetchJob(
       "persist:live", RankHistory, "", FetchKind.PersistBody, flush.epoch, flush.conversationId,
       flush.turnId, flush.turnIndex, "", "", "", 0L
@@ -763,9 +795,10 @@ class SyncEngine(
   }
 
   private fun persistLiveBody(): Boolean {
-    val flush = queuedFlush ?: return true
-    queuedFlush = null
+    val flush = lock.withLock { queuedFlush.also { queuedFlush = null } } ?: return true
     inTransaction {
+      // A stored line replaces live rows. A flush that reaches Room after it must not put live text back.
+      if (storedLineReady(flush.turnId, flush.conversationId)) return@inTransaction
       ensureConversation(flush.conversationId)
       ensureTurn(flush.turnId, flush.conversationId, flush.turnIndex, LiveTurnOutcome)
       flush.tail.blocks.forEachIndexed { index, block ->
@@ -842,8 +875,10 @@ class SyncEngine(
       host = endpoint
     ))
     mergeOutlineItems(job, job.turnId, parsed.items)
-    liveOutlineShape = job.outlineShape
-    liveOutlineTurnId = job.turnId
+    // An outline read queued before an epoch change does not stand for the new epoch.
+    lock.withLock {
+      if (latestPulse?.epoch == job.epoch) liveOutline = LiveOutlineRef(job.turnId, job.outlineShape)
+    }
   }
 
   /** The running item and each live card: id, kind, state, title and tool. Text and revisions are not part of it. */
@@ -872,14 +907,13 @@ class SyncEngine(
     val held = frozenTailBytes(turnId)
     val stored = parsed.items.sumOf { utf8Size(it.body.orEmpty()) }
     if (held > 0 && stored < held) {
-      val tries = (storedShortTries[turnId] ?: 0) + 1
-      storedShortTries[turnId] = tries
+      val tries = lock.withLock { ((storedShortTries[turnId] ?: 0) + 1).also { storedShortTries[turnId] = it } }
       if (tries < 2) return
       keepFrozenTail(turnId, job, parsed.etag)
       finishStoredTurn(turnId, job.conversationId)
       return
     }
-    storedShortTries.remove(turnId)
+    lock.withLock { storedShortTries.remove(turnId) }
     ensureConversation(job.conversationId)
     dao.deleteItemsForTurn(turnId)
     saveTurn(TurnRow(
@@ -902,14 +936,19 @@ class SyncEngine(
   }
 
   private fun finishStoredTurn(turnId: String, conversationId: String) {
-    if (awaitingStored[turnId]?.conversationId == conversationId) awaitingStored.remove(turnId)
-    if (watchingLive?.id == turnId && watchingLive?.conversationId == conversationId) watchingLive = null
+    lock.withLock {
+      if (awaitingStored[turnId]?.conversationId == conversationId) awaitingStored.remove(turnId)
+      storedShortTries.remove(turnId)
+      val watched = watchingLive
+      if (watched?.id == turnId && watched.conversationId == conversationId) watchingLive = null
+    }
   }
 
   private fun frozenBlocks(turnId: String): List<LiveTailBlock> {
-    if (queuedFlush?.turnId == turnId) return queuedFlush?.tail?.blocks.orEmpty()
-    if (heldTail.closedTurnId == turnId && heldTail.closedBlocks.isNotEmpty()) return heldTail.closedBlocks
-    if (heldTail.turnId == turnId) return heldTail.blocks
+    val (flush, tail) = lock.withLock { queuedFlush to heldTail }
+    if (flush?.turnId == turnId) return flush.tail.blocks
+    if (tail.closedTurnId == turnId && tail.closedBlocks.isNotEmpty()) return tail.closedBlocks
+    if (tail.turnId == turnId) return tail.blocks
     return emptyList()
   }
 

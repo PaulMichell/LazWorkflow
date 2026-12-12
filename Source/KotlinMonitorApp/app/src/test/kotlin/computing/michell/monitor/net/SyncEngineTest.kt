@@ -19,9 +19,12 @@ import computing.michell.monitor.data.host
 import computing.michell.monitor.data.item
 import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.data.turn
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -950,6 +953,122 @@ class SyncEngineTest {
       fixture.onPulse(closedJson, tail.apply(closedJson))
       assertTrue(fixture.awaitIdle())
       assertEquals("hello!", fixture.databaseItems("t-live").single().body)
+    }
+  }
+
+  /** Both lanes run at once: the pulse lane takes a thousand pulses while the catalogue lane reads outlines and stored
+      turns, and a second caller sends heartbeats. Lane faults are reported, not swallowed. */
+  @Test
+  fun aThousandPulsesWithOutlinesAndStoredTurnsSettleWithoutAFault() {
+    val turnTotal = 100
+    val pulsesPerTurn = 10
+    val stored = AtomicInteger()
+    val outlineReads = AtomicInteger()
+    val storedReads = AtomicInteger()
+    fun shortStored(index: Int) = index % 10 == 3
+    fun answer(index: Int) = if (shortStored(index)) "s" else "stored answer $index"
+    fun toolOutput(index: Int) = if (shortStored(index)) "t" else "tool output $index"
+    fun storedTurn(index: Int): String {
+      val answerBody = answer(index)
+      val toolBody = toolOutput(index)
+      return """{"id":"t$index","etag":"s$index","live":false,"mode":"build","prompt":"ask $index","created_at":"2026-11-24T10:15:02.120Z","error":"","items":[""" +
+        """{"id":"i$index","kind":"answer","state":"done","rev":100,"bytes":${answerBody.length},"body":${js(answerBody)}},""" +
+        """{"id":"i$index-tool","kind":"tool","state":"done","rev":100,"bytes":${toolBody.length},"body":${js(toolBody)}}]}"""
+    }
+    val dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+        val path = url.encodedPath
+        val done = stored.get()
+        return when {
+          path == "/v4/conversations/c1/turns" -> {
+            val from = url.queryParameter("from")?.toIntOrNull() ?: 0
+            val turns = (from until done).joinToString(",") { storedTurn(it) }
+            MockResponse().setBody("""{"id":"c1","etag":"c$done","from":$from,"turns":[$turns],"next":null}""")
+          }
+          path.startsWith("/v4/turns/t") -> {
+            val index = path.removePrefix("/v4/turns/t").toIntOrNull() ?: -1
+            if (url.queryParameter("bodies") == "0") {
+              outlineReads.incrementAndGet()
+              MockResponse().setBody(
+                """{"id":"t$index","etag":"","live":true,"prompt":"ask $index","items":[""" +
+                  """{"id":"i$index","kind":"answer","state":"running","rev":1,"bytes":0},""" +
+                  """{"id":"i$index-tool","kind":"tool","state":"done","rev":1,"bytes":0}]}"""
+              )
+            } else {
+              storedReads.incrementAndGet()
+              if (index in 0 until done) MockResponse().setBody(storedTurn(index)) else MockResponse().setResponseCode(404)
+            }
+          }
+          path.startsWith("/v4/items/") -> MockResponse().setResponseCode(404)
+          else -> MockResponse().setBody("[]")
+        }
+      }
+    }
+    val faults = ConcurrentLinkedQueue<Throwable>()
+    withEngine(scriptHost(), dispatcher = dispatcher, retryClock = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }) { fixture, _ ->
+      fixture.engine.onLaneFault = { faults += it }
+      val tail = LiveTail()
+      var rev = 0L
+      var epoch = "e1"
+      val cursor = AtomicReference(epoch to rev)
+      val stop = AtomicBoolean()
+      val beats = Thread {
+        while (!stop.get()) {
+          val (beatEpoch, beatRev) = cursor.get()
+          fixture.engine.onHeartbeat(beatEpoch, beatRev)
+          Thread.sleep(1)
+        }
+      }.apply { start() }
+      fun pulse(live: String): String {
+        rev += 1
+        cursor.set(epoch to rev)
+        val done = stored.get()
+        return """{"epoch":"$epoch","rev":$rev,"server_time":"2026-11-24T10:15:02.120Z","status":{"busy":true},""" +
+          """"conversation":{"id":"c1","title":"Chat","etag":"c$done","turn_count":$done},"live":$live,""" +
+          """"plan":{"path":"","etag":"","running":false,"item":""},"lists":{"conversations":"lc","plans":"lp","tasks":"lt"},"approval":null}"""
+      }
+      try {
+        for (index in 0 until turnTotal) {
+          stored.set(index)
+          if (index == turnTotal / 2) epoch = "e2"
+          for (step in 0 until pulsesPerTurn) {
+            val text = "w".repeat(step + 1)
+            val answerItem = """{"id":"i$index","kind":"answer","state":"running","revision":${step + 1},"bytes":${text.length},"start":0,"text":"$text","gap":true,"more":false}"""
+            // From the sixth pulse a tool card joins the turn, so the card shape changes and the outline is read again.
+            val toolItem = if (step < 5) "" else
+              """,{"id":"i$index-tool","kind":"tool","state":"done","revision":1,"bytes":4,"start":0,"text":"tool","gap":true,"more":false}"""
+            val live = """{"turn_id":"t$index","turn_index":$index,"rev":${step + 1},""" +
+              """"item":{"id":"i$index","kind":"answer","state":"running","rev":${step + 1},"bytes":${text.length}},"items":[$answerItem$toolItem]}"""
+            val json = pulse(live)
+            fixture.onPulse(json, tail.apply(json))
+            if (rev % 25L == 0L) Thread.sleep(1)
+          }
+        }
+        stored.set(turnTotal)
+        repeat(3) {
+          val json = pulse("null")
+          fixture.onPulse(json, tail.apply(json))
+          assertTrue(fixture.awaitIdle(30_000))
+        }
+      } finally {
+        stop.set(true)
+        beats.join(2_000)
+      }
+      assertTrue(fixture.awaitIdle(30_000))
+      faults.firstOrNull()?.let { throw AssertionError("A lane swallowed an exception.", it) }
+      assertTrue(outlineReads.get() > turnTotal)
+      assertTrue(storedReads.get() > 0)
+      val dao = fixture.database.monitor()
+      val turns = dao.turns("c1").sortedBy { it.index }
+      assertEquals((0 until turnTotal).map { "t$it" }, turns.map { it.id })
+      assertTrue(turns.none { it.outcome == LiveTurnOutcome })
+      assertEquals(turnTotal, dao.conversations().single().turnCount)
+      for (index in 0 until turnTotal) {
+        assertEquals("s$index", turns[index].etag)
+        if (shortStored(index)) continue
+        assertEquals(listOf(answer(index), toolOutput(index)), dao.items("t$index").sortedBy { it.ordinal }.map { it.body })
+      }
     }
   }
 
