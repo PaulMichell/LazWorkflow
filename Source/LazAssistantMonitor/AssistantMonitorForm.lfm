@@ -208,6 +208,18 @@ object AssistantMonitorForm: TAssistantMonitorForm
     Top = 149
     Left = 40
   end
+  object FeedbackLabel: TLabel
+    Left = 12
+    Height = 24
+    Top = 370
+    Width = 696
+    Align = alTop
+    BorderSpacing.Left = 12
+    BorderSpacing.Right = 12
+    BorderSpacing.Top = 6
+    Caption = ''
+    WordWrap = True
+  end
   object LinkLabel: TLabel
     Left = 12
     Height = 36

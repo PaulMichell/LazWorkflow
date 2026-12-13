@@ -12,7 +12,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, FileUtil, AssistantTestIDEHost, WorkflowSettings, AssistantMonitorForm;
+  Interfaces, Forms, Classes, SysUtils, FileUtil, AssistantTestIDEHost, WorkflowSettings, AssistantMonitorForm,
+  AssistantMonitorPair, AssistantMonitorPulse;
 
 Var
   FailCount: Integer;
@@ -157,11 +158,72 @@ Begin
     End;
 End;
 
+Type
+  TFeedbackForm = Class(TAssistantMonitorForm)
+  Public
+    FailGeneration: Boolean;
+    Function ListenerRunning: Boolean; Override;
+    Function GeneratePairCode(Out Code: String): Boolean; Override;
+  End;
+
+Function TFeedbackForm.ListenerRunning: Boolean;
+Begin
+  Result := True;
+End;
+
+Function TFeedbackForm.GeneratePairCode(Out Code: String): Boolean;
+Begin
+  Code := '';
+  Result := Not FailGeneration And Inherited GeneratePairCode(Code);
+End;
+
+Procedure TestPairFeedback;
+Var
+  Form: TFeedbackForm;
+  Feedback, Status, Code: String;
+Begin
+  BeginMonitorPairFixture(True);
+  Try
+    Form := TFeedbackForm.Create(Nil);
+    Try
+      Status := Form.StatusMemo.Text;
+      Form.FailGeneration := True;
+      Form.PairAction.Execute;
+      Feedback := Form.FeedbackLabel.Caption;
+      Check('generation failure is visible', Pos('Could not generate', Feedback) = 1);
+      NoteMonitorPulseAnswered('192.0.2.1', 'test', 100);
+      Form.StatusTimerTimer(Nil);
+      Check('first client shown', Pos('192.0.2.1', Form.LinkLabel.Caption) > 0);
+      NoteMonitorPulseAnswered('192.0.2.2', 'test', 200);
+      Form.StatusTimerTimer(Nil);
+      Check('second client shown', Pos('192.0.2.2', Form.LinkLabel.Caption) > 0);
+      Check('failure persists across refresh', Form.FeedbackLabel.Caption = Feedback);
+      Check('listener status stays independent', Form.StatusMemo.Text = Status);
+      Form.FailGeneration := False;
+      Form.PairAction.Execute;
+      Feedback := Form.FeedbackLabel.Caption;
+      Code := Form.PairCodeEdit.Text;
+      Check('retry replaces failure', Pos('Pairing code ready', Feedback) = 1);
+      Check('generated code shown', (Code <> '') And (Code = MonitorPairCodeText));
+      Form.StatusTimerTimer(Nil);
+      Form.StatusTimerTimer(Nil);
+      Check('success survives refresh', (Form.FeedbackLabel.Caption = Feedback) And (Form.PairCodeEdit.Text = Code));
+      ExpireMonitorPairCode;
+      Form.StatusTimerTimer(Nil);
+      Check('expired code no longer advertised', (Form.FeedbackLabel.Caption = '') And (Form.PairCodeEdit.Text <> Code));
+    Finally
+      Form.Free;
+    End;
+  Finally
+    EndMonitorPairFixture;
+  End;
+End;
+
 Procedure TestStreamedFields;
 Const
-  Kept: Array[0..6] Of String = (
+  Kept: Array[0..7] Of String = (
     'AddressEdit', 'PortEdit', 'PairCodeEdit', 'RequirePairCodeCheck', 'RemoteApprovalCheck',
-    'EndpointLabel', 'FingerprintLabel');
+    'EndpointLabel', 'FingerprintLabel', 'FeedbackLabel');
 Var
   Root, TempRoot: String;
   Fields, Objects, Streamed: TStringList;
@@ -178,7 +240,8 @@ Begin
   Form := Nil;
   TempRoot := '';
   Try
-    TempRoot := GetTempFileName(GetTempDir, 'monitor-form-');
+    ForceDirectories(IncludeTrailingPathDelimiter(Root) + 'Temporary');
+    TempRoot := GetTempFileName(IncludeTrailingPathDelimiter(Root) + 'Temporary', 'monitor-form-');
     DeleteFile(TempRoot);
     If Not CreateDir(TempRoot) Then
       Raise Exception.Create('Could not create the settings directory.');
@@ -202,6 +265,7 @@ Begin
       (Pos('Seconds since frame', Form.StatusMemo.Text) = 0));
     Check('pairing code control is present', Form.PairCodeEdit.Text <> '');
     Check('pairing code is not required by default', Not Form.RequirePairCodeCheck.Checked);
+    TestPairFeedback;
   Finally
     Form.Free;
     SetWorkflowSettingsDirectory('');

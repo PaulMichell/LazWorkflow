@@ -48,6 +48,7 @@ Type
     EndpointLabel: TLabel;
     FingerprintLabel: TLabel;
     StatusMemo: TMemo;
+    FeedbackLabel: TLabel;
     LinkLabel: TLabel;
     StatusTimer: TTimer;
     PairCodeEdit: TEdit;
@@ -67,7 +68,8 @@ Type
   Private
     { True while LoadFields fills the controls. Control events do not save then. }
     FieldsLoading, PairCodeRequired: Boolean;
-    SettingsError: String;
+    SettingsError, LastStatus: String;
+    PairCodeReady: Boolean;
     { The link totals at the previous timer tick. }
     LinkSample: TMonitorLinkCounters;
     Procedure LoadFields;
@@ -81,6 +83,7 @@ Type
     Procedure RefreshLinkFigures;
   Protected
     Function ListenerRunning: Boolean; Virtual;
+    Function GeneratePairCode(Out Code: String): Boolean; Virtual;
     Function StartListener(Out ErrorText: String): Boolean; Virtual;
     Procedure StopListener; Virtual;
     Function ConfirmUnsaved(Const ErrorText: String): TModalResult; Virtual;
@@ -272,29 +275,41 @@ End;
 
 Procedure TAssistantMonitorForm.RefreshState;
 Var
-  Status, Fingerprint, FingerprintError: String;
+  Status, Fingerprint, FingerprintError, NewCaption, PairText: String;
   Running: Boolean;
 Begin
   Running := ListenerRunning;
   EnableAction.Enabled := Not Running;
   DisableAction.Enabled := Running;
   PairAction.Enabled := Running;
+  PairText := '';
+  If Running And PairCodeRequired Then
+    PairText := MonitorPairCodeText;
+  If PairCodeReady And (PairText = '') Then
+    Begin
+      PairCodeReady := False;
+      FeedbackLabel.Caption := '';
+    End;
   If Not PairCodeRequired Then
-    PairCodeEdit.Text := 'No pairing code is required. Any phone that reaches this endpoint can pair.'
-  Else If Running And (MonitorPairCodeText <> '') Then
-    PairCodeEdit.Text := MonitorPairCodeText
-  Else
-    PairCodeEdit.Text := 'Generate a pairing code, then enter it on the phone. Codes expire after two minutes.';
+    PairText := 'No pairing code is required. Any phone that reaches this endpoint can pair.'
+  Else If PairText = '' Then
+    PairText := 'Generate a pairing code, then enter it on the phone. Codes expire after two minutes.';
+  If PairCodeEdit.Text <> PairText Then
+    PairCodeEdit.Text := PairText;
   AddressEdit.Enabled := Not Running;
   PortEdit.Enabled := Not Running;
   BindAllCheck.Enabled := Not Running;
-  EndpointLabel.Caption := EndpointCaption;
+  NewCaption := EndpointCaption;
+  If EndpointLabel.Caption <> NewCaption Then
+    EndpointLabel.Caption := NewCaption;
   If MonitorHostFingerprint(Fingerprint, FingerprintError) Then
-    FingerprintLabel.Caption := 'Fingerprint  ' + MonitorFingerprintText(Fingerprint)
+    NewCaption := 'Fingerprint  ' + MonitorFingerprintText(Fingerprint)
   Else If FingerprintError <> '' Then
-    FingerprintLabel.Caption := 'Fingerprint  ' + FingerprintError
+    NewCaption := 'Fingerprint  ' + FingerprintError
   Else
-    FingerprintLabel.Caption := 'Fingerprint';
+    NewCaption := 'Fingerprint';
+  If FingerprintLabel.Caption <> NewCaption Then
+    FingerprintLabel.Caption := NewCaption;
   If Running Then
     Status := 'Listener listening' + LineEnding + 'Bound ' + MonitorHttpsAddress + ' port ' + IntToStr(MonitorHttpsPort)
   Else
@@ -307,22 +322,33 @@ Begin
 End;
 
 Procedure TAssistantMonitorForm.ShowStatus(Const Status: String);
+Var
+  NewStatus: String;
 Begin
   If SettingsError <> '' Then
-    StatusMemo.Text := SettingsError + LineEnding + Status
+    NewStatus := SettingsError + LineEnding + Status
   Else
-    StatusMemo.Text := Status;
+    NewStatus := Status;
+  { The native memo can normalise line endings. Compare the supplied text. }
+  If LastStatus <> NewStatus Then
+    Begin
+      StatusMemo.Text := NewStatus;
+      LastStatus := NewStatus;
+    End;
 End;
 
 Procedure TAssistantMonitorForm.RefreshLinkFigures;
 Var
   Latest: TMonitorLinkCounters;
+  NewCaption: String;
 Begin
   Latest := MonitorLinkCounters;
   If ListenerRunning Then
-    LinkLabel.Caption := MonitorLinkCaption(Latest, MonitorLinkRates(LinkSample, Latest), MonitorSlotSilenceMs)
+    NewCaption := MonitorLinkCaption(Latest, MonitorLinkRates(LinkSample, Latest), MonitorSlotSilenceMs)
   Else
-    LinkLabel.Caption := 'Client  none connected' + LineEnding + 'Listener stopped.';
+    NewCaption := 'Client  none connected' + LineEnding + 'Listener stopped.';
+  If LinkLabel.Caption <> NewCaption Then
+    LinkLabel.Caption := NewCaption;
   LinkSample := Latest;
 End;
 
@@ -449,23 +475,30 @@ Begin
   RefreshState;
 End;
 
+Function TAssistantMonitorForm.GeneratePairCode(Out Code: String): Boolean;
+Begin
+  Result := IssueMonitorPairCode(Code);
+End;
+
 Procedure TAssistantMonitorForm.PairActionExecute(Sender: TObject);
 Var
   Code: String;
 Begin
   If Not ListenerRunning Then
     Exit;
+  PairCodeReady := False;
   If Not PairCodeRequired Then
     Begin
-      PairCodeEdit.Text := 'No pairing code is required. Any phone that reaches this endpoint can pair.';
+      FeedbackLabel.Caption := '';
       Exit;
     End;
-  If Not IssueMonitorPairCode(Code) Then
+  If Not GeneratePairCode(Code) Then
     Begin
-      ShowStatus('Could not generate a pairing code.');
+      FeedbackLabel.Caption := 'Could not generate a pairing code. Try again.';
       Exit;
     End;
+  PairCodeReady := True;
   PairCodeEdit.Text := Code;
-  ShowStatus('Pairing code ready. It expires in two minutes.');
+  FeedbackLabel.Caption := 'Pairing code ready. It expires in two minutes.';
 End;
 End.
