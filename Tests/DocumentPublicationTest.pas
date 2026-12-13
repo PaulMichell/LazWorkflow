@@ -11,7 +11,7 @@ Program DocumentPublicationTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Classes, SysUtils, AssistantTestIDEHost, WorkflowSettings,
-  WorkflowEvents, SafeFileAccess, AssistantMarkdownDisk, AssistantMarkdownForm, AssistantWorkTarget, AssistantPlan, GitService;
+  WorkflowEvents, SafeFileAccess, FileFailureFixtures, AssistantMarkdownDisk, AssistantMarkdownForm, AssistantWorkTarget, AssistantPlan, GitService;
 
 Type
   TObserver = Class(TInterfacedObject, IMarkdownDocumentChanged, IGitRepositoryChanged)
@@ -112,8 +112,18 @@ Begin
         On E: EWriteError Do
           Check(Pos('short write', E.Message) > 0, 'editor short write');
       End;
-      Check(Editor.Dirty And (Editor.SourceMemo.Lines[0] = 'after') And (ReadMarkdownBytes(Path) = Marker + 'before'#10), 'draft and disk intact');
+      Check(Editor.Dirty And (Editor.SourceMemo.Lines[0] = 'after') And FixtureIntact(Path, Marker + 'before'#10), 'draft and disk intact');
       Check((Observer.Saves = 0) And (Observer.Changes = BeforeChanges), 'no editor notification');
+      SaveFailure := sfReplace;
+      Try
+        Editor.SaveActionExecute(Nil);
+        Raise Exception.Create('expected editor replacement failure');
+      Except
+        On E: EWriteError Do
+          Check(Pos('replacement failure', E.Message) > 0, 'editor replacement failure');
+      End;
+      Check(Editor.Dirty And (Observer.Saves = 0) And (Observer.Changes = BeforeChanges) And
+        FixtureIntact(Path, Marker + 'before'#10), 'replacement preserves editor state and disk');
       SaveFailure := sfNone;
       Editor.SaveActionExecute(Nil);
       Check(Not Editor.Dirty And (Observer.Saves = 1), 'editor retry publishes once');
@@ -125,17 +135,21 @@ Begin
     Path := Root + 'plan.md';
     Seed(Original);
     BeforeChanges := Observer.Changes;
+    SaveFailure := sfReplace;
+    Check(Not WriteMarkdownFile(Path, 'other', Resolved, ErrorText) And (Pos('replacement failure', ErrorText) > 0) And
+      FixtureIntact(Path, Original), 'plan replacement fails without changing bytes');
+    SaveFailure := sfWrite;
     Check(Not WriteMarkdownFile(Path, 'other', Resolved, ErrorText), 'plan rewrite fails');
     Check(Not ReplaceInMarkdownFile(Path, 'First', 'Next', False, Resolved, ErrorText, Replacements) And (Replacements = 0), 'no replacements');
     Check(Not SetPlanSectionBlocked(Path, 1, 'review', StoredAction, ErrorText) And (StoredAction = ''), 'no stored action');
     Check(Not SetPlanSectionStatus(Path, 1, pssInProgress, ErrorText) And (Pos('short write', ErrorText) > 0), 'status short write');
-    Check((ReadMarkdownBytes(Path) = Original) And (Observer.Saves = 1) And (Observer.Changes = BeforeChanges), 'plan unchanged and silent');
+    Check(FixtureIntact(Path, Original) And (Observer.Saves = 1) And (Observer.Changes = BeforeChanges), 'plan unchanged and silent');
     SaveFailure := sfNone;
     Check(SetPlanSectionStatus(Path, 1, pssInProgress, ErrorText), 'status retry');
     Check((Observer.Saves = 2) And (Observer.Changes = BeforeChanges + 1) And
       (ReadMarkdownBytes(Path) = '## Tasks'#13#10'### First'#13#10'Status: in progress'#13#10), 'plan published once with CRLF');
     Check(WriteMarkdownFile(Path, Original, Resolved, ErrorText) And (Observer.Saves = 3) And
-      (ReadMarkdownBytes(Path) = Original), 'rewrite retry publishes once');
+      FixtureIntact(Path, Original), 'rewrite retry publishes once');
     Check(ReplaceInMarkdownFile(Path, 'First', 'Next', False, Resolved, ErrorText, Replacements) And
       (Replacements = 1) And (Observer.Saves = 4) And (Pos('### Next', ReadMarkdownBytes(Path)) > 0), 'replacement retry publishes once');
     Check(SetPlanSectionBlocked(Path, 1, 'review', StoredAction, ErrorText) And (StoredAction = 'review') And
@@ -150,7 +164,10 @@ Begin
       Lines.Add('before');
       Lines.Add('after' + #$C3#$A9);
       Check(Not Git.SaveIgnoreFile(Lines) And (Pos('short write', Git.LastError) > 0), 'ignore short write');
-      Check((Observer.TreeChanges = 0) And (ReadMarkdownBytes(Path) = 'before'#10), 'ignore unchanged and silent');
+      Check((Observer.TreeChanges = 0) And FixtureIntact(Path, 'before'#10), 'ignore unchanged and silent');
+      SaveFailure := sfReplace;
+      Check(Not Git.SaveIgnoreFile(Lines) And (Observer.TreeChanges = 0) And
+        FixtureIntact(Path, 'before'#10), 'ignore replacement failure preserves disk without notification');
       SaveFailure := sfNone;
       Check(Git.SaveIgnoreFile(Lines) And (Observer.TreeChanges = 1) And
         (ReadMarkdownBytes(Path) = 'before'#10'after'#$C3#$A9#10), 'ignore retry publishes once with LF');

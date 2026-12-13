@@ -15,7 +15,9 @@ Uses
   {$IFDEF WINDOWS}
   Windows, Process,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, LazFileUtils, fpjson, jsonparser, AssistantConversation, AssistantClaudeClient,
+  Interfaces,
+  {$IFDEF TEST_PRIVATE_SAVE}AssistantTestIDEHost, SafeFileAccess, FileFailureFixtures, WorkflowSettings,{$ENDIF}
+  Classes, SysUtils, LazFileUtils, fpjson, jsonparser, AssistantConversation, AssistantClaudeClient,
   AssistantClaudeStream, AssistantClaudeInput,
   AssistantImages, ClaudeCaptureSupport, ProcessSession, AssistantEvents;
 
@@ -686,13 +688,54 @@ Begin
   Check('a 200-call turn folds quickly', GetTickCount64 - Started < 2000);
 End;
 
+{$IFDEF TEST_PRIVATE_SAVE}
+Procedure CheckSessionFailures;
+Var
+  Identifier: TGUID;
+  Directory, Store, PreviousDirectory: String;
+  Original: RawByteString;
+  Failure: TSaveFailure;
+Begin
+  CreateGUID(Identifier);
+  Directory := ExpandFileName('Temporary' + PathDelim + GUIDToString(Identifier));
+  ForceDirectories(Directory);
+  PreviousDirectory := WorkflowSettingsDirectory;
+  SetWorkflowSettingsDirectory(Directory);
+  Store := Directory + PathDelim + 'sessions.json';
+  Try
+    Check('seed session store', SaveClaudeSession(Store, 'first', 'original'));
+    Original := FixtureBytes(Store);
+    For Failure := sfWrite To sfReplace Do
+      Begin
+        SaveFailure := Failure;
+        Try
+          If SaveClaudeSession(Store, 'second', 'new') Then
+            Raise Exception.Create('Expected session failure ' + IntToStr(Ord(Failure)));
+        Finally
+          SaveFailure := sfNone;
+        End;
+        If Not FixtureIntact(Store, Original) Then
+          Raise Exception.Create('Session store changed or temporary file leaked');
+        WriteLn('PASS session ', Failure);
+      End;
+    Check('session retry preserves both keys', SaveClaudeSession(Store, 'second', 'new') And
+      (LoadClaudeSession(Store, 'first') = 'original') And (LoadClaudeSession(Store, 'second') = 'new'));
+  Finally
+    SetWorkflowSettingsDirectory(PreviousDirectory);
+    SysUtils.DeleteFile(Store);
+    RemoveDir(Directory);
+  End;
+End;
+{$ENDIF}
+
 { A conversation reopened after an IDE restart finds its Claude Code session again. }
 Procedure TestClaudeSessionStore;
 Var
   Store: String;
   I: Integer;
 Begin
-  Store := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-claude-store-' + IntToStr(GetProcessID) + '.json';
+  ForceDirectories('Temporary');
+  Store := ExpandFileName('Temporary' + PathDelim + 'lazarus-claude-store-' + IntToStr(GetProcessID) + '.json');
   DeleteFile(Store);
   Check('a missing store has no session', LoadClaudeSession(Store, 'conn|/work|t1') = '');
   Check('a session is saved', SaveClaudeSession(Store, 'conn|/work|t1', 'aaaa-1'));
@@ -932,6 +975,11 @@ Begin
       Sleep(60000);
       Halt(0);
     End;
+  {$ENDIF}
+  {$IFDEF TEST_PRIVATE_SAVE}
+  CheckSessionFailures;
+  If ParamStr(1) = '--file-failures' Then
+    Exit;
   {$ENDIF}
   Check('usage fixture records input tokens', ParseClaudeTurnResult(UsageFixture, Turn, ErrorText) And
     (Turn.InputTokens = 9));

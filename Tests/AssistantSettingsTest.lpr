@@ -1,6 +1,10 @@
 Program AssistantSettingsTest;
 {$mode objfpc}{$H+}
-Uses cthreads, Interfaces, Forms, Controls, Classes, SysUtils, StdCtrls, Graphics, ComCtrls, Menus,
+Uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Interfaces,
+  {$IFDEF TEST_PRIVATE_SAVE}FileFailureFixtures,{$ENDIF}
+  Forms, Controls, Classes, SysUtils, StdCtrls, Graphics, ComCtrls, Menus,
   LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, AssistantTestIDEHost, AssistantSettingsForm, AssistantConnections, AssistantCodexSettings, AssistantCodexProfile, AssistantConfig, AssistantClaudeClient, AssistantTestSettings, AssistantTestSettingsFrame;
 Const ModelList = '{"data":[{"model":"model-one","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]},{"model":"model-two","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]}';
 Var ConfigRoot: String;
@@ -27,7 +31,7 @@ Begin If Not OK Then Begin WriteLn('FAIL ', Name); Halt(1); End; WriteLn('ok   '
 Function CaptureFileName(Const Name: String): String;
 Begin
   Result := GetEnvironmentVariable('LAZ_TEST_OUTPUT_DIR');
-  If Result = '' Then Result := GetTempDir;
+  If Result = '' Then Result := ConfigRoot;
   Result := IncludeTrailingPathDelimiter(Result) + Name;
 End;
 Procedure CheckPlanRunEffort;
@@ -109,9 +113,25 @@ Var Frame: TCodexConnectionFrame; IDE: TIDE; Dialog, CancelledDialog: TAssistant
   ImageCheck: TCheckBox; KeptIndex: Integer;
 Begin
   Application.Initialize;
-  CreateGUID(Guid); ConfigRoot := GetTempDir + 'laz-settings-' + GUIDToString(Guid); ForceDirectories(ConfigRoot);
+  CreateGUID(Guid);
+  ConfigRoot := ExpandFileName('Temporary' + PathDelim + 'laz-settings-' + GUIDToString(Guid));
+  ForceDirectories(ConfigRoot);
   GetIDEConfigStorage := @MemoryConfig;
   SetWorkflowSettingsDirectory(ConfigRoot);
+  {$IFDEF TEST_PRIVATE_SAVE}
+  Try
+    CheckSettingsFailures;
+  Finally
+    DeleteFile(WorkflowSettingsPath);
+    DeleteFile(WorkflowSettingsPath + '.lock');
+  End;
+  If ParamStr(1) = '--file-failures' Then
+    Begin
+      SetWorkflowSettingsDirectory('');
+      RemoveDir(ConfigRoot);
+      Exit;
+    End;
+  {$ENDIF}
   WorkflowSpellConfig.SetStorageFileName(WorkflowSettingsPath);
   StoreDir := IncludeTrailingPathDelimiter(ConfigRoot) + '.assistant' + PathDelim;
   IDE := TIDE.Create(Nil); LazarusIDE := IDE;
@@ -362,5 +382,6 @@ Begin
       Check('Cancel retains the saved discovery cache', Store[0].CachedModelsJson = ModelList);
     Finally Store.Free; End;
   Finally Dialog.Free; LazarusIDE := Nil; IDE.Free; DeleteFile(WorkflowSettingsPath); DeleteFile(StoreDir + 'config.json');
+    DeleteFile(WorkflowSettingsPath + '.lock');
     RemoveDir(ExcludeTrailingPathDelimiter(StoreDir)); SetWorkflowSettingsDirectory(''); RemoveDir(ConfigRoot); End;
 End.

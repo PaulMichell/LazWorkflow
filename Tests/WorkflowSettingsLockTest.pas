@@ -6,11 +6,11 @@ Program WorkflowSettingsLockTest;
   {$LONGSTRINGS ON}
 {$ENDIF}
 
-{ Run with instantfpc -B -dTEST_PRIVATE_SAVE and the workflow common and LazUtils unit paths. }
+{ Run with instantfpc -B -dTEST_PRIVATE_SAVE and the Tests/, workflow common and LazUtils unit paths. }
 
 Uses
   {$IFDEF UNIX}cthreads, BaseUnix, Unix,{$ENDIF}
-  Classes, SysUtils, Process, fpjson, SafeFileAccess, WorkflowSettings;
+  Classes, SysUtils, Process, fpjson, SafeFileAccess, WorkflowSettings, FileFailureFixtures;
 
 Procedure Check(Condition: Boolean; Const Description: String);
 Begin
@@ -32,6 +32,17 @@ Begin
   End;
 End;
 
+{ Signal only after a genuine failed lock attempt. The parent owns the
+  lock until both children have signalled. }
+Procedure SignalContention;
+Var
+  Marker: TFileStream;
+Begin
+  OnSettingsLockBusy := Nil;
+  Marker := TFileStream.Create(WorkflowSettingsPath + '.' + ParamStr(2), fmCreate);
+  Marker.Free;
+End;
+
 Procedure WriteSeries(Const SectionName: String);
 Var
   Section: TJSONObject;
@@ -41,7 +52,7 @@ Begin
   SetWorkflowSettingsDirectory(ParamStr(1));
   Section := TJSONObject.Create;
   Try
-    FileClose(FileCreate(WorkflowSettingsPath + '.' + SectionName));
+    OnSettingsLockBusy := @SignalContention;
     For Index := 1 To 30 Do
       Begin
         Section.Integers['revision'] := Index;
@@ -92,6 +103,7 @@ Begin
   Second := TProcess.Create(Nil);
   Section := TJSONObject.Create(['value', 1]);
   Try
+    CheckSettingsFailures;
     Check(WriteWorkflowSection('seed', Section, ErrorText), 'initial write');
     SaveFailure := sfWrite;
     Try
@@ -118,10 +130,9 @@ Begin
       Started := GetTickCount64;
       While Not (FileExists(Path + '.first') And FileExists(Path + '.second')) Do
         Begin
-          Check(GetTickCount64 - Started < 1500, 'writers did not start');
+          Check(GetTickCount64 - Started < 1500, 'both writers must encounter the held lock');
           Sleep(10);
         End;
-      Sleep(75);
       Check(First.Running And Second.Running And (ReadBytes(Path) = Original), 'writers bypassed lock');
     Finally
       {$IFDEF UNIX}

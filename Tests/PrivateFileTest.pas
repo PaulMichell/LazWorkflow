@@ -66,6 +66,40 @@ Begin
     End;
 End;
 
+{$IFDEF UNIX}
+Procedure CheckPermissions;
+Var
+  Info: Stat;
+  OriginalMode: Integer;
+  Lines: TStringList;
+Begin
+  Check(fpChmod(Path, &640) = 0, 'set fixture permissions');
+  Check(fpStat(Path, Info) = 0, 'stat fixture');
+  OriginalMode := Info.st_mode And &777;
+  Lines := TStringList.Create;
+  Try
+    Lines.Add('replacement');
+    LastRequestedMode := -1;
+    SaveDocumentLines(Path, Lines);
+    Check(LastRequestedMode = OriginalMode, 'document must request original permissions');
+    Check((fpStat(Path, Info) = 0) And ((Info.st_mode And &777) = OriginalMode), 'document permissions changed');
+    LastRequestedMode := -1;
+    Check(SavePrivateFile(Path, 'private', FailureText), 'replace private file');
+    Check(LastRequestedMode = &600, 'private file must request owner-only mode');
+    WriteLn('PASS original document mode and private mode 0600 requested');
+    If OriginalMode <> &640 Then
+      WriteLn('SKIP on-disk mode enforcement unavailable on this filesystem')
+    Else
+      Begin
+        Check((fpStat(Path, Info) = 0) And ((Info.st_mode And &777) = &600), 'private permissions widened');
+        WriteLn('PASS document mode 0640 and private mode 0600 on disk');
+      End;
+  Finally
+    Lines.Free;
+  End;
+End;
+{$ENDIF}
+
 Begin
   Check(CreateGUID(Identifier) = 0, 'GUID');
   Directory := 'Temporary' + DirectorySeparator + GUIDToString(Identifier);
@@ -85,6 +119,9 @@ Begin
     SaveFailure := sfNone;
     Check(SavePrivateFile(Path, 'body', FailureText, 'header'), 'replace ' + FailureText);
     Check(ReadBytes = 'headerbody', 'replacement bytes');
+    {$IFDEF UNIX}
+    CheckPermissions;
+    {$ENDIF}
     For Index := 1 To 20 Do
       Begin
         First := TWriter.Create(True);

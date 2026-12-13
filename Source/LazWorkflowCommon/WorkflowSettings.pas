@@ -19,6 +19,11 @@ Const
 Function IsRejectedSettingsFileName(Const FileName: String): Boolean;
 { Deletes obsolete settings files in the current directory. Does not read them. }
 Procedure RemoveObsoleteSettingsFiles;
+{$IFDEF TEST_PRIVATE_SAVE}
+Var
+  OnSettingsLockBusy: Procedure;
+{$ENDIF}
+
 Procedure SetWorkflowSettingsDirectory(Const ConfigDirectory: String);
 Function WorkflowSettingsDirectory: String;
 Function WorkflowSettingsPath: String;
@@ -192,6 +197,10 @@ Begin
   Lines := TStringList.Create;
   Try
     Try
+      {$IFDEF TEST_PRIVATE_SAVE}
+      If SaveFailure = sfRead Then
+        Raise EReadError.Create('Injected settings read failure');
+      {$ENDIF}
       Lines.LoadFromFile(Path);
     Except
       On E: Exception Do
@@ -318,6 +327,10 @@ Begin
         ErrorText := 'Workflow settings "' + Path + '" are busy. Wait for the other save to finish and retry.';
         Exit;
       End;
+    {$IFDEF TEST_PRIVATE_SAVE}
+    If Assigned(OnSettingsLockBusy) Then
+      OnSettingsLockBusy;
+    {$ENDIF}
     Sleep(20);
   Until False;
   ErrorText := 'Cannot lock workflow settings "' + Path + '". ' + SysErrorMessage(FailureCode);

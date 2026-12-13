@@ -46,9 +46,13 @@ Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String;
 
 {$IFDEF TEST_PRIVATE_SAVE}
 Type
-  TSaveFailure = (sfNone, sfWrite, sfClose, sfReplace);
+  TSaveFailure = (sfNone, sfRead, sfWrite, sfClose, sfReplace);
 Var
   SaveFailure: TSaveFailure;
+  {$IFDEF UNIX}
+ThreadVar
+  LastRequestedMode: Integer;
+  {$ENDIF}
 {$ENDIF}
 
 /// Install a complete sibling file atomically, respecting overwrite permission.
@@ -588,10 +592,20 @@ Begin
   {$ENDIF}
 End;
 
+{$IFDEF UNIX}
+Function ApplyFileMode(Const Path: String; Mode: TMode): Boolean;
+Begin
+  {$IFDEF TEST_PRIVATE_SAVE}
+  LastRequestedMode := Mode;
+  {$ENDIF}
+  Result := fpChmod(Path, Mode) = 0;
+End;
+{$ENDIF}
+
 Function ProtectOwnerOnly(Const Path: String; Mode: Integer): Boolean;
 Begin
   {$IFDEF UNIX}
-  Result := fpChmod(Path, TMode(Mode)) = 0;
+  Result := ApplyFileMode(Path, TMode(Mode));
   {$ELSE}
   Result := True;
   {$ENDIF}
@@ -730,7 +744,7 @@ Begin
     End;
   {$IFDEF UNIX}
   Info := Default(Stat);
-  If (Not OwnerOnly) And (fpStat(DestinationPath, Info) = 0) And (fpChmod(SourcePath, Info.st_mode And &777) <> 0) Then
+  If (Not OwnerOnly) And (fpStat(DestinationPath, Info) = 0) And (Not ApplyFileMode(SourcePath, Info.st_mode And &777)) Then
     Begin
       ErrorText := SysErrorMessage(fpGetErrno);
       Exit;
