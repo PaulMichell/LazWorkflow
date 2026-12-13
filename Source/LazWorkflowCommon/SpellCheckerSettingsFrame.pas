@@ -28,13 +28,18 @@ Type
     Procedure EngineComboChange(Sender: TObject);
     Procedure LocateButtonClick(Sender: TObject);
   Private
+    Discovery: TThread;
     EnginesFilled: Boolean;
+    Procedure DiscoveryCompleted(Sender: TObject);
     Procedure FillLanguageCombo(Const Selected: String);
     Procedure UpdatePreviewStatus;
     Procedure EnsureEngineItems;
     Procedure SelectEngineKind(Kind: TSpellEngineKind);
     Function SelectedEngineKind: TSpellEngineKind;
+  Protected
+    Function AspellCommand: String; Virtual;
   Public
+    Destructor Destroy; Override;
     Procedure LoadFromConfig;
     Procedure SaveToConfig;
     Procedure OptionsFromControls(Dest: TSpellCheckerOptions);
@@ -46,7 +51,74 @@ Implementation
 {$R *.lfm}
 
 Uses
-  LazFileUtils, LazUTF8, SpellCheckerConfig, SpellEngineHunspell, SpellEngineAspell;
+  LazFileUtils, LazUTF8, SpellCheckerConfig, SpellEngineHunspell, SpellEngineAspell, Process, ProcessSession, WorkflowLog;
+
+Type
+  TSettingsDiscovery = Class(TAspellDiscovery)
+  Protected
+    Procedure PrepareChild(Child: TProcess); Override;
+    Procedure StopChild(Child: TProcess); Override;
+  End;
+
+Procedure TSettingsDiscovery.PrepareChild(Child: TProcess);
+Begin
+  Inherited PrepareChild(Child);
+  StartInOwnSession(Child);
+End;
+
+Procedure TSettingsDiscovery.StopChild(Child: TProcess);
+Begin
+  TerminateSession(Child);
+End;
+
+Destructor TSpellCheckerSettingsFrame.Destroy;
+Begin
+  FreeAndNil(Discovery);
+  Inherited Destroy;
+End;
+
+Function TSpellCheckerSettingsFrame.AspellCommand: String;
+Begin
+  Result := 'aspell';
+End;
+
+Procedure TSpellCheckerSettingsFrame.DiscoveryCompleted(Sender: TObject);
+Var
+  Worker: TAspellDiscovery;
+  Index, PreviousIndex: Integer;
+  PreviousText, Detail: String;
+Begin
+  If (Sender <> Discovery) Or (csDestroying In ComponentState) Then
+    Exit;
+  Worker := TAspellDiscovery(Sender);
+  If Worker.ErrorMessage <> '' Then
+    Begin
+      Detail := 'Aspell discovery failed. ' + Worker.ErrorMessage;
+      WorkflowLogger.Warning('Spell', Detail);
+    End
+  Else If Worker.Names.Count = 0 Then
+    Detail := 'Aspell returned no dictionaries'
+  Else
+    Begin
+      Detail := Format('Aspell found %d dictionaries', [Worker.Names.Count]);
+      PreviousIndex := LanguageCombo.ItemIndex;
+      PreviousText := LanguageCombo.Text;
+      Worker.Names.Sort;
+      LanguageCombo.Items.BeginUpdate;
+      Try
+        For Index := 0 To Worker.Names.Count - 1 Do
+          LanguageCombo.Items.Add(Worker.Names[Index] + ' (' + SpellEngineKindToText(sekAspell) + ')');
+      Finally
+        LanguageCombo.Items.EndUpdate;
+      End;
+      LanguageCombo.ItemIndex := PreviousIndex;
+      If PreviousIndex < 0 Then
+        LanguageCombo.Text := PreviousText;
+    End;
+  LanguageCombo.Hint := Detail;
+  If SelectedEngineKind = sekAspell Then
+    StatusLabel.Caption := Detail;
+End;
 
 Procedure TSpellCheckerSettingsFrame.FillLanguageCombo(Const Selected: String);
 Var
@@ -54,13 +126,17 @@ Var
   Index: Integer;
   LabelText: String;
 Begin
+  FreeAndNil(Discovery);
+  LanguageCombo.Hint := 'Looking for Aspell dictionaries…';
+  LanguageCombo.ShowHint := True;
+  Discovery := TSettingsDiscovery.Create(@DiscoveryCompleted, AspellCommand);
   LanguageCombo.Items.BeginUpdate;
   Try
     LanguageCombo.Items.Clear;
     LanguageCombo.Items.Add('(default)');
     If Assigned(WorkflowSpellConfig) Then
       Begin
-        WorkflowSpellConfig.DiscoverLanguages(Languages);
+        WorkflowSpellConfig.DiscoverLanguages(Languages, False);
         For Index := 0 To High(Languages) Do
           Begin
             LabelText := Languages[Index].Code + ' (' + SpellEngineKindToText(Languages[Index].SourceKind) + ')';

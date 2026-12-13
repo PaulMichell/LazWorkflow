@@ -10,7 +10,7 @@ Unit SpellEngineAspell;
 Interface
 
 Uses
-  Classes, SysUtils, SpellEngine;
+  Classes, SysUtils, Process, SpellEngine;
 
 Type
   TAspellEngine = Class(TSpellEngine)
@@ -38,12 +38,38 @@ Type
 /// Program Files Aspell install. Other hosts return false.
 Function FindProgramAspellLibrary(Out FullName: String): Boolean;
 Function FindAspellLibrary(Out FullName: String): Boolean;
+Type
+  TAspellDiscovery = Class(TThread)
+  Private
+    CommandName: String;
+    TimeLimit: Cardinal;
+    Completed: TNotifyEvent;
+    FNames: TStringList;
+    FErrorMessage: String;
+    Procedure Deliver;
+    Procedure ReadCommand;
+  Protected
+    Procedure PrepareChild(Child: TProcess); Virtual;
+    Procedure StopChild(Child: TProcess); Virtual;
+    Procedure Execute; Override;
+  Public
+    /// The requester owns this worker and frees it on the main thread.
+    Constructor Create(Handler: TNotifyEvent; Const Executable: String = 'aspell'; TimeoutMS: Cardinal = 5000);
+    Destructor Destroy; Override;
+    Property Names: TStringList Read FNames;
+    Property ErrorMessage: String Read FErrorMessage;
+  End;
+
+/// Compatibility entry point for synchronous callers.
 Procedure ListAspellLanguages(List: TStrings);
 
 Implementation
 
 Uses
-  DynLibs, Process, LazFileUtils, LazUTF8, SpellCheckerOptions;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  DynLibs, Pipes, LazFileUtils, LazUTF8, SpellCheckerOptions;
+
+{ Aspell library bindings. }
 
 Type
   TAspellNewConfig = Function: Pointer; CDecl;
@@ -204,32 +230,17 @@ Begin
   Finally LeaveCriticalSection(BindingLock); End;
 End;
 
-Procedure ListAspellLanguages(List: TStrings);
+Procedure AppendAspellLanguages(List: TStrings; Const OutputText: String);
 Var
-  Proc: TProcess;
-  OutputText, ErrorText, Line: String;
-  ExitCode: Integer;
   Lines: TStringList;
   Index: Integer;
+  Line: String;
 Begin
-  If Not Assigned(List) Then
-    Exit;
-  Proc := TProcess.Create(Nil);
   Lines := TStringList.Create;
   Try
-    Proc.Executable := 'aspell';
-    Proc.Parameters.Add('dump');
-    Proc.Parameters.Add('dicts');
-    Proc.Options := [poUsePipes, poNoConsole];
-    Try
-      If Proc.RunCommandLoop(OutputText, ErrorText, ExitCode) <> 0 Then
-        Exit;
-      If ExitCode <> 0 Then
-        Exit;
-    Except
-      Exit;
-    End;
     Lines.Text := OutputText;
+    If Lines.Count > 4096 Then
+      Raise EReadError.Create('Aspell returned more than 4096 lines');
     For Index := 0 To Lines.Count - 1 Do
       Begin
         Line := Trim(Lines[Index]);
@@ -238,7 +249,141 @@ Begin
       End;
   Finally
     Lines.Free;
-    Proc.Free;
+  End;
+End;
+
+Constructor TAspellDiscovery.Create(Handler: TNotifyEvent; Const Executable: String; TimeoutMS: Cardinal);
+Begin
+  CommandName := Executable;
+  TimeLimit := TimeoutMS;
+  Completed := Handler;
+  FNames := TStringList.Create;
+  FreeOnTerminate := False;
+  Inherited Create(False);
+End;
+
+Destructor TAspellDiscovery.Destroy;
+Begin
+  Completed := Nil;
+  Terminate;
+  WaitFor;
+  TThread.RemoveQueuedEvents(Self);
+  FreeAndNil(FNames);
+  Inherited Destroy;
+End;
+
+Procedure TAspellDiscovery.Deliver;
+Begin
+  If Not Terminated And Assigned(Completed) Then
+    Completed(Self);
+End;
+
+Procedure TAspellDiscovery.PrepareChild(Child: TProcess);
+Begin
+  Child.Options := [poUsePipes, poNoConsole];
+End;
+
+Procedure TAspellDiscovery.StopChild(Child: TProcess);
+Begin
+  {$IFDEF UNIX}
+  fpKill(Child.ProcessID, SIGKILL);
+  {$ELSE}
+  Child.Terminate(1);
+  {$ENDIF}
+  Child.WaitOnExit(500);
+End;
+
+Procedure TAspellDiscovery.ReadCommand;
+Var
+  Child: TProcess;
+  Started: QWord;
+  OutputText, Diagnostics: String;
+  Received, Running: Boolean;
+
+  Procedure Drain(Stream: TInputPipeStream; Var Data: String);
+  Var
+    Buffer: Array[0..8191] Of Char;
+    Count: Integer;
+    Chunk: String;
+  Begin
+    If Stream.NumBytesAvailable = 0 Then
+      Exit;
+    Count := Stream.Read(Buffer, SizeOf(Buffer));
+    If Count <= 0 Then
+      Exit;
+    Received := True;
+    If Length(Data) + Count > 1048576 Then
+      Raise EReadError.Create('Aspell output exceeded 1 MiB');
+    SetString(Chunk, PChar(@Buffer[0]), Count);
+    Data := Data + Chunk;
+  End;
+
+Begin
+  If Terminated Then
+    Exit;
+  Started := GetTickCount64;
+  Child := TProcess.Create(Nil);
+  Try
+    Child.Executable := CommandName;
+    Child.Parameters.Add('dump');
+    Child.Parameters.Add('dicts');
+    PrepareChild(Child);
+    Child.Execute;
+    Try
+      Child.CloseInput;
+      Repeat
+        If Terminated Then
+          Exit;
+        If GetTickCount64 - Started >= TimeLimit Then
+          Raise EProcess.CreateFmt('Aspell discovery timed out after %d ms', [TimeLimit]);
+        Running := Child.Running;
+        Received := False;
+        Drain(Child.Output, OutputText);
+        Drain(Child.Stderr, Diagnostics);
+        If Running And Not Received Then
+          Sleep(5);
+      Until Not Running And Not Received;
+      If Child.ExitStatus <> 0 Then
+        Raise EProcess.CreateFmt('Aspell exited with code %d. %s', [Child.ExitCode, Copy(Trim(Diagnostics), 1, 256)]);
+      AppendAspellLanguages(FNames, OutputText);
+    Finally
+      If Child.Running Then
+        StopChild(Child);
+    End;
+  Finally
+    Child.Free;
+  End;
+End;
+
+Procedure TAspellDiscovery.Execute;
+Begin
+  Try
+    ReadCommand;
+  Except
+    On Error: Exception Do
+      Begin
+        FNames.Clear;
+        FErrorMessage := CommandName + ': ' + Error.Message;
+      End;
+  End;
+  If Not Terminated Then
+    Queue(@Deliver);
+End;
+
+Procedure ListAspellLanguages(List: TStrings);
+Var
+  Worker: TAspellDiscovery;
+Begin
+  If Not Assigned(List) Then
+    Exit;
+  Worker := TAspellDiscovery.Create(Nil);
+  Try
+    Worker.WaitFor;
+    If Worker.ErrorMessage <> '' Then
+      Raise EProcess.Create(Worker.ErrorMessage);
+    AppendAspellLanguages(List, Worker.Names.Text);
+  Finally
+    Worker.Free;
   End;
 End;
 

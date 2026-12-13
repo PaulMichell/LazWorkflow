@@ -63,7 +63,7 @@ Type
     Function GetSuggestions(Const WordText: String; MaxCount: Integer): TSpellStringArray;
     Function AddToPersonal(Const WordText: String): Boolean;
     Procedure IgnoreWord(Const WordText: String);
-    Procedure DiscoverLanguages(Out Languages: TSpellDiscoveredLanguageArray);
+    Procedure DiscoverLanguages(Out Languages: TSpellDiscoveredLanguageArray; IncludeAspell: Boolean = True);
     Function HunspellAvailable: Boolean;
     Function AspellAvailable: Boolean;
     Procedure RegisterChangedHandler(Handler: TNotifyEvent);
@@ -588,7 +588,7 @@ Begin
   NotifyChanged;
 End;
 
-Procedure TSpellCheckerConfig.DiscoverLanguages(Out Languages: TSpellDiscoveredLanguageArray);
+Procedure TSpellCheckerConfig.DiscoverLanguages(Out Languages: TSpellDiscoveredLanguageArray; IncludeAspell: Boolean);
 Var
   Names: TStringList;
   Procedure AppendKind(List: TStrings; Kind: TSpellEngineKind);
@@ -633,14 +633,17 @@ Begin
       On E: Exception Do
         WorkflowLogger.Warning('Spell', 'Hunspell language scan failed: ' + E.Message);
     End;
-    Names.Clear;
-    Try
-      ListAspellLanguages(Names);
-      AppendKind(Names, sekAspell);
-    Except
-      On E: Exception Do
-        WorkflowLogger.Warning('Spell', 'Aspell language scan failed: ' + E.Message);
-    End;
+    If IncludeAspell Then
+      Begin
+        Names.Clear;
+        Try
+          ListAspellLanguages(Names);
+          AppendKind(Names, sekAspell);
+        Except
+          On E: Exception Do
+            WorkflowLogger.Warning('Spell', 'Aspell language scan failed: ' + E.Message);
+        End;
+      End;
   Finally
     Names.Free;
   End;
