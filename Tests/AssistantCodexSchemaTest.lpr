@@ -2,7 +2,7 @@ Program AssistantCodexSchemaTest;
 {$mode objfpc}{$H+}
 
 Uses
-cthreads, SysUtils, fpjson, jsonparser, AssistantCodexSchema, AssistantCodexProfile,
+{$IFDEF UNIX}cthreads,{$ENDIF} SysUtils, fpjson, jsonparser, AssistantCodexSchema, AssistantCodexProfile,
 AssistantCodexQualification, AssistantCodexDiagnostics;
 Procedure Check(Const Name: String; Passed: Boolean);
 Begin
@@ -30,6 +30,9 @@ Begin
   End;
 End;
 
+Const
+  ToolReply = '{"anyOf":[{"properties":{"contentItems":{"type":"array"},"errorMessage":{"type":"string"}}}],' +
+    '"oneOf":[{"required":["contentItems"]},{"required":["errorMessage"]}]}';
 Var
 Evidence: TCodexCompatibility;
 Capability: TCodexCapability;
@@ -48,7 +51,11 @@ Begin
   Contract('recursive reference bounded', '{"$ref":"#"}', '"x"', True, False);
   Contract('union branch', '{"oneOf":[{"type":"string"},{"type":"number"}]}', 'true', True, False);
   Check('numeric extension versions', CompareCodexExtensionVersions('openai.chatgpt-26.1007.21434-linux-x64', 'openai.chatgpt-26.930.51102-linux-x64') > 0);
-  Check('missing custom executable preserved', ResolveCodexExecutable('/tmp/nonexistent-custom-codex') = '/tmp/nonexistent-custom-codex');
+  Contract('tool content reply', ToolReply, '{"contentItems":[]}', True, True);
+  Contract('conflicting tool replies', ToolReply, '{"contentItems":[],"errorMessage":"bad"}', True, False);
+  Contract('missing tool reply', ToolReply, '{}', True, False);
+  Contract('invalid tool content', ToolReply, '{"contentItems":1}', True, False);
+  Check('missing custom executable preserved', ResolveCodexExecutable('/tmp/nonexistent-custom-codex') = ExpandFileName('/tmp/nonexistent-custom-codex'));
   Check('diagnostics do not expose server secrets', Pos('secret-token', CodexRequestError('account/read', -32603, 'secret-token workspace routing discovery failed')) = 0);
   Evidence := Default(TCodexCompatibility);
   InspectCodexSchema('Tests/Fixtures/CodexSchema', Evidence);

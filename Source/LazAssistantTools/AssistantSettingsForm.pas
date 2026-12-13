@@ -228,6 +228,7 @@ Type
     Procedure SaveSkillModes;
     Procedure ShowConnectionKind(Const Backend: String);
     Procedure ApplyImageCapability(Item: TAssistantConnection);
+    Procedure CodexCapabilityChanged(Sender: TObject);
     Procedure SelectConnectionRow(Index: Integer);
     Procedure RefreshConnections;
     Procedure StoreConnection;
@@ -432,6 +433,22 @@ Begin
   UseConnectionButton.Enabled := Backend <> '';
 End;
 
+Procedure TAssistantSettingsForm.CodexCapabilityChanged(Sender: TObject);
+Var
+  Item: TAssistantConnection;
+Begin
+  If FLoading Or FApplyingConnection Or Not Assigned(Connections) Or (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then Exit;
+  Item := Connections[SelectedConnection];
+  If Item.Backend <> 'codex' Then Exit;
+  If ImageOutputCheck.Enabled Then Item.ImageOutput := ImageOutputCheck.Checked;
+  FLoading := True;
+  Try
+    ApplyImageCapability(Item);
+  Finally
+    FLoading := False;
+  End;
+End;
+
 Procedure TAssistantSettingsForm.ApplyImageCapability(Item: TAssistantConnection);
 Var
   CanDraw: Boolean;
@@ -448,7 +465,15 @@ Begin
       ImageModelLabel.Caption := 'Image model';
       Exit;
     End;
-  CanDraw := AssistantBackendCanDraw(Item.Backend, Item.Runtime);
+  If Item.Backend = 'codex' Then
+    CanDraw := AssistantBackendCanDraw(Item.Backend, Trim(CodexFrame.RuntimeEdit.Text), Connections.ProfileDir(Item), Trim(CodexFrame.ModelCombo.Text))
+  Else
+    CanDraw := AssistantBackendCanDraw(Item.Backend, Item.Runtime);
+  If Item.Backend = 'codex' Then
+    ImageOutputCheck.Hint := 'Allow approved project saves. Generation also requires access for the signed-in account and selected model.'
+  Else
+    ImageOutputCheck.Hint := 'The chat model is not the image model.';
+  ImageModelCombo.Hint := ImageOutputCheck.Hint;
   ImageOutputCheck.Enabled := CanDraw;
   ImageOutputCheck.Checked := Item.ImageOutput And CanDraw;
   ImageModelCombo.Items.BeginUpdate;
@@ -464,7 +489,12 @@ Begin
   End;
   ImageModelCombo.Text := Item.ImageModel;
   ImageModelCombo.Enabled := CanDraw And (Item.Backend <> 'codex');
-  If CanDraw Then
+  If Item.Backend = 'codex' Then
+    Begin
+      If CanDraw Then ImageModelLabel.Caption := 'Uses the current Codex model'
+      Else ImageModelLabel.Caption := 'Codex image output disabled or unverified';
+    End
+  Else If CanDraw Then
     ImageModelLabel.Caption := 'Image model'
   Else
     ImageModelLabel.Caption := 'This connection cannot draw.';
@@ -475,6 +505,8 @@ Var
   I, Selected: Integer;
 Begin
   Caption := 'Project Assistant Settings';
+  CodexFrame.OnCapabilityChange := @CodexCapabilityChanged;
+  CodexFrame.RuntimeEdit.OnExit := @CodexCapabilityChanged;
   SkillsGrid.ShowHint := True;
   SkillsGrid.ParentShowHint := False;
   SkillsGrid.Options := SkillsGrid.Options + [goCellHints];
@@ -738,7 +770,12 @@ Begin
   If Trim(ConnectionNameEdit.Text) <> '' Then
     Item.Name := Trim(ConnectionNameEdit.Text);
   { Capability only. The selected chat model is stored by the kind-specific block below. }
-  If Not AssistantBackendCanDraw(Item.Backend, Item.Runtime) Then
+  If Item.Backend = 'codex' Then
+    Begin
+      { Preserve the user's preference while detection is unavailable. Recheck it on each turn. }
+      If ImageOutputCheck.Enabled Then Item.ImageOutput := ImageOutputCheck.Checked;
+    End
+  Else If Not AssistantBackendCanDraw(Item.Backend, Item.Runtime) Then
     Item.ImageOutput := False
   Else
     Begin

@@ -80,7 +80,7 @@ Type
 Implementation
 
 Uses
-  SysUtils, Math, AssistantCapabilities, AssistantHarness, AssistantRecovery, AssistantRecap, AssistantToolWire;
+  SysUtils, Math, AssistantCapabilities, AssistantHarness, AssistantRecovery, AssistantRecap, AssistantToolWire, AssistantConnections;
 
 Type
   TRetryBudget = Class(TInterfacedObject, IAssistantRetryBudget)
@@ -325,7 +325,7 @@ Begin
     Offer := Options.Offer;
     Offer.Mode := Input.Mode;
     Offer.Scope := AssistantWriteScopeForMode(Input.Mode);
-    Offer.ImageOutput := Offer.ImageOutput And (Input.Mode <> amChat) And AssistantCapabilityDelivered(BackendId, acImageOutput);
+    Offer.ImageOutput := Offer.ImageOutput And AssistantTurnOffersImageOutput(Input.Mode, BackendId, Input.Model);
     Offer.Subagents := Offer.Subagents And AssistantCapabilityDelivered(BackendId, acSubagents);
     Names := TStringList.Create;
     Try
@@ -333,11 +333,12 @@ Begin
         ReadAssistantToolNames(Options.Catalogue, Names)
       Else
         CollectBrokerToolNames(Offer, Names);
+      Offer.ImageOutput := Offer.ImageOutput And (Names.IndexOf('write_image') >= 0);
       SetLength(Input.Tools, Names.Count);
       Count := 0;
       For Name In Names Do
         If FindAssistantToolSpec(Name, Spec) And ((Spec.Modes = []) Or AssistantToolInMode(Name, Input.Mode)) And
-          (Not Spec.Gated Or AssistantCapabilityDelivered(BackendId, Spec.Capability)) Then
+          CapabilityOffered(Spec, Offer) Then
           Begin
             Input.Tools[Count] := Spec;
             Inc(Count);
@@ -348,7 +349,7 @@ Begin
     End;
     WorkflowAssistantHarness.ClearTurnTodos;
     Input.Instructions := WorkflowAssistantHarness.BuildSystemPrompt(Input.Mode, Options.Skills, Store.ProjectRoot,
-      PlanFile, Offer.ImageOutput, Offer.Subagents, AssistantSkillBodyBudget(BackendId));
+      PlanFile, Offer.ImageOutput, Offer.Subagents, AssistantSkillBodyBudget(BackendId), BackendId);
     Launch(Options.Resume);
   Except
     On E: Exception Do

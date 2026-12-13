@@ -71,7 +71,8 @@ End;
 Function CodexSchemaAccepts(Document, Schema, Value: TJSONData; Outgoing: Boolean; Out ErrorText: String): Boolean;
 Var
   Visits: Integer;
-  Function Check(Node, Data: TJSONData; Depth: Integer; Const Path: String): Boolean;
+  Function Check(Node, Data: TJSONData; Depth: Integer; Const Path: String;
+    FieldsDescribed: Boolean = False): Boolean;
   Var
     Obj, Props: TJSONObject;
     Part, Child, Types, Required: TJSONData;
@@ -125,7 +126,10 @@ Var
         Matches := 0;
         SavedError := ErrorText;
         For I := 0 To Part.Count - 1 Do
-          If Check(Part.Items[I], Data, Depth + 1, Path) Then Inc(Matches);
+          { Codex describes tool replies in anyOf, then uses required-only
+            oneOf branches to enforce mutually exclusive payloads. }
+          If Check(Part.Items[I], Data, Depth + 1, Path,
+            (Name = 'oneOf') And Assigned(Obj.Find('anyOf')) And Outgoing) Then Inc(Matches);
         If ((Name = 'allOf') And (Matches <> Part.Count)) Or
           ((Name = 'anyOf') And (Matches = 0)) Or ((Name = 'oneOf') And (Matches <> 1)) Then
             Exit(Reject('no matching ' + Name + ' contract'));
@@ -163,6 +167,7 @@ Var
           End;
         If (Path = '$') And Not Assigned(Props) And Not Assigned(Obj.Find('oneOf')) And
           Not Assigned(Obj.Find('anyOf')) And Not Assigned(Obj.Find('allOf')) Then
+          If Not (FieldsDescribed And (Obj.Find('required') Is TJSONArray)) Then
             Exit(Reject('message properties are not described'));
         Required := Obj.Find('required');
         If Assigned(Required) And Outgoing Then

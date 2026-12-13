@@ -85,7 +85,16 @@ Var Root, Profile, Id, ErrorText, PolicyText, ToolsJson, Prompt: String; Guid: T
 Begin
   If ParamStr(1) = '--version' Then
     Begin
-      WriteLn('codex-cli 0.167.0-alpha.3.2');
+      WriteLn('codex-cli 0.177.4');
+      Halt;
+    End;
+  If (ParamStr(1) = 'features') And (ParamStr(2) = 'list') Then
+    Begin
+      WriteLn('defer_image_generation   stable   true');
+      If (StringReplace(ParamStr(4), '"', '', [rfReplaceAll]) = 'model=codex-model') And (ExtractFileName(GetEnvironmentVariable('CODEX_HOME')) = 'codex-draw') Then
+        WriteLn('image_generation   stable   true')
+      Else If StringReplace(ParamStr(4), '"', '', [rfReplaceAll]) = 'model=disabled' Then
+        WriteLn('image_generation   stable   false');
       Halt;
     End;
   TestConfigRoundTrip;
@@ -341,6 +350,31 @@ Begin
     Check('qualified parent offers PNG in writable modes', AssistantTurnOffersImageOutput(amBuild) And
       AssistantTurnOffersImageOutput(amDocument) And AssistantTurnOffersImageOutput(amPlan));
     Check('read-only modes omit PNG', Not AssistantTurnOffersImageOutput(amInspect) And Not AssistantTurnOffersImageOutput(amChat));
+    Prompt := CodexDeveloperInstructions(amPlan);
+    Check('Plan advertises a reservation and native generation together',
+      (Pos('write_image', BuildAssistantToolsJsonForMode(amPlan)) > 0) And (Pos('<image_output>', Prompt) > 0) And
+      (Pos('After approval, use native image generation once.', Prompt) > 0) And (Pos('cannot save generated images', Prompt) = 0));
+    Check('a changed model or backend cannot inherit the offer',
+      Not AssistantTurnOffersImageOutput(amPlan, 'codex', 'disabled') And Not AssistantTurnOffersImageOutput(amPlan, 'claude'));
+    With Store.AddStored('codex-other', 'Other Codex session', 'codex') Do
+      Begin
+        Runtime := Item.Runtime;
+        Model := Item.Model;
+        ImageOutput := True;
+      End;
+    Store.ActiveId := 'codex-other';
+    Check('another profile cannot inherit image output', Store.Save And Not AssistantTurnOffersImageOutput(amPlan) And
+      (Pos('write_image', BuildAssistantToolsJsonForMode(amPlan)) = 0) And (Pos('<image_output>', CodexDeveloperInstructions(amPlan)) = 0));
+    Store.ActiveId := Item.Id;
+    Check('returning to the qualified profile restores image output', Store.Save And AssistantTurnOffersImageOutput(amPlan));
+    Item.Model := 'missing-feature';
+    Check('missing feature is conservative', Store.Save And Not AssistantTurnOffersImageOutput(amPlan) And
+      (Pos('write_image', BuildAssistantToolsJsonForMode(amPlan)) = 0) And (Pos('write_image', CodexDeveloperInstructions(amPlan)) = 0));
+    Item.Model := 'codex-model';
+    Item.Runtime := '';
+    Check('clearing the executable removes the offer', Store.Save And Not AssistantTurnOffersImageOutput(amPlan));
+    Item.Runtime := ExpandFileName(ParamStr(0));
+    Check('restoring the executable restores the offer', Store.Save And AssistantTurnOffersImageOutput(amPlan));
     Check('child catalogue omits write_image', Pos('write_image', BuildAssistantToolsJsonForSession(amBuild, False, False)) = 0);
     Item.ImageOutput := False;
     Check('disabled Codex profile omits PNG', Store.Save And Not AssistantTurnOffersImageOutput(amBuild));

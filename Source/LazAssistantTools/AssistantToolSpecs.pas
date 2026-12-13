@@ -53,6 +53,7 @@ Type
 Function FindAssistantToolSpec(Const Name: String; Out Spec: TAssistantToolSpec): Boolean;
 Function AssistantToolNeedsIdeThread(Const Name: String): Boolean;
 Function AssistantToolInMode(Const Name: String; Mode: TAssistantMode): Boolean;
+Function CapabilityOffered(Const Spec: TAssistantToolSpec; Const Offer: TAssistantBrokerOffer): Boolean;
 Procedure CollectBrokerToolNames(Const Offer: TAssistantBrokerOffer; Names: TStrings);
 Function EmptyToolRenderNotes: TAssistantToolRenderNotes;
 

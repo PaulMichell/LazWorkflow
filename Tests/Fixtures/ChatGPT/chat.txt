@@ -11,4 +11,4 @@ Tagged for this mode. Follow it when the work matches this skill.
 
 OFFER SNAPSHOT SKILL BODY
 ----- end skill: offer-snapshot -----
-This model cannot write image files; say so, and do not invent a path or a PNG.
+This turn cannot save generated images in the project. Do not claim an image was saved or invent a file path.

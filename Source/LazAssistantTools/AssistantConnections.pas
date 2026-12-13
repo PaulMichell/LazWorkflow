@@ -76,7 +76,7 @@ Type
   End;
 
 /// Checks the qualified runtime for subscription profiles.
-Function AssistantBackendCanDraw(Const Backend: String; Const Runtime: String = ''): Boolean;
+Function AssistantBackendCanDraw(Const Backend: String; Const Runtime: String = ''; Const Home: String = ''; Const Model: String = ''): Boolean;
 /// Sets the Grok image model when drawing is turned on and none is stored.
 /// Does not copy the chat model. Other backends are left unchanged.
 Procedure ApplyImageOutputTurnedOn(Item: TAssistantConnection);
@@ -84,12 +84,12 @@ Procedure ApplyImageOutputTurnedOn(Item: TAssistantConnection);
 Function ActiveProfileImageOutput: Boolean;
 /// True for a Plan, Document, or Build turn whose active profile can generate images.
 /// Inspect and Chat never offer write_image.
-Function AssistantTurnOffersImageOutput(Mode: TAssistantMode): Boolean;
+Function AssistantTurnOffersImageOutput(Mode: TAssistantMode; Const BackendId: String = ''; Const Model: String = ''): Boolean;
 
 Type
   { Fields needed to call this profile's own image endpoint. Do not log KeyValue. }
   TAssistantProfileCall = Record
-    Backend, Runtime, Model, ApiBase, Preset, KeySource, KeyEnv, KeyValue: String;
+    Backend, Runtime, Model, ApiBase, Preset, KeySource, KeyEnv, KeyValue, CodexHome: String;
     ImageOutput: Boolean;
     ImageModel: String;
   End;
@@ -348,13 +348,16 @@ Begin
   Result := AssistantCapabilityDelivered(Backend, acContextCompaction);
 End;
 
-Function AssistantBackendCanDraw(Const Backend: String; Const Runtime: String): Boolean;
+Function AssistantBackendCanDraw(Const Backend: String; Const Runtime, Home, Model: String): Boolean;
 Var
-  VersionLine, ErrorText: String;
+  VersionLine, ErrorText, Executable: String;
 Begin
   If Backend = 'codex' Then
-    Exit((Runtime <> '') And ReadCodexVersion(ResolveCodexExecutable(Runtime), Nil, VersionLine, ErrorText) And
-      CodexVersionOffersImageGeneration(VersionLine));
+    Begin
+      If Runtime = '' Then Exit(False);
+      Executable := ResolveCodexExecutable(Runtime);
+      Exit(ReadCodexVersion(Executable, Nil, VersionLine, ErrorText) And CodexImageGenerationEnabled(Executable, VersionLine, Home, Model));
+    End;
   Result := AssistantCapabilityDelivered(Backend, acImageOutput);
 End;
 
@@ -372,6 +375,7 @@ Procedure ClearProfileCall(Out Profile: TAssistantProfileCall);
 Begin
   Profile.Backend := '';
   Profile.Runtime := '';
+  Profile.CodexHome := '';
   Profile.Model := '';
   Profile.ApiBase := '';
   Profile.Preset := '';
@@ -413,6 +417,11 @@ Begin
         If Obj.Get('id', '') <> ActiveId Then
           Continue;
         Profile.Backend := Obj.Get('backend', '');
+        If Profile.Backend = 'codex' Then
+          Begin
+            Profile.CodexHome := WorkflowSettingsDirectory + 'codex' + PathDelim + ActiveId;
+            If Not CodexProfilePathIsDerived(Profile.CodexHome) Then Exit(False);
+          End;
         Profile.Runtime := Obj.Get('runtime', '');
         Profile.Model := Obj.Get('model', '');
         Profile.ApiBase := Obj.Get('api_base', '');
@@ -455,15 +464,20 @@ Var
   Profile: TAssistantProfileCall;
 Begin
   If ReadActiveProfileCall(Profile) Then
-    Result := Profile.ImageOutput And AssistantBackendCanDraw(Profile.Backend, Profile.Runtime)
+    Result := Profile.ImageOutput And AssistantBackendCanDraw(Profile.Backend, Profile.Runtime, Profile.CodexHome, Profile.Model)
   Else
     Result := False;
 End;
 
-Function AssistantTurnOffersImageOutput(Mode: TAssistantMode): Boolean;
+Function AssistantTurnOffersImageOutput(Mode: TAssistantMode; Const BackendId, Model: String): Boolean;
+Var
+  Profile: TAssistantProfileCall;
 Begin
-  { Read the saved profile on each call. A model switch applies on the next turn. }
-  Result := (Mode In [amPlan, amDocument, amBuild]) And ActiveProfileImageOutput;
+  If Not (Mode In [amPlan, amDocument, amBuild]) Then Exit(False);
+  If BackendId = '' Then Exit(ActiveProfileImageOutput);
+  If Not ReadActiveProfileCall(Profile) Or (Profile.Backend <> BackendId) Or Not Profile.ImageOutput Then Exit(False);
+  If Model <> '' Then Profile.Model := Model;
+  Result := AssistantBackendCanDraw(BackendId, Profile.Runtime, Profile.CodexHome, Profile.Model);
 End;
 
 Constructor TAssistantConnections.Create(Const ConfigRoot: String);

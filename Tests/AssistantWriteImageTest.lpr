@@ -536,7 +536,10 @@ Begin
       (Not ToolAllowedInMode('write_image', amInspect)) And (Not ToolAllowedInMode('write_image', amChat)) And
       (Pos('"name":"write_image"', BuildAssistantToolsJsonForMode(amInspect)) = 0) And
       (Pos('"name":"write_image"', BuildAssistantToolsJsonForMode(amChat)) = 0));
-    Check('only the qualified Codex version offers generation',
+    Check('only explicitly qualified Codex versions are eligible for generation',
+      CodexVersionOffersImageGeneration('codex-cli 0.177.4') And
+      Not CodexVersionOffersImageGeneration('codex-cli 0.177.5') And
+      Not CodexVersionOffersImageGeneration('unknown') And
       CodexVersionOffersImageGeneration('codex-cli 0.167.0-alpha.3.2') And
       Not CodexVersionOffersImageGeneration('codex-cli 0.167.0-alpha.3.1'));
     Check('Codex approval names final PNG before generation',

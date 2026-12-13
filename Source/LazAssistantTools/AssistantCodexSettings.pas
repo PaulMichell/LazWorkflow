@@ -45,6 +45,7 @@ Type
     OpenedUrl, ModelsJson: String;
   Public
     Profile: String;
+    OnCapabilityChange: TNotifyEvent;
     Procedure LoadConnection(Const ProfileDir, Runtime, Model: String; Const Effort: String = ''; Const Approval: String = 'ask'; Const CachedModels: String = '');
     Procedure LoadModels(Const Value: String);
     Function ReasoningEffort: String;
@@ -266,6 +267,7 @@ Begin
       If FileIsExecutable(Dialog.FileName) Then
         Begin
           RuntimeEdit.Text := Dialog.FileName;
+          If Assigned(OnCapabilityChange) Then OnCapabilityChange(Self);
           ConnectionStatus.Caption := 'Executable selected. Check this connection to verify compatibility and sign-in.';
         End
       Else ConnectionStatus.Caption := 'The selected file is not executable. Select the Codex program.';
@@ -286,6 +288,7 @@ Begin
   Else
     Begin
       RuntimeEdit.Text := Found;
+      If Assigned(OnCapabilityChange) Then OnCapabilityChange(Self);
       ConnectionStatus.Caption := 'Installed executable detected. Check this connection to verify compatibility and sign-in.';
     End;
 End;
@@ -333,6 +336,7 @@ Var
   I, J: Integer;
   Previous, Value: String;
 Begin
+  If Assigned(OnCapabilityChange) Then OnCapabilityChange(Self);
   Previous := ReasoningEffort;
   EffortCombo.Items.Clear;
   EffortCombo.Items.Add('Model default');
@@ -473,6 +477,7 @@ Begin
   SignInButton.Enabled := True;
   CheckButton.Enabled := True;
   DeleteProfileButton.Enabled := CodexProfilePathIsDerived(Profile);
+  If Assigned(OnCapabilityChange) Then OnCapabilityChange(Self);
   If Value.ErrorText <> '' Then
     Begin
       ConnectionStatus.Caption := Value.ErrorText;
@@ -522,6 +527,7 @@ Begin
     ConnectionStatus.Caption := ErrorText
   Else
     ConnectionStatus.Caption := 'Profile directory deleted. The connection definition was kept.';
+  If Assigned(OnCapabilityChange) Then OnCapabilityChange(Self);
 End;
 
 Procedure TCodexConnectionFrame.LoadConnection(Const ProfileDir, Runtime, Model: String; Const Effort, Approval, CachedModels: String);

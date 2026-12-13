@@ -26,7 +26,8 @@ Function CompareCodexExtensionVersions(Const Left, Right: String): Integer;
 Implementation
 
 Uses
-  FileUtil, LazFileUtils, DirectoryListing, SafeFileAccess;
+  FileUtil, LazFileUtils, DirectoryListing, SafeFileAccess
+  {$IFDEF WINDOWS}, AssistantCodexQualification{$ENDIF};
 
 Procedure CodexProfileEnvironment(Const ProfileDir: String; Values: TStrings);
 Var
@@ -267,28 +268,54 @@ Begin
   Normal := NormalizedPath(Path);
   Result := (Pos('/ChatGPT.app/', Normal) > 0) Or (Pos('/ChatGPT Desktop.app/', Normal) > 0) Or
     (Pos('/OpenAI/Codex/bin/', Normal) > 0) Or (Pos('/chatgpt/resources/codex', Normal) > 0);
+  {$IFDEF WINDOWS}
+  Normal := LowerCase(Normal);
+  Result := Result Or (Pos('/windowsapps/openai.codex_', Normal) > 0) Or
+    (Pos('/node_modules/@openai/codex/node_modules/@openai/codex-win32-', Normal) > 0);
+  {$ENDIF}
 End;
 
 {$IFDEF WINDOWS}
 Function FindCodexInWindowsDesktop: String;
 Var
-  Root, Candidate: String;
+  Root, Candidate, BestVersion: String;
   Search: TDirectoryScan;
+  Procedure Consider(Const Path: String);
+  Var
+    Version, Reason: String;
+    Order: Integer;
+  Begin
+    If Not FileIsExecutable(Path) Or Not ReadCodexVersion(Path, Nil, Version, Reason) Or
+      (Version = 'unknown') Then Exit;
+    Order := CompareCodexExtensionVersions(Version, BestVersion);
+    If (BestVersion = '') Or (Order > 0) Or ((Order = 0) And
+      CodexVersionIsRelease(Version) And Not CodexVersionIsRelease(BestVersion)) Then
+      Begin
+        BestVersion := Version;
+        Result := Path;
+      End;
+  End;
 Begin
   Result := '';
+  BestVersion := '';
+  Candidate := FindDefaultExecutablePath('codex.exe');
+  If (Candidate <> '') And IsDesktopAppCodex(Candidate) Then Consider(Candidate);
+  { TProcess needs the native binary behind npm's .cmd and .ps1 shims. }
+  Root := GetEnvironmentVariable('APPDATA');
+  If Root <> '' Then
+    Consider(IncludeTrailingPathDelimiter(Root) + 'npm\node_modules\@openai\codex\node_modules\@openai\' +
+      {$IFDEF CPUAARCH64}'codex-win32-arm64\vendor\aarch64-pc-windows-msvc\bin\codex.exe'
+      {$ELSE}'codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'{$ENDIF});
   Root := GetEnvironmentVariable('LOCALAPPDATA');
   If Root = '' Then Exit;
   Root := IncludeTrailingPathDelimiter(Root) + 'OpenAI' + PathDelim + 'Codex' + PathDelim + 'bin' + PathDelim;
-  Candidate := Root + 'codex.exe';
-  If FileIsExecutable(Candidate) Then
-    Exit(Candidate);
+  Consider(Root + 'codex.exe');
   If StartDirectoryScan(Root + '*', faDirectory, Search) <> 0 Then Exit;
   Try
     Repeat
       If (Search.Name = '.') Or (Search.Name = '..') Then Continue;
       Candidate := Root + Search.Name + PathDelim + 'codex.exe';
-      If FileIsExecutable(Candidate) Then
-        Exit(Candidate);
+      Consider(Candidate);
     Until AdvanceDirectoryScan(Search) <> 0;
   Finally
     CloseDirectoryScan(Search);
@@ -396,7 +423,6 @@ Var
   Path, App: String;
 Begin
   Result := Trim(SavedPath);
-  App := FindCodexInDesktopApp;
   If Result = '' Then
     Exit(FindCodexExecutable);
   Path := ExpandFileName(Result);
@@ -404,6 +430,7 @@ Begin
     extension binary is still there. A missing custom executable stays an error. }
   If IsEditorExtensionCodex(Path) Or IsDesktopAppCodex(Path) Then
     Begin
+      App := FindCodexInDesktopApp;
       If App <> '' Then
         Exit(App);
       If FileIsExecutable(Path) Then

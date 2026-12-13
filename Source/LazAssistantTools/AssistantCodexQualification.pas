@@ -27,10 +27,12 @@ Type
 Const
   CodexCapabilityNames: Array[TCodexCapability] Of String =
     ('account', 'browser_login', 'device_login', 'models', 'ide_execution', 'steering', 'summary', 'images', 'usage');
-  CodexCompatibilityRevision = 1;
+  CodexCompatibilityRevision = 2;
 
-  /// Release shape is informational only. Prereleases are qualified by contract.
+/// Versions with a tested image item and reservation protocol.
 Function CodexVersionOffersImageGeneration(Const VersionLine: String): Boolean;
+/// Check the managed runtime feature separately from account eligibility and project permissions.
+Function CodexImageGenerationEnabled(Const Executable, VersionLine, Home, Model: String): Boolean;
 Function CodexVersionIsRelease(Const Line: String): Boolean;
 Function CodexVersionReportLine(Const Line: String): String;
 Function ReadCodexVersion(Const Executable: String; Environment: TStrings; Out VersionLine, ErrorText: String;
@@ -50,7 +52,7 @@ Implementation
 
 Uses
   Process, fpjson, jsonparser, sha1, FileUtil, LazFileUtils, DirectoryListing,
-  SafeFileAccess, ProcessSession, AssistantCodexSchema, AssistantCodexWire, AssistantCodexDiagnostics;
+  SafeFileAccess, ProcessSession, AssistantCodexSchema, AssistantCodexWire, AssistantCodexDiagnostics, AssistantCodexProfile;
 
 Const
   ProbeTimeoutMs = 15000;
@@ -532,7 +534,38 @@ End;
 
 Function CodexVersionOffersImageGeneration(Const VersionLine: String): Boolean;
 Begin
-  Result := VersionLine = 'codex-cli 0.167.0-alpha.3.2';
+  Result := (VersionLine = 'codex-cli 0.167.0-alpha.3.2') Or (VersionLine = 'codex-cli 0.177.4');
+End;
+
+Function CodexImageGenerationEnabled(Const Executable, VersionLine, Home, Model: String): Boolean;
+Var
+  Environment, Lines, Fields: TStringList;
+  Output, Problem, Line: String;
+Begin
+  Result := False;
+  If Not CodexVersionOffersImageGeneration(VersionLine) Then Exit;
+  { The original qualified build predates the stable feature listing. }
+  If VersionLine = 'codex-cli 0.167.0-alpha.3.2' Then Exit(True);
+  If (Home = '') Or (Trim(Model) = '') Then Exit;
+  Environment := TStringList.Create;
+  Lines := TStringList.Create;
+  Fields := TStringList.Create;
+  Try
+    CodexProfileEnvironment(Home, Environment);
+    If Not RunProbe(Executable, ['features', 'list', '-c', 'model="' + StringToJSONString(Model) + '"'], Environment, Output, Problem, Nil) Then Exit;
+    Lines.Text := Output;
+    For Line In Lines Do
+      Begin
+        Fields.Clear;
+        ExtractStrings([' ', #9], [], PChar(Line), Fields);
+        If (Fields.Count > 0) And (Fields[0] = 'image_generation') Then
+          Exit((Fields.Count = 3) And (Fields[1] = 'stable') And (Fields[2] = 'true'));
+      End;
+  Finally
+    Fields.Free;
+    Lines.Free;
+    Environment.Free;
+  End;
 End;
 
 Function CodexVersionIsRelease(Const Line: String): Boolean;

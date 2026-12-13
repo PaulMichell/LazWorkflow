@@ -554,9 +554,9 @@ Begin
     ImageOffered := False;
     For I := 0 To Data.Count - 1 Do
       If (Data.Items[I] Is TJSONObject) And (TJSONObject(Data.Items[I]).Get('name', '') = 'write_image') Then ImageOffered := True;
-    If ImageOffered And Not CodexVersionOffersImageGeneration(FCompatibility.Version) Then
+    If ImageOffered And Not CodexImageGenerationEnabled(FCompatibility.Executable, FCompatibility.Version, ImageHome, Model) Then
       Begin
-        Fail('The active Codex runtime has not been qualified for image generation.');
+        Fail('Image output is disabled or unverified for this Codex runtime and profile.');
         Exit;
       End;
     { Built-in actions have no write permission. Approvals must be serviced by

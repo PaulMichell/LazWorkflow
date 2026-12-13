@@ -49,7 +49,7 @@ Type
     { SkillBodyBudget limits the tagged skill bodies attached outside Chat (see AttachTaggedSkills). Chat has no
       read_skill, so its tagged bodies are always attached. }
     Function BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot, ActivePlanRel: String;
-      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True; SkillBodyBudget: Integer = 0): String;
+      IncludeImageOutput: Boolean = True; OfferSubagents: Boolean = True; SkillBodyBudget: Integer = 0; Const BackendId: String = ''): String;
     Procedure ClearTurnTodos;
     Function TodoCount: Integer;
     Function TodoItem(Index: Integer): TAssistantTodoItem;
@@ -77,6 +77,9 @@ Uses
   LazFileUtils, fpjson, jsonparser, WorkflowLog, LCLVersion, AssistantPlan,
   AssistantConnections, AssistantConfig, AssistantTools, AssistantCapabilities;
 
+Const
+  CodexImageRestriction = 'This turn cannot save generated images in the project. Do not claim an image was saved or invent a file path.';
+
 Function CodexDeveloperInstructions(Mode: TAssistantMode): String;
 Var
   Names: TStringList;
@@ -94,10 +97,8 @@ Begin
     If Assigned(WorkflowAssistantHarness) Then
       { ChatGPT cannot run a child. Do not name spawn_subagent in the instructions. }
       Begin
-          Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel, True, False);
-          If AssistantTurnOffersImageOutput(Mode) Then
-            Result := Result + LineEnding + 'For raster images, first reserve the destination with write_image. ' +
-              'After approval, use native image generation once. Use write_file for SVG.';
+          Result := WorkflowAssistantHarness.BuildSystemPrompt(Mode, Names, Root, PlanRel,
+            AssistantTurnOffersImageOutput(Mode, 'codex'), False, 0, 'codex');
         End;
   Finally
     Names.Free;
@@ -471,11 +472,16 @@ Begin
 End;
 
 Function TAssistantHarness.BuildSystemPrompt(Mode: TAssistantMode; SkillNames: TStrings; Const ProjectRoot,
-  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean; SkillBodyBudget: Integer): String;
+  ActivePlanRel: String; IncludeImageOutput, OfferSubagents: Boolean; SkillBodyBudget: Integer; Const BackendId: String): String;
 Var
   Parts, Names: TStringList;
-  Tagged: String;
+  Tagged, Overlay: String;
+  Profile: TAssistantProfileCall;
+  CodexTurn, ImageEnabled: Boolean;
 Begin
+  CodexTurn := (BackendId = 'codex') Or ((BackendId = '') And ReadActiveProfileCall(Profile) And (Profile.Backend = 'codex'));
+  ImageEnabled := IncludeImageOutput And (Mode In [amDocument, amPlan, amBuild]) And
+    ((BackendId <> '') Or AssistantTurnOffersImageOutput(Mode));
   Names := TStringList.Create;
   Try
     Names.CaseSensitive := False;
@@ -499,7 +505,9 @@ Begin
             'Answer the user directly. Do not claim you can read, search, or edit files.' + LineEnding +
             'If the question needs the Lazarus project, say they can switch to Inspect, Plan, or Build.' +
             LineEnding + LineEnding + Tagged;
-        If Not ActiveProfileImageOutput Then
+        If CodexTurn Then
+          Result := Result + LineEnding + CodexImageRestriction
+        Else If Not ActiveProfileImageOutput Then
           Result := Result + LineEnding + AssistantCannotWriteImagesLine;
         Exit;
       End;
@@ -511,9 +519,15 @@ Begin
       Parts.Add(BuildIdeFusion);
       Parts.Add(BuildCommunication);
       Parts.Add(BuildFormatting);
-      Parts.Add(BuildModeOverlay(Mode, ActivePlanRel, OfferSubagents));
-      { A subagent passes IncludeImageOutput false. It does not receive write_image. }
-      If IncludeImageOutput And AssistantTurnOffersImageOutput(Mode) Then
+      Overlay := BuildModeOverlay(Mode, ActivePlanRel, OfferSubagents);
+      If CodexTurn Then Overlay := StringReplace(Overlay, 'Images use `write_image`. Other documents', 'Documents', []);
+      Parts.Add(Overlay);
+      If CodexTurn And ImageEnabled Then
+        Parts.Add('<image_output>Reserve the project destination with write_image once. After approval, use native image generation once. ' +
+          'Report a saved file only after the IDE confirms the write. Use write_file for SVG.</image_output>')
+      Else If CodexTurn Then
+        Parts.Add(CodexImageRestriction)
+      Else If ImageEnabled Then
         Parts.Add(AssistantImageOutputPromptSection)
       Else If Not ActiveProfileImageOutput Then
         Parts.Add(AssistantCannotWriteImagesLine);

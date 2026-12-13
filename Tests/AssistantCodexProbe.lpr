@@ -55,7 +55,8 @@ Var
   Names, Skills: TStringList;
   Index: Integer;
   Spec: TAssistantToolSpec;
-  Connected, IncludeOutput: Boolean;
+  Connected: Boolean;
+  Offer: TAssistantBrokerOffer;
 
   Procedure Require(Condition: Boolean; Const Stage: String);
   Begin
@@ -83,20 +84,21 @@ Begin
   Require(ReadCodexVersion(Runtime, Nil, VersionLine, Problem), 'connection version');
   WriteLn('Executable: ', ExtractFileName(Runtime), ' model: ', Profile.Model, ' saved image output: ', Profile.ImageOutput);
   WriteLn('Saved runtime present: ', Trim(Profile.Runtime) <> '', ' resolved as saved: ', SameFileName(Runtime, Profile.Runtime));
-  WriteLn('Connections: ', VersionLine, ' can draw: ', AssistantBackendCanDraw(Profile.Backend, Profile.Runtime));
+  WriteLn('Connections: ', VersionLine, ' can draw: ', AssistantBackendCanDraw(Profile.Backend, Profile.Runtime, Home, Profile.Model));
   Names := TStringList.Create;
   Skills := TStringList.Create;
   Env := TStringList.Create;
   Client := TAssistantCodexClient.Create;
   Try
-    IncludeOutput := AssistantTurnOffersImageOutput(amPlan) And AssistantCapabilityDelivered('codex', acImageOutput);
-    Instructions := WorkflowAssistantHarness.BuildSystemPrompt(amPlan, Skills, Directory, '', IncludeOutput, False);
+    Offer := Default(TAssistantBrokerOffer);
+    Offer.ImageOutput := AssistantTurnOffersImageOutput(amPlan, 'codex', Profile.Model);
+    Instructions := WorkflowAssistantHarness.BuildSystemPrompt(amPlan, Skills, Directory, '', Offer.ImageOutput, False, 0, 'codex');
     ReadAssistantToolNames(BuildAssistantToolsJsonForMode(amPlan), Names);
-    WriteLn('Plan offer: ', AssistantTurnOffersImageOutput(amPlan), ' static: ', AssistantCapabilityDelivered('codex', acImageOutput),
-      ' negative instruction: ', Pos(AssistantCannotWriteImagesLine, Instructions) > 0, ' catalogue: ', Names.IndexOf('write_image') >= 0);
+    WriteLn('Plan offer: ', Offer.ImageOutput, ' image instructions: ', Pos('<image_output>', Instructions) > 0,
+      ' catalogue: ', Names.IndexOf('write_image') >= 0);
     For Index := Names.Count - 1 DownTo 0 Do
       If Not FindAssistantToolSpec(Names[Index], Spec) Or ((Spec.Modes <> []) And Not AssistantToolInMode(Names[Index], amPlan)) Or
-        (Spec.Gated And Not AssistantCapabilityDelivered('codex', Spec.Capability)) Then Names.Delete(Index);
+        Not CapabilityOffered(Spec, Offer) Then Names.Delete(Index);
     Catalogue := RenderAssistantToolNames(Names, twkOpenAI, False, EmptyToolRenderNotes);
     WriteLn('Dynamic tools: ', Names.Count, ' write_image: ', Names.IndexOf('write_image') >= 0);
     CodexProfileEnvironment(Home, Env);
