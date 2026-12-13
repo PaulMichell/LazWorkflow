@@ -691,6 +691,7 @@ Function TAssistantCodexRun.ServiceOneTool(Out Tool: TCodexToolRequest; Out Text
 Var
   ErrorText, Attachments, TargetIdentity, Destination, ApprovalSummary: String;
   Overwrite, PendingImage: Boolean;
+  Media: TTurnMedia;
   Index: Integer;
   ImageRefs: TAssistantImageRefArray;
 Begin
@@ -722,8 +723,11 @@ Begin
         OK := False;
         Text := ErrorText;
       End
-    Else If Assigned(TurnTools) Then
-      OK := TurnTools.Execute(FRunId, Tool.CallId, Tool.Tool, Tool.Arguments, Text)
+    Else If Assigned(TurnTools) And (Tool.Tool <> 'write_image') Then
+      Begin
+        OK := ExecuteTurnTool(TurnTools, FRunId, Tool.CallId, Tool.Tool, Tool.Arguments, Text, Media);
+        ImageRefs := Media.Refs;
+      End
     Else If (Tool.Tool = 'write_image') And PendingImage Then
       Text := 'The previous image request is still pending.'
     Else If (Tool.Tool = 'write_image') And Not CodexImageDestination(Tool.Arguments, Destination, ApprovalSummary, ErrorText, Overwrite) Then

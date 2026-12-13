@@ -70,7 +70,7 @@ Uses
   WorkflowLog, CanvasUtils, IDEMsgIntf, IDEExternToolIntf, SrcEditorIntf, AssistantPlan, AssistantPlanDocument,
   AssistantConversation, AssistantTools, AssistantService, AssistantConfig, AssistantSessionObserve,
   AssistantTrace, AssistantTurnFinish, AssistantRecovery, AssistantIDEWorkspace, AssistantToolBroker,
-  AssistantMarkdownForm, AssistantClaudeClient, AssistantWorkTarget, AssistantAcceptance, AssistantBuildJob,
+  AssistantMarkdownForm, AssistantCapabilities, AssistantWorkTarget, AssistantAcceptance, AssistantBuildJob,
   AssistantGit;
 
 Procedure Seam_ReviewPlanItemClick(Form: TProjectAssistantForm; Sender: TObject);
@@ -407,7 +407,7 @@ Begin
     Threshold := PlanContextThreshold;
     If FContextLimit > 0 Then
       Begin
-        If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
+        If AssistantTurnContinuity(FActiveBackend).ExportHistory And Assigned(AssistantClient) Then
           FContextUsed := AssistantClient.EstimatedPromptTokens;
         Pct := (FContextUsed * 100) Div FContextLimit;
         If Pct >= Threshold Then
@@ -417,7 +417,7 @@ Begin
                 { Compact this conversation and keep walking packages. Do not start a new chat yet. }
                 FContextWarnShown := False;
                 MaybeWarnHighContextUsage;
-                If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
+                If AssistantTurnContinuity(FActiveBackend).ExportHistory And Assigned(AssistantClient) Then
                   FContextUsed := AssistantClient.EstimatedPromptTokens;
                 Pct := (FContextUsed * 100) Div FContextLimit;
               End;
@@ -483,7 +483,7 @@ Begin
           ReleasePlanStallWatch;
           Exit;
         End;
-      If FSending Or FPlanStallRestarting Or FTransportWait Or FAutoRolloverInProgress Then
+      If FSending Or FPlanStallRestarting Or FAutoRolloverInProgress Then
         Exit;
       If Not PlanHasOpenItems Then
         Exit;
@@ -492,9 +492,7 @@ Begin
       { One second for the queued continuation to start. A lost queue is the stall. }
       If GetTickCount64 - FPlanStallArmedTick < 1000 Then
         Exit;
-      WaitMs := FReconnectIntervalMs;
-      If WaitMs = 0 Then
-        WaitMs := AssistantReconnectIntervalMs;
+      WaitMs := AssistantReconnectIntervalMs;
       WaitSeconds := WaitMs Div 1000;
       If Not FPlanStallNoted Then
         Begin
@@ -648,7 +646,7 @@ Begin
     SetAssistantPlanViewerQuiet(True);
     FPlanAgentPackagesDone := 0;
     FPlanAgentResumeIndex := -1;
-    FClaudePlanItem.SessionId := '';
+    PlanSessionKey := '';
     FPlanItemUsage := '';
     FLastTurnHadError := False;
     FPlanNewChatThisStep := False;
@@ -909,11 +907,11 @@ Begin
     ForceModeAndLock(amBuild);
     ShowChatSurfaceKeepMode;
     SetBuildStatusFeedback('Working on: ' + Title);
-    PrepareClaudePlanItemSession(FClaudePlanItem, ContinueSame, FPlanAgentRunning, (FActiveBackend = 'claude'));
+    If FPlanAgentRunning And (AssistantBackendContinuity(FActiveBackend) = acoRuntimeSession) And
+      ((Not ContinueSame) Or (PlanSessionKey = '')) Then PlanSessionKey := NewMonitorConversationId;
     SubmitUserText(Prompt, True);
     If Not FSending Then
       Begin
-        ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
         UnlockModeAfterSend;
         ClearBuildWorkTracking;
       End;
@@ -927,10 +925,10 @@ Begin
   With Form Do
     Begin
     Tools := '';
-    If (FActiveBackend = 'claude') Then
+    If (AssistantPromptDelivery(FActiveBackend) = apdPromptFile) Then
       Tools := ClaudeBuildToolsJson;
     Result := PlanWorkPrompt(PlanRel, SectionTitle, StatusText, SectionBody, ParentTitle, ContinueSameItem,
-      (FActiveBackend = 'claude'), Tools);
+      (AssistantPromptDelivery(FActiveBackend) = apdPromptFile), Tools);
     End;
 End;
 

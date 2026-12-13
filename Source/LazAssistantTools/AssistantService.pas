@@ -2198,6 +2198,7 @@ Begin
   TurnEvents := Events;
   TurnTools := Tools;
   TurnBudget := Value.RetryBudget;
+  If Value.Effort <> '' Then FReasoningEffort := Value.Effort;
   FActiveMode := Value.Mode;
   SetEndpoint('', Value.Model);
   FSystemPrompt := Value.Instructions;

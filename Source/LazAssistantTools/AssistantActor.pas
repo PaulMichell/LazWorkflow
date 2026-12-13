@@ -1360,6 +1360,7 @@ Var
   ToolOk: Boolean;
   ToolResult, ToolError, LocalFaultClass, LocalFaultMessage: String;
   ImageRefs: TAssistantImageRefArray;
+  Media: TTurnMedia;
 Begin
   { A raise escapes into CheckSynchronize and can Halt the IDE. }
   LocalFaulted := False;
@@ -1408,7 +1409,8 @@ Begin
                   ToolOk := Gateway.Check(Gateway.RunId, AssistantTarget.Identity, ToolError);
                   If ToolOk Then
                     Begin
-                      ToolOk := TurnTools.Execute(Gateway.RunId, FToolId, FName, FArgs, ToolResult);
+                      ToolOk := ExecuteTurnTool(TurnTools, Gateway.RunId, FToolId, FName, FArgs, ToolResult, Media);
+                      ImageRefs := Media.Refs;
                       If Not ToolOk Then ToolError := ToolResult;
                     End;
                 End
@@ -1582,6 +1584,7 @@ Var
   Mode: TAssistantMode;
   ToolDispatch: TIdeToolDispatch;
   ImageRefs: TAssistantImageRefArray;
+  Media: TTurnMedia;
   Handled, RemoteAllowed: Boolean;
   I, Base, Tries: Integer;
   SubagentSession: Boolean;
@@ -1685,7 +1688,8 @@ Begin
           End
         Else If Assigned(TurnTools) Then
           Begin
-            Ok := TurnTools.Execute(Gateway.RunId, Call.Id, Call.Name, Call.Arguments, ResultText);
+            Ok := ExecuteTurnTool(TurnTools, Gateway.RunId, Call.Id, Call.Name, Call.Arguments, ResultText, Media);
+            ImageRefs := Media.Refs;
             If Not Ok Then ErrorText := ResultText;
           End
         Else

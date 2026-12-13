@@ -13,14 +13,6 @@ Interface
 Uses
   AssistantCodexRun, AssistantTurnContracts, AssistantConversation, AssistantImages;
 
-Type
-  TChatGPTLaunch = Record
-    Prompt, Wire, ThreadPrompt, Instructions, ToolsJSON: String;
-    Function Prepare(Var Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Store: TAssistantConversationStore;
-      Const ModelName, SubmitText: String; Const Refs: TAssistantImageRefArray; Const LogFile, RunId: String; Out Failure: String): Boolean;
-    Function Restart(Var Worker: TAssistantCodexRun; Binding: TCodexThreadBinding; Const LogFile, RunId: String): Boolean;
-  End;
-
 /// The IDE supplies the trusted connection and target independently of model input.
 Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding);
 Procedure ReleaseChatGPTWorker(Var Worker: TAssistantCodexRun);
@@ -93,49 +85,6 @@ Begin
   End;
 End;
 
-Function TChatGPTLaunch.Prepare(Var Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Store: TAssistantConversationStore;
-  Const ModelName, SubmitText: String; Const Refs: TAssistantImageRefArray; Const LogFile, RunId: String; Out Failure: String): Boolean;
-Var
-  Recap, CurrentWire, InputJSON: String;
-  WireRefs: TAssistantImageRefArray;
-Begin
-  { Keep the full recovery input even when only the current message goes on the wire. }
-  AssistantBuildRecap(Store, Binding.ProjectRoot, ModelName, Refs, AssistantTurnContinuity('codex').ReattachImages,
-    AssistantImageMaxAttachments, Recap, WireRefs);
-  Prompt := AssistantRecapPrompt(Recap, SubmitText);
-  Wire := AssistantImageRefsToJson(WireRefs);
-  Instructions := Binding.Instructions;
-  ToolsJSON := Binding.ToolsJson;
-  ThreadPrompt := '';
-  If AssistantContinuityReusesRuntime('codex', Assigned(Worker) And Worker.CanContinue(Binding)) Then
-    Begin
-      CurrentWire := AssistantImageRefsToJson(Refs);
-      If Not CodexUserInputJson(Binding.ProjectRoot, SubmitText, CurrentWire, InputJSON, Failure) Then Exit(False);
-      If ContinueChatGPT(Worker, Binding, SubmitText, CurrentWire, LogFile, RunId) Then
-        Begin
-          ThreadPrompt := SubmitText;
-          Exit(True);
-        End;
-    End;
-  ReleaseChatGPTWorker(Worker);
-  Result := CodexUserInputJson(Binding.ProjectRoot, Prompt, Wire, InputJSON, Failure);
-End;
-
-Function TChatGPTLaunch.Restart(Var Worker: TAssistantCodexRun; Binding: TCodexThreadBinding; Const LogFile, RunId: String): Boolean;
-Begin
-  If ThreadPrompt <> '' Then
-    Result := ContinueChatGPT(Worker, Binding, ThreadPrompt, '', LogFile, RunId)
-  Else
-    Result := ContinueChatGPT(Worker, Binding, Prompt, Wire, LogFile, RunId);
-  If Result Then Exit;
-  ReleaseChatGPTWorker(Worker);
-  ThreadPrompt := '';
-  Binding.Instructions := Instructions;
-  Binding.ToolsJson := ToolsJSON;
-  Worker := StartChatGPT(Binding, Prompt, Wire, LogFile, RunId);
-  Result := True;
-End;
-
 Destructor TChatGPTTurn.Destroy;
 Begin
   FreeAndNil(PollTimer);
@@ -157,6 +106,7 @@ Begin
     (Value.RunId = '') Or (Value.ConversationId = '') Then
     Raise EAssistantTurnUnavailable.Create('ChatGPT connection or target unavailable.');
   Binding.ConversationId := Value.ConversationId;
+  If Value.Effort <> '' Then Binding.Effort := Value.Effort;
   Binding.Mode := Value.Mode;
   Binding.WriteScope := AssistantWriteScopeForMode(Value.Mode);
   Binding.Instructions := Value.Instructions;
@@ -167,6 +117,15 @@ Begin
       Binding.ToolsJson += RenderAssistantTool(Value.Tools[Index], twkOpenAI, False, EmptyToolRenderNotes);
     End;
   Binding.ToolsJson += ']';
+  If Value.PreferResume Then
+    Begin
+      ContinueThread := Assigned(Parked) And Parked.CanContinue(Binding);
+      If Not ContinueThread And (Value.FreshInput <> '') Then
+        Begin
+          Value.ModelInput := Value.FreshInput;
+          Value.Attachments := Value.FreshAttachments;
+        End;
+    End;
   Wire := AssistantImageRefsToJson(Value.Attachments);
   If Not CodexUserInputJson(Binding.ProjectRoot, Value.ModelInput, Wire, InputJSON, Failure) Then
     Raise EAssistantTurnUnavailable.Create(Failure);
@@ -182,7 +141,7 @@ Begin
       If Not Assigned(Parked) Or Not Parked.CanContinue(Binding) Then
         Raise EAssistantTurnUnavailable.Create('No compatible ChatGPT thread.');
       Parked.SetTurnChannels(Tools, Value.RetryBudget);
-      If Not ContinueChatGPT(Parked, Binding, Value.ModelInput, Wire, '', Value.RunId) Then
+      If Not ContinueChatGPT(Parked, Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId) Then
         Begin
           ReleaseChatGPTWorker(Parked);
           Raise EAssistantTurnUnavailable.Create('ChatGPT thread closed.');
@@ -193,7 +152,7 @@ Begin
   Else
     Begin
       ReleaseChatGPTWorker(Parked);
-      Worker := StartChatGPT(Binding, Value.ModelInput, Wire, '', Value.RunId, Tools, Value.RetryBudget);
+      Worker := StartChatGPT(Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId, Tools, Value.RetryBudget);
     End;
   ContentLength := 0;
   ThoughtLength := 0;
@@ -214,7 +173,7 @@ End;
 Procedure TChatGPTTurn.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
 Begin
   If (RunId <> ActiveId) Or Not Assigned(Worker) Then Raise EAssistantTurnUnavailable.Create('Inactive ChatGPT turn.');
-  If Not Worker.Steer(MessageText, AssistantImageRefsToJson(Attachments)) Then Raise EAssistantTurnUnavailable.Create(Worker.LastSteerError);
+  If Not Worker.Steer(AssistantImageModelText(MessageText, Length(Attachments)), AssistantImageRefsToJson(Attachments)) Then Raise EAssistantTurnUnavailable.Create(Worker.LastSteerError);
 End;
 
 Procedure TChatGPTTurn.Cancel(Const RunId: String);
@@ -247,6 +206,7 @@ Begin
       ContentLength := Length(State.Content);
       ThoughtLength := Length(State.Thinking);
       If Not Settled And Not State.Done Then Exit;
+      State.SessionMissing := Worker.ContinuationRejectedBeforeStart;
       If Settled And Not State.Done And (State.ErrorText = '') Then
         Begin
           ReleaseChatGPTWorker(Parked);

@@ -19,7 +19,7 @@ Uses
   IDEExternToolIntf, AssistantConversation, AssistantImages, AssistantPlan, AssistantEvents, AssistantTrace,
   AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantChatGPTTurn, AssistantClaudeClient, AssistantClaudeInput,
   AssistantToolBroker, AssistantMCPBridge, AssistantClaudeTurn,
-  AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
+  AssistantTurnContracts, AssistantTurnCoordinator, AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
   AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark;
 
 Type
@@ -208,73 +208,35 @@ Type
     FPublishModelList: Boolean;
     FPublishReasoningList: Boolean;
     FPublishPermissionsList: Boolean;
-    FCodexRuntime, FCodexModel, FCodexProfile, FCodexIdentity, FCodexEffort, FCodexApproval, FCodexModelsJson: String;
+    FCodexRuntime, FCodexModel, FCodexProfile, FCodexEffort, FCodexApproval, FCodexModelsJson: String;
     FActiveEffort, FActiveApproval: String;
-    FCodexRun: TAssistantCodexRun;
-    ClaudeRuntime: TClaudeRuntime;
-    Submission: TClaudeSubmission;
-    FPollingTurn: Boolean;
-    { Absolute events JSONL for the turn in flight. Codex and Claude reuse it on a transport retry. }
+    Coordinator: TAssistantTurnCoordinator;
+    TurnTarget, TurnConnection, ActiveRuntime, PlanSessionKey: String;
+    TurnResult: TAssistantTurnSnapshot;
     FTurnEventsFile: String;
-    FClaudeRuntime, FClaudeModel, FClaudeDirectory, FClaudeConnectionId: String;
-    FClaudeEffort: String;
-    FClaudeLaunchReady: Boolean;
-    FClaudeRetries: Integer;
-    { Plan-run session for the current item. A new item does not resume the conversation session. }
-    FClaudePlanItem: TClaudePlanItemSession;
-    { Last rate-limit report applied to the footer, and the finished turn's usage for the usage log. }
-    FClaudeRateLimitJson: String;
-    FClaudeUsageReported: Boolean;
-    FClaudeInputTokens, FClaudeOutputTokens, FClaudeCachedInputTokens: Int64;
-    FClaudeHasCached: Boolean;
+    FClaudeRuntime, FClaudeModel, FClaudeEffort, FClaudeRateLimitJson: String;
     FPublishedUsage: TAssistantTurnUsage;
     FPlanItemUsage: String;
-    FTransportWait: Boolean;
-    FTransportWaitStart, FTransportWaitMs: QWord;
-    FTransportBackend, FTransportConnectionId: String;
-    FReconnectIntervalMs, FCreditIntervalMs: QWord;
-    CodexLaunch: TChatGPTLaunch;
-    FCodexLaunchReady, FRetainCodexSession: Boolean;
-    { A Claude Code program kept after a successful turn, and since when it has waited for the next one. }
-    FRetainClaudeSession: Boolean;
-    FClaudeIdleSince: QWord;
-    { Shared by ChatGPT and Claude. }
     FIDEWorkspace: TAssistantIDEWorkspace;
     FToolBroker: TAssistantToolBroker;
     Procedure ConfigureClaudeConnection;
     Procedure LoadConnectionSettings;
     Procedure RecordCompletedUsage;
-    Function SubmitChatGPTMessage(Const DisplayText, ApiText: String): Boolean;
-    Function SubmitClaudeMessage(Const DisplayText, ApiText: String): Boolean;
+    Function StartInteractiveTurn(Const DisplayText, ModelInput: String; WithContext, Review: Boolean; Const Refs: TAssistantImageRefArray): Boolean;
+    Function SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Out Failure: String): Boolean;
+    Procedure TurnUpdated(Const Change: TAssistantTurnUpdate);
+    Procedure ReleaseTurn;
     Procedure BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
     Procedure NotePolledUsage(Const Usage: TAssistantTurnUsage);
     Function BeginTurnEventsFile: String;
-    Procedure PollTurn;
     Procedure ApplyTurnEvents(Const Events: TAssistantEventArray);
     Procedure ApplyClaudeRateLimit(Const RateLimitJson: String);
-    Function ClaudeSessionKey: String;
-    Function ClaudeRecapPrompt(Const SubmitText: String): String;
-    Procedure NoteClaudeKeySource(Const KeySource: String);
-    Procedure ReleaseCodexProcess;
-    Procedure ReleaseCodexRun;
     Function CodexIdentityBinding: TCodexThreadBinding;
-    Function CurrentCodexBinding: TCodexThreadBinding;
-    Procedure ReleaseClaudeProcess;
-    { Adds a message, with any pictures, to the running Claude turn. False when there is none to add it to. }
-    Function ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
-    { A steer the Claude or Codex run accepted. Those runs raise no steer event, so the card is added here. }
     Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
 
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
-    Function TryDeferDroppedTransport(Const Answer, ErrorText, Body: String): Boolean;
-    Procedure ClearTransportWait;
     Procedure AdoptRecoverySentence(Const Sentence: String);
     Procedure PostRecoverySentence(Const Sentence: String);
-    Function LaunchStoredCodexRun: Boolean;
-    Function LaunchStoredClaudeRun: Boolean;
-    Function LaunchStoredTransportRun: Boolean;
-    Procedure ResumeDroppedTransport;
-    Procedure PollTransportWait;
   Public
     ElapsedTimer: TTimer;
     FDisplayUser: String; { Current-turn user text shown in the Chat tab. }
@@ -481,7 +443,6 @@ Type
     Procedure ContinuePlanInNewChat(UsagePercent: Integer);
     Function PlanContextThreshold: Integer;
     Function PlanHasOpenItems: Boolean;
-    Procedure ContinueCodexAfterFinish(Data: PtrInt);
     Function QueryContinuation(Truncated, ToolRoundCap, HadToolRound: Boolean; Const AssistantText: String): Boolean;
     Function ContinuationToolRecap: String;
     Function FindNextIncompleteBuildSection: Integer;
@@ -530,8 +491,6 @@ Type
     Procedure EnsureFinalAssistantSummary;
     Procedure FinishAssistantReply(Const ErrorText: String);
     Function CurrentTurnFinishFacts(Truncated, ToolRoundCap, ServiceHadTools: Boolean): TAssistantTurnFinishFacts;
-    Procedure StreamToken(Const ContentSnapshot, ThinkingSnapshot: String;
-      IsFinished: Boolean; Const ErrorText: String);
     Procedure RefreshFromConfig;
     Procedure PersistSession;
     Procedure RestoreSessionIfNeeded;
@@ -731,7 +690,7 @@ Implementation
 
 {$R *.lfm}
 
-Uses AssistantWorkTarget, PackageIntf,
+Uses AssistantWorkTarget, AssistantIDEGateway, PackageIntf,
   WorkflowLog, CanvasUtils, AssistantService, AssistantGrokTurn, AssistantConfig, AssistantSettingsForm, AssistantIDEContext,
   AssistantPlanDocument, AssistantSaveBeforeTurn,
   AssistantTools, AssistantMarkdownForm, AssistantSubagents, GrokOAuth, AssistantAccountWorker, LazFileUtils,
@@ -963,7 +922,7 @@ Begin
   FPlanAgentPackagesDone := 0;
   FPlanAgentMaxPackages := 25;
   FPlanAgentResumeIndex := -1;
-  FClaudePlanItem := Default(TClaudePlanItemSession);
+  PlanSessionKey := '';
   FPlanStallTimer := Nil;
   FPlanFileTimer := Nil;
   FPlanDiskAge := -1;
@@ -1046,8 +1005,8 @@ Begin
   If Assigned(WorkflowEventBus) Then WorkflowEventBus.RemoveListener(Self);
   SetAssistantPlanViewerQuiet(False);
   If Assigned(AssistantClient) Then AssistantClient.DetachStreamCallbacks;
-  ReleaseCodexRun;
-  ReleaseClaudeProcess;
+  FreeAndNil(Coordinator);
+  ConfigureChatGPT(EmptyCodexThreadBinding);
   FreeAndNil(FToolBroker);
   FreeAndNil(FIDEWorkspace);
   If Assigned(AssistantClient) Then
@@ -1137,7 +1096,6 @@ Begin
   If Assigned(AssistantClient) Then
     Begin
       AssistantClient.OnTrace := @HandleTraceEvent;
-      AssistantClient.OnContinuationQuery := @QueryContinuation;
     End;
   WorkflowLogger.Info('ProjectAssistant', 'Project Assistant window created');
   RegisteredAssistantForm := Self;
@@ -1452,7 +1410,7 @@ Begin
       ErrorText := 'That conversation is no longer in History.';
       Exit;
     End;
-  ReleaseCodexRun;
+  ReleaseTurn;
   If Not ProjectAssistantConversation.ActivateArchive(ArchiveId) Then
     Begin
       ErrorText := ProjectAssistantConversation.LastError;
@@ -2206,26 +2164,9 @@ Begin
 End;
 
 Function TProjectAssistantForm.TurnEngineReady: Boolean;
-Var
-  Runtime, Model: String;
-  SignedIn: Boolean;
 Begin
-  Runtime := '';
-  Model := '';
-  SignedIn := False;
-  If (FActiveBackend = 'codex') Then
-    Begin
-      Runtime := FCodexRuntime;
-      Model := FCodexModel;
-    End
-  Else If (FActiveBackend = 'claude') Then
-    Begin
-      Runtime := FClaudeRuntime;
-      Model := FClaudeModel;
-    End
-  Else
-    SignedIn := Assigned(AssistantChatConfig) And AssistantChatConfig.IsSignedIn;
-  Result := AssistantTurnEngineReady(FActiveBackend, Runtime, Model, SignedIn);
+  Result := HasAssistantTurnFactory(FActiveBackend) And AssistantTurnEngineReady(FActiveBackend, ActiveRuntime, FActiveModel,
+    Assigned(AssistantChatConfig) And AssistantChatConfig.IsSignedIn);
 End;
 
 Function TProjectAssistantForm.RunPlanIsAvailable: Boolean;
@@ -2902,6 +2843,7 @@ Var
   RuntimeMoved: Boolean;
 Begin
   PreviousId := FActiveConnectionId;
+  ActiveRuntime := '';
   Try
     FCanCompactContext := False;
     FActiveConnectionId := '';
@@ -2930,6 +2872,7 @@ Begin
         Begin
           FActiveConnectionId := Item.Id;
           FActiveBackend := Item.Backend;
+          ActiveRuntime := Item.Runtime;
           FActiveModel := Item.Model;
           FAccountApiBase := Item.ApiBase;
           FAccountKeySource := Item.KeySource;
@@ -2968,6 +2911,7 @@ Begin
               Item.Runtime := FClaudeRuntime;
               Connections.Save;
             End;
+          ActiveRuntime := FClaudeRuntime;
           FClaudeModel := Item.Model;
           { The approval setting reaches Claude turns through AssistantChatConfig, as for every backend. }
           FClaudeEffort := Item.ReasoningEffort;
@@ -3002,30 +2946,18 @@ Begin
     ConfigureChatGPT(CodexIdentityBinding)
   Else
     ConfigureChatGPT(EmptyCodexThreadBinding);
-  If Assigned(FCodexRun) And FCodexRun.KeepsSession And (Not FCodexRun.IdentityMatches(CodexIdentityBinding)) Then
-    Begin
-      If FSending Then
-        StopStream
-      Else
-        ReleaseCodexRun;
-    End;
+  If FSending And Assigned(Coordinator) And ((TurnConnection <> FActiveConnectionId) Or
+    (TurnTarget <> AssistantTarget.Identity)) Then StopStream;
   If FActiveConnectionId <> PreviousId Then
     NoteAccountConnectionChanged
   Else
     SyncCodexUsageIdle;
 End;
 
-Procedure TProjectAssistantForm.ReleaseCodexProcess;
+Procedure TProjectAssistantForm.ReleaseTurn;
 Begin
-  CodexLaunch.ThreadPrompt := '';
-  FRetainCodexSession := False;
-  ReleaseChatGPTWorker(FCodexRun);
-End;
-
-Procedure TProjectAssistantForm.ReleaseCodexRun;
-Begin
-  If Assigned(FToolBroker) Then FToolBroker.Cancel;
-  ReleaseCodexProcess;
+  If FSending And Assigned(Coordinator) And Coordinator.Running Then StopStream;
+  FreeAndNil(Coordinator);
 End;
 
 Function TProjectAssistantForm.CodexIdentityBinding: TCodexThreadBinding;
@@ -3046,21 +2978,9 @@ Begin
   Result.Mode := ActiveMode;
   Result.WriteScope := AssistantWriteScopeForMode(ActiveMode);
   Result.Approval := FCodexApproval;
-  If Assigned(FIDEWorkspace) Then
-    Result.TargetIdentity := FIDEWorkspace.Identity;
+  Result.TargetIdentity := AssistantTarget.Identity;
 End;
 
-Function TProjectAssistantForm.CurrentCodexBinding: TCodexThreadBinding;
-Begin
-  Result := CodexIdentityBinding;
-  Result.Instructions := CodexDeveloperInstructions(ActiveMode);
-  Result.ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
-End;
-
-Procedure TProjectAssistantForm.ReleaseClaudeProcess;
-Begin
-  ClaudeRuntime.Close;
-End;
 
 { The broker asks before a write, build or git command. The approval setting decides, as for the assistant's own
   tools: Ask shows the confirmation, Auto and Always allow. }
@@ -3091,12 +3011,6 @@ Begin
     Result := ExcludeTrailingPathDelimiter(ProjectAssistantRoot);
 End;
 
-Procedure TProjectAssistantForm.ClearTransportWait;
-Begin
-  FTransportWait := False;
-  FTransportWaitMs := 0;
-End;
-
 Procedure TProjectAssistantForm.PostRecoverySentence(Const Sentence: String);
 Begin
   If (Sentence = '') Or (csDestroying In ComponentState) Then
@@ -3105,99 +3019,6 @@ Begin
   WorkflowLogger.Info('ProjectAssistant', Sentence);
 End;
 
-Function TProjectAssistantForm.TryDeferDroppedTransport(Const Answer, ErrorText, Body: String): Boolean;
-Var
-  Decision: TAssistantRecovery;
-  RetryAt: TDateTime;
-  Note: String;
-  Usage, SlotItem: TAccountUsageSnapshot;
-  TransportUsageHasReset: Boolean;
-  TransportUsageResetsAt: TDateTime;
-Begin
-  Result := False;
-  TransportUsageHasReset := False;
-  TransportUsageResetsAt := 0;
-  If FTransportWait Then
-    Exit(True);
-  If (Not FSending) Or FUserCancelled Or (csDestroying In ComponentState) Then
-    Exit;
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') Then
-    Exit;
-  If (FActiveBackend = 'claude') Then
-    Begin
-      If Not FClaudeLaunchReady Then
-        Exit;
-    End
-  Else If Not FCodexLaunchReady Then
-    Exit;
-  If Trim(Answer) <> '' Then
-    Exit;
-  ClearAccountUsageSnapshot(SlotItem);
-  If Assigned(FAccountUsageSlot) Then
-    SlotItem := FAccountUsageSlot.ReadSnapshot;
-  Usage := AccountUsageForFooter(FActiveConnectionId, SlotItem);
-  If (Usage.ConnectionId <> FActiveConnectionId) Or (Not Usage.HasReset) Then
-    Begin
-      If Not LastAccountUsageSnapshot(Usage) Or (Usage.ConnectionId <> FActiveConnectionId) Then
-        ClearAccountUsageSnapshot(Usage);
-    End;
-  TransportUsageHasReset := Usage.HasReset And (Usage.ConnectionId = FActiveConnectionId);
-  TransportUsageResetsAt := Usage.ResetsAt;
-  { The backend's own kind first: a program that never started fails the same way again, whatever its wording. }
-  If Assigned(ClaudeRuntime.Worker) And (ClaudeRuntime.Snapshot.Fault In [afkStartFailed, afkCancelled]) Then
-    Exit;
-  Decision := ClassifyDroppedTransport(ErrorText, Body, FUserCancelled);
-  If Decision.Action <> araRetryLastAction Then
-    Exit;
-  { Same rule for every backend: a tool already ran, so the stored prompt is not started again. }
-  If (Assigned(FCodexRun) And (Not AssistantMayReplayTurn(FCodexRun.TurnSnapshot.ReplaySafe))) Or
-    (Assigned(ClaudeRuntime.Worker) And (Not AssistantMayReplayTurn(ClaudeRuntime.Snapshot.ReplaySafe))) Then
-    Begin
-      PostRecoverySentence(AssistantTurnNotReplayed);
-      Exit;
-    End;
-  Note := '';
-  RetryAt := 0;
-  FTransportWaitMs := AssistantDroppedTransportWaitMs(Decision.HttpWait, ErrorText, Body, '',
-    TransportUsageHasReset, TransportUsageResetsAt, FReconnectIntervalMs, FCreditIntervalMs, Now, RetryAt);
-  Note := AssistantDroppedTransportWaitNote(Decision.HttpWait, ErrorText, RetryAt);
-  If FTransportWaitMs = 0 Then
-    FTransportWaitMs := FReconnectIntervalMs;
-  If FTransportWaitMs = 0 Then
-    FTransportWaitMs := AssistantReconnectIntervalMs;
-  If (FActiveBackend = 'claude') Then
-    FTransportBackend := 'claude'
-  Else
-    FTransportBackend := 'codex';
-  FTransportConnectionId := FActiveConnectionId;
-  FTransportWaitStart := GetTickCount64;
-  FTransportWait := True;
-  PostRecoverySentence(Note);
-  Result := True;
-End;
-
-Function TProjectAssistantForm.LaunchStoredCodexRun: Boolean;
-Begin
-  Result := False;
-  If (Not FCodexLaunchReady) Or (Not Assigned(FToolBroker)) Or (Not Assigned(FIDEWorkspace)) Then Exit;
-  If FIDEWorkspace.Identity <> FCodexIdentity Then Exit;
-  FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
-  Try
-    If FTurnEventsFile = '' Then BeginTurnEventsFile;
-    If Not CodexLaunch.Restart(FCodexRun, CurrentCodexBinding, FTurnEventsFile, FToolBroker.RunId) Then Exit;
-    SetStreamPhase(AssistantPhaseWaiting);
-    Result := True;
-  Except
-    On E: Exception Do
-      Begin
-        ReleaseCodexProcess;
-        If E.Message <> '' Then
-          FinishAssistantReply(E.Message)
-        Else
-          FinishAssistantReply(E.ClassName);
-      End;
-  End;
-End;
 
 Procedure TProjectAssistantForm.ConfigureClaudeConnection;
 Var
@@ -3218,100 +3039,6 @@ Begin
   ConfigureClaude(Connection);
 End;
 
-Function TProjectAssistantForm.LaunchStoredClaudeRun: Boolean;
-Var
-  Settings: TClaudeTurnSettings;
-Begin
-  Result := False;
-  If Not FClaudeLaunchReady Or (FClaudeRuntime = '') Or (FClaudeModel = '') Or (Submission.Prompt = '') Then Exit;
-  Settings := Default(TClaudeTurnSettings);
-  Settings.Executable := FClaudeRuntime;
-  Settings.Model := FClaudeModel;
-  Settings.Effort := PlanRunTurnEffort(FPlanAgentRunning, FClaudeEffort, AssistantChatConfig.PlanRunEffort);
-  Settings.WorkingDirectory := FClaudeDirectory;
-  Settings.SessionId := Submission.SessionId;
-  Settings.Resume := Submission.Resume;
-  If FTurnEventsFile = '' Then BeginTurnEventsFile;
-  Settings.EventsFile := FTurnEventsFile;
-  Try
-    If ClaudeTurnUsesMCP(ActiveMode) Then
-      Begin
-        If Not Assigned(FIDEWorkspace) Then FIDEWorkspace := TAssistantIDEWorkspace.Create;
-        If Not Assigned(FToolBroker) Then FToolBroker := TAssistantToolBroker.Create(FIDEWorkspace);
-        FToolBroker.OnApproval := @ApproveClaudeTool;
-      End;
-    If Not Settings.Resume Then
-      Settings.SystemPrompt := ClaudeHarnessPrompt(ActiveMode)
-    Else If Not ClaudeHarnessWasDelivered(Settings.SessionId) Then
-      SetCurrentSystemNote('This Claude session was started before the work policy was sent. ' +
-        'Claude Code keeps that recorded prompt, so this turn does not pick up the new one. Start a new chat to send it.');
-    ClaudeRuntime.Launch(Settings, ActiveMode, ProjectAssistantRoot, Submission.Prompt, Submission.Images, FToolBroker, '', Nil, '');
-    If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
-      UsageBenchmark.TurnTools := ClaudeRuntime.Catalogue;
-    SetStreamPhase(AssistantPhaseWaiting);
-    Result := True;
-  Except
-    On E: Exception Do
-      Begin
-        ReleaseClaudeProcess;
-        If E.Message <> '' Then FinishAssistantReply(E.Message) Else FinishAssistantReply(E.ClassName);
-      End;
-  End;
-End;
-
-Function TProjectAssistantForm.LaunchStoredTransportRun: Boolean;
-Begin
-  If FTransportBackend = 'claude' Then
-    Result := LaunchStoredClaudeRun
-  Else
-    Result := LaunchStoredCodexRun;
-End;
-
-Procedure TProjectAssistantForm.ResumeDroppedTransport;
-Begin
-  If Not FTransportWait Then
-    Exit;
-  ClearTransportWait;
-  PostRecoverySentence(AssistantReconnectResumeNote);
-  If LaunchStoredTransportRun Or FTransportWait Or (Not FSending) Then
-    Exit;
-  FinishAssistantReply('The run could not be restarted.');
-End;
-
-Procedure TProjectAssistantForm.PollTransportWait;
-Begin
-  If FUserCancelled Or (Not FSending) Or (csDestroying In ComponentState) Then
-    Begin
-      ClearTransportWait;
-      Exit;
-    End;
-  If (FTransportConnectionId <> '') And (FActiveConnectionId <> FTransportConnectionId) Then
-    Begin
-      StopStream;
-      Exit;
-    End;
-  If (FTransportBackend = 'codex') And Assigned(FIDEWorkspace) And (FIDEWorkspace.Identity <> FCodexIdentity) Then
-    Begin
-      StopStream;
-      Exit;
-    End;
-  If (FTransportBackend = 'claude') And (FClaudeDirectory <> '') And (ClaudeWorkDirectory <> FClaudeDirectory) Then
-    Begin
-      StopStream;
-      Exit;
-    End;
-  If GetTickCount64 - FTransportWaitStart < FTransportWaitMs Then
-    Begin
-      If (FStatusPhase <> '') And Assigned(StatusFooter) Then
-        Begin
-          StatusFooter.SetRightActivityText(FormatElapsedStatus(AssistantProgressPhase(FStatusPhase)),
-            StatusActivityReserve(AssistantProgressPhase(FStatusPhase)));
-          AssistantSessionObserve.AssistantSessionObserve(asnStatus);
-        End;
-      Exit;
-    End;
-  ResumeDroppedTransport;
-End;
 
 Procedure TProjectAssistantForm.BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
 Begin
@@ -3346,168 +3073,6 @@ Begin
   Seam_NoteTurnUsageChanged(Self);
 End;
 
-Function TProjectAssistantForm.SubmitChatGPTMessage(Const DisplayText, ApiText: String): Boolean;
-Var
-  SubmitText, ImageError: String;
-  WithContext, Continued: Boolean;
-  Refs: TAssistantImageRefArray;
-  Binding: TCodexThreadBinding;
-Begin
-  Result := False;
-  If (FCodexRuntime = '') Or (FCodexModel = '') Then
-    Begin
-      SettingsActionExecute(Nil);
-      If FActiveBackend <> 'codex' Then Exit;
-      If (FCodexRuntime = '') Or (FCodexModel = '') Then Exit;
-    End;
-  If Not Assigned(FIDEWorkspace) Then FIDEWorkspace := TAssistantIDEWorkspace.Create;
-  If Not Assigned(FToolBroker) Then FToolBroker := TAssistantToolBroker.Create(FIDEWorkspace);
-  FCodexIdentity := FIDEWorkspace.Identity;
-  { Turns use ApproveToolIfNeeded. Do not hook the lazarus_* review dialog. }
-  FToolBroker.OnApproval := Nil;
-  RefreshFromConfig;
-  If Not FModeLocked Then LockModeForSend;
-  FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
-  ShowChatSurfaceKeepMode;
-  { Same user text as SubmitUserTextEx. The harness prompt owns the mode essay, including chat's no-tools sentence.
-    Pictures are the same stored refs. The Codex wire maps them to localImage; it does not invent a note. }
-  SetLength(Refs, 0);
-  ParseAssistantImageRefs(FComposerImagesJson, Refs);
-  Refs := LimitAssistantImageRefs(Refs);
-  SubmitText := BuildSubmitApiText(AssistantImageModelText(ApiText, Length(Refs)), WithContext);
-  FPendingTurnAttachments := AssistantImageRefsToJson(Refs);
-  Binding := CodexIdentityBinding;
-  Binding.Instructions := CodexDeveloperInstructions(ActiveMode);
-  Binding.ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
-  BeginTurnEventsFile;
-  If Not CodexLaunch.Prepare(FCodexRun, Binding, ProjectAssistantConversation, FModelName, SubmitText, Refs,
-    FTurnEventsFile, FToolBroker.RunId, ImageError) Then
-    Begin
-      FToolBroker.Cancel;
-      FPendingTurnAttachments := '';
-      UnlockModeAfterSend;
-      SetCurrentSystemNote(ImageError);
-      RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
-      Exit;
-    End;
-  Continued := Assigned(FCodexRun);
-  If AssistantTurnContinuity('codex').ExportHistory And Assigned(AssistantClient) Then
-    AssistantClient.AddUserMessage(SubmitText, Refs);
-  BeginSubmittedTurn(DisplayText, SubmitText, WithContext);
-  If Not Continued Then
-    FContextUsed := Length(CodexLaunch.Prompt) Div 4;
-  FCodexContextUsage := EmptyCodexContextUsage;
-  SetSending(True);
-  BeginAssistantReply;
-  RevealSubmittedPrompt;
-  FCodexLaunchReady := True;
-  Try
-    If Continued Then
-      Begin
-        BeginWriteImageTurn;
-        FComposerImagesSent := Length(Refs) > 0;
-        Result := True;
-        Exit;
-      End;
-    BeginWriteImageTurn;
-    FCodexRun := StartChatGPT(Binding, CodexLaunch.Prompt, CodexLaunch.Wire, FTurnEventsFile, FToolBroker.RunId);
-    FComposerImagesSent := Length(Refs) > 0;
-    Result := True;
-  Except
-    On E: Exception Do
-      Begin
-        { Finish defers a transport or credit failure. Do not cancel the broker first. }
-        If ClassifyFormFault(Self, afoTurn, 'TProjectAssistantForm.SubmitChatGPTMessage', E, True) = araIgnore Then
-          FinishAssistantReply('')
-        Else
-          FinishAssistantReply(E.Message);
-        Result := FSending;
-      End;
-  End;
-End;
-
-Function TProjectAssistantForm.ClaudeSessionKey: String;
-Var
-  Turn: TConversationTurn;
-Begin
-  { A new chat has no first turn and a History conversation has another one, so both start a new session. }
-  Result := FActiveConnectionId + '|' + ClaudeWorkDirectory + '|';
-  If Assigned(ProjectAssistantConversation) And (ProjectAssistantConversation.TurnCount > 0) And
-    ProjectAssistantConversation.GetTurn(0, Turn) Then
-    Result := Result + Turn.Id;
-End;
-
-Function TProjectAssistantForm.ClaudeRecapPrompt(Const SubmitText: String): String;
-Begin
-  { Only for a new Claude Code session. A resumed session keeps its own history and its pictures.
-    This path does not re-attach older images, and it does not give Grok a session id. }
-  Result := AssistantRecapPrompt(AssistantBoundedRecap(ProjectAssistantConversation, FModelName), SubmitText);
-End;
-
-Function TProjectAssistantForm.SubmitClaudeMessage(Const DisplayText, ApiText: String): Boolean;
-Var
-  SubmitText, RefsJson, ImageError: String;
-  WithContext: Boolean;
-  Refs: TAssistantImageRefArray;
-  Images: TClaudeImageArray;
-Begin
-  Result := False;
-  If (FClaudeRuntime = '') Or (FClaudeModel = '') Then
-    Begin
-      SettingsActionExecute(Nil);
-      If FActiveBackend <> 'claude' Then Exit;
-      If (FClaudeRuntime = '') Or (FClaudeModel = '') Then Exit;
-    End;
-  { This turn's pictures only. A resumed session already holds earlier ones, so they are not sent again. }
-  SetLength(Refs, 0);
-  ParseAssistantImageRefs(FComposerImagesJson, Refs);
-  Refs := LimitAssistantImageRefs(Refs);
-  RefsJson := '';
-  If Length(Refs) > 0 Then
-    RefsJson := AssistantImageRefsToJson(Refs);
-  { A stored picture that cannot be read stops the send here, before anything is shown as sent. }
-  If Not ClaudeImagesFromRefs(ProjectAssistantRoot, RefsJson, Images, ImageError) Then
-    Begin
-      SetCurrentSystemNote(ImageError);
-      RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
-      Exit;
-    End;
-  SetLength(Images, 0);
-  RefreshFromConfig;
-  If Not FModeLocked Then LockModeForSend;
-  ShowChatSurfaceKeepMode;
-  SubmitText := BuildSubmitApiText(AssistantImageModelText(ApiText, Length(Refs)), WithContext);
-  FPendingTurnAttachments := RefsJson;
-  Submission.Prepare(FClaudePlanItem, FPlanAgentRunning, ClaudeSessionStoreFile, ClaudeSessionKey, SubmitText,
-    ClaudeRecapPrompt(SubmitText), RefsJson);
-  BeginSubmittedTurn(DisplayText, Submission.Prompt, WithContext);
-  FClaudeDirectory := ClaudeWorkDirectory;
-  FClaudeConnectionId := FActiveConnectionId;
-  FClaudeLaunchReady := True;
-  BeginTurnEventsFile;
-  FClaudeRetries := 0;
-  FClaudeUsageReported := False;
-  SetSending(True);
-  BeginAssistantReply;
-  If FClaudePlanItem.Active And Assigned(FTrace) Then
-    Begin
-      FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, Submission.SessionId, Submission.Resume));
-      If FViewingLive And Assigned(FTraceView) Then
-        FTraceView.Sync(FTrace, True);
-      WorkflowLogger.Info('ProjectAssistant', FTrace[FTrace.Count - 1].Body);
-    End;
-  { The Lazarus tools and the Claude Code process start on this thread. The prompt is on screen first. }
-  RevealSubmittedPrompt;
-  Result := LaunchStoredClaudeRun;
-  { The composer keeps its pictures until the turn ends; a send failure puts them back. }
-  If Result Then
-    FComposerImagesSent := Length(Refs) > 0;
-  If (Not Result) And FSending And (Not FTransportWait) Then
-    FinishAssistantReply('The run could not be restarted.');
-  If FClaudePlanItem.Active And (Not FSending) Then
-    ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
-  Result := FSending;
-End;
 
 Procedure TProjectAssistantForm.ApplyClaudeRateLimit(Const RateLimitJson: String);
 Var
@@ -3523,14 +3088,6 @@ Begin
   If Assigned(FAccountUsageSlot) Then
     FAccountUsageSlot.StoreResult(Item, True);
   ApplyAccountUsageLabel;
-End;
-
-Procedure TProjectAssistantForm.NoteClaudeKeySource(Const KeySource: String);
-Begin
-  { Checked once per session before the first turn, then trusted. This line is the evidence if that changes. }
-  If (KeySource <> '') And (KeySource <> 'none') Then
-    WorkflowLogger.Warning('ProjectAssistant', 'Claude Code reported billing source ' + KeySource +
-      ' instead of the Claude subscription.');
 End;
 
 { True for a successful Claude Code file edit whose path ends with the active plan's relative path. }
@@ -3633,235 +3190,192 @@ Begin
   AssistantSessionObserve.TouchAssistantMirror;
 End;
 
-Procedure TProjectAssistantForm.PollTurn;
+Function TProjectAssistantForm.StartInteractiveTurn(Const DisplayText, ModelInput: String; WithContext, Review: Boolean;
+  Const Refs: TAssistantImageRefArray): Boolean;
 Var
-  CodexRun: TAssistantCodexRun;
-  ClaudeRun: TAssistantClaudeRun;
-  Turn: TAssistantTurnSnapshot;
-  Usage: TCodexContextUsage;
-  Tool: TCodexToolRequest;
-  ToolText, EvidenceError: String;
-  OK: Boolean;
+  Value: TAssistantTurnInput;
+  Options: TAssistantTurnOptions;
+  Channel: IAssistantRunGateway;
+  Broker: TAssistantToolBroker;
+  Skills: TStringList;
+  Opening: TConversationTurn;
 Begin
-  If FPollingTurn Then
-    Exit;
-  FPollingTurn := True;
+  Result := False;
+  If FSending Then Exit;
+  EnsureConversationStore;
+  If Not Assigned(ProjectAssistantConversation) Then Exit;
+  ReleaseTurn;
+  BeginSubmittedTurn(DisplayText, ModelInput, WithContext);
+  If Not TurnEngineReady Then
+    Begin
+      UnlockModeAfterSend;
+      Exit;
+    End;
+  TurnResult := EmptyAssistantTurnSnapshot;
+  FPublishedUsage := Default(TAssistantTurnUsage);
+  FPendingTurnAttachments := AssistantImageRefsToJson(Refs);
+  FStatusPhase := AssistantPhaseWaiting;
+  TurnConnection := FActiveConnectionId;
+  TurnTarget := AssistantTarget.Identity;
+  SetSending(True);
+  BeginAssistantReply;
+  RevealSubmittedPrompt;
+  Skills := TStringList.Create;
   Try
-    If ToolsShouldStop Then
-      Begin
-        StopStream;
-        Exit;
-      End;
-    CodexRun := FCodexRun;
-    ClaudeRun := ClaudeRuntime.Worker;
-    If Assigned(CodexRun) Then
-      Begin
-        If Not AssistantLiveTurnOwned('', '', '', '',
-          Assigned(FIDEWorkspace) And (FIDEWorkspace.Identity = FCodexIdentity)) Then
-          Begin
-            StopStream;
-            Exit;
-          End;
-        { Conversation, connection, target, mode and permission scope. Instructions are checked at the next send. }
-        If CodexRun.KeepsSession And (Not CodexRun.IdentityMatches(CodexIdentityBinding)) Then
-          Begin
-            If FSending Then
-              StopStream
-            Else
-              ReleaseCodexRun;
-            Exit;
-          End;
-        If (Not FSending) And CodexRun.KeepsSession Then
-          Begin
-            If CodexRun.TurnSnapshot.Done Then
-              ReleaseCodexProcess;
-            Exit;
-          End;
-        Turn := CodexRun.TurnSnapshot;
-        NotePolledUsage(Turn.Usage);
-        Usage := CodexRun.ContextUsage;
-        If Usage.Reported And
-          ((Not FCodexContextUsage.Reported) Or (Usage.Last.TotalTokens <> FCodexContextUsage.Last.TotalTokens) Or
-           (Usage.Total.TotalTokens <> FCodexContextUsage.Total.TotalTokens) Or
-           (Usage.ModelContextWindow <> FCodexContextUsage.ModelContextWindow)) Then
-          Begin
-            FCodexContextUsage := Usage;
-            UpdateStatusFooter;
-          End;
-        ApplyAssistantSnapshots(Turn.Content, Turn.Thinking);
-        ApplyTurnEvents(CodexRun.TakeEvents);
-        If FCodexRun <> CodexRun Then
-          Exit;
-        CodexRun.ServiceOneTool(Tool, ToolText, OK);
-        If FCodexRun <> CodexRun Then
-          Exit;
-        If ToolsShouldStop Then
-          Begin
-            StopStream;
-            Exit;
-          End;
-        ApplyTurnEvents(CodexRun.TakeEvents);
-        Turn := CodexRun.TurnSnapshot;
-        If Turn.Done And Assigned(UsageBenchmark) And
-          (LiveClientCommandId = UsageBenchmark.CommandId) Then
-          UsageBenchmark.CodexTurn := CodexRun.Snapshot;
-        If CodexRun.TakeSettledTurn Then
-          Begin
-            If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
-              UsageBenchmark.CodexTurn := CodexRun.Snapshot;
-            FRetainCodexSession := True;
-            FinishAssistantReply(Turn.ErrorText);
-            Exit;
-          End;
-        If Turn.Done Then
-          Begin
-            If FCodexRun <> CodexRun Then
-              Exit;
-            { A refused turn/start never ran. Replace the thread with the stored recap. Anything else uses recovery. }
-            If (CodexLaunch.ThreadPrompt <> '') And CodexReplaceRejectedContinuation(
-              CodexRun.ContinuationRejectedBeforeStart, Turn.ReplaySafe, FUserCancelled) Then
-              Begin
-                CodexLaunch.ThreadPrompt := '';
-                If Assigned(FToolBroker) Then
-                  FToolBroker.Cancel;
-                ReleaseCodexProcess;
-                PostRecoverySentence(CodexContinuationReplaced);
-                If Not LaunchStoredCodexRun Then
-                  FinishAssistantReply('The continuation was rejected and the replacement thread did not start.');
-                Exit;
-              End;
-            If TryDeferDroppedTransport(FLiveContent, Turn.ErrorText, Turn.ErrorText) Then
-              Begin
-                ReleaseCodexProcess;
-                Exit;
-              End;
-            FCompletionBuildJSON := '';
-            FCompletionTestJSON := '';
-            If (FBuildWorkSectionIndex >= 0) And (ActiveMode = amBuild) And (Turn.ErrorText = '') Then
-              Begin
-                FIDEWorkspace.BuildStatus(FCompletionBuildJSON, EvidenceError);
-                If FCodexRun <> CodexRun Then
-                  Exit;
-                FIDEWorkspace.TestStatus(FCompletionTestJSON, EvidenceError);
-                If FCodexRun <> CodexRun Then
-                  Exit;
-              End;
-            FinishAssistantReply(Turn.ErrorText);
-          End
-        Else If FSending Then
-          Begin
-            SetStreamPhase(Turn.Phase);
-            If FViewingLive And Assigned(FTraceView) And Assigned(FTrace) Then
-              FTraceView.RefreshElapsed(FTrace);
-          End;
-        Exit;
-      End;
-    If Not Assigned(ClaudeRun) Then
-      Exit;
-    { A kept program between turns: ended, idle too long, or for another connection, backend or folder. }
-    If Not FSending Then
-      Begin
-        If (Not ClaudeRun.KeepsSession) Or (FActiveBackend <> 'claude') Or
-          (Not AssistantLiveTurnOwned(FClaudeConnectionId, FActiveConnectionId, FClaudeDirectory, ClaudeWorkDirectory,
-          True)) Or (GetTickCount64 - FClaudeIdleSince >= ClaudeKeepIdleMs) Then
-          ReleaseClaudeProcess;
-        Exit;
-      End;
-    If Not AssistantLiveTurnOwned(FClaudeConnectionId, FActiveConnectionId, FClaudeDirectory,
-      ClaudeWorkDirectory, True) Then
-      Begin
-        StopStream;
-        Exit;
-      End;
-    Turn := ClaudeRuntime.Snapshot;
-    If ClaudeRuntime.Worker <> ClaudeRun Then
-      Exit;
-    If (Turn.Content <> '') Or (Turn.Thinking <> '') Then
-      ApplyAssistantSnapshots(Turn.Content, Turn.Thinking);
-    ApplyTurnEvents(ClaudeRun.TakeEvents);
-    If FSending And (Turn.Phase = AssistantPhaseRunning) Then
-      SetStreamPhase(AssistantPhaseRunning);
-    NotePolledUsage(Turn.Usage);
-    ApplyClaudeRateLimit(Turn.Usage.RateLimitJson);
-    If Turn.Done Then
-      Begin
-        If ClaudeRuntime.Worker <> ClaudeRun Then
-          Exit;
-        NoteClaudeKeySource(ClaudeRun.KeySource);
-        If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
-          UsageBenchmark.ClaudeTurnUsage := Turn.Usage;
-        FClaudeUsageReported := Turn.Usage.Reported;
-        FClaudeInputTokens := Turn.Usage.InputTokens;
-        FClaudeOutputTokens := Turn.Usage.OutputTokens;
-        FClaudeCachedInputTokens := Turn.Usage.CachedInputTokens;
-        FClaudeHasCached := Turn.Usage.HasCached;
-        If ClaudeSessionMissing(Turn.ErrorText) And Submission.Recover(FClaudePlanItem, Turn, ClaudeRecapPrompt(Submission.SubmitText)) Then
-          Begin
-            If FClaudePlanItem.Active And Assigned(FTrace) Then
-              FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, Submission.SessionId, False));
-            ReleaseClaudeProcess;
-            If Not LaunchStoredClaudeRun Then
-              FinishAssistantReply('The run could not be restarted.');
-            Exit;
-          End;
-        If (FClaudeRetries < AssistantFaultRetryCap(-1)) And
-          TryDeferDroppedTransport(FLiveContent, Turn.ErrorText, Turn.ErrorText) Then
-          Begin
-            Inc(FClaudeRetries);
-            If Not Submission.Resume Then
-              Begin
-                Submission.SessionId := NewClaudeSessionId;
-                If FClaudePlanItem.Active Then
-                  FClaudePlanItem.SessionId := Submission.SessionId;
-              End;
-            ReleaseClaudeProcess;
-            Exit;
-          End;
-        { A clean turn keeps the program for the next one. Anything else ends it. }
-        FRetainClaudeSession := (Turn.ErrorText = '') And ClaudeRuntime.CanPark;
-        FinishAssistantReply(Turn.ErrorText);
-        If Turn.ErrorText = '' Then
-          Begin
-            Submission.SessionKey := ClaudeSessionKey;
-            { A plan item's own session is set aside; only the conversation's session is resumed later. }
-            If Not FClaudePlanItem.Holding Then
-              SaveClaudeSession(ClaudeSessionStoreFile, Submission.SessionKey, Submission.SessionId);
-          End
-        Else If (Not Submission.Resume) And (Not (FClaudePlanItem.Active And (Not Turn.ReplaySafe))) Then
-          Submission.SessionId := '';
-        ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
-      End
-    Else If FSending And (FStatusPhase = '') Then
-      SetStreamPhase(AssistantPhaseWaiting);
-    If FViewingLive And Assigned(FTraceView) And Assigned(FTrace) And FSending Then
-      FTraceView.RefreshElapsed(FTrace);
+    Try
+      Value := Default(TAssistantTurnInput);
+      Value.RunId := InFlightTurnId;
+      Value.ConversationId := ProjectAssistantConversation.OpenConversationId;
+      Value.Target := TurnTarget;
+      Value.Model := FActiveModel;
+      Value.Mode := ActiveMode;
+      Value.ModelInput := ModelInput;
+      Value.DisplayText := DisplayText;
+      Value.Attachments := Refs;
+      Value.EventsFile := BeginTurnEventsFile;
+      Value.PreferResume := AssistantTurnContinuity(FActiveBackend).KeepRuntime;
+      If FPlanAgentRunning And (PlanSessionKey <> '') Then
+        Begin
+          Value.SessionKey := PlanSessionKey;
+          Value.IsolatedSession := True;
+        End
+      Else If ProjectAssistantConversation.GetTurn(0, Opening) Then
+        Value.SessionKey := Opening.Id;
+      If Assigned(AssistantChatConfig) Then
+        Begin
+          AssistantChatConfig.CollectSkillsForMode(AssistantModeToStr(Value.Mode), Skills);
+          Value.Effort := PlanRunTurnEffort(FPlanAgentRunning, FActiveEffort, AssistantChatConfig.PlanRunEffort);
+        End;
+      Options := Default(TAssistantTurnOptions);
+      Options.BackendId := FActiveBackend;
+      Options.PlanFile := GetActivePlanRelativePath;
+      Options.Skills := Skills;
+      Options.RetryLimit := AssistantFaultRetryCap(-1);
+      { The IDE records the trace, phone command id and settlement notes together. }
+      Options.HostRecordsTurn := True;
+      If AssistantBackendContinuity(FActiveBackend) = acoRecapOnly Then Options.ContinueTurn := @QueryContinuation;
+      Broker := Nil;
+      If Review Then Value.Mode := amChat
+      Else
+        Begin
+          Options.Offer.ImageOutput := AssistantTurnOffersImageOutput(Value.Mode);
+          Options.Offer.Subagents := AssistantCapabilityDelivered(FActiveBackend, acSubagents);
+          If (Value.Mode <> amChat) And (AssistantPromptDelivery(FActiveBackend) = apdPromptFile) Then
+            Begin
+              If Not Assigned(FIDEWorkspace) Then FIDEWorkspace := TAssistantIDEWorkspace.Create;
+              If Not Assigned(FToolBroker) Then FToolBroker := TAssistantToolBroker.Create(FIDEWorkspace);
+              FToolBroker.OnApproval := @ApproveClaudeTool;
+              Broker := FToolBroker;
+            End;
+        End;
+      BeginWriteImageTurn;
+      Channel := OpenIDEGateway(Value, Options, Broker);
+      If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+        UsageBenchmark.TurnTools := Options.Catalogue;
+      Coordinator := TAssistantTurnCoordinator.Create(ProjectAssistantConversation, Channel, @TurnUpdated);
+      FComposerImagesSent := Length(Refs) > 0;
+      If Not Coordinator.Start(Value, Options) Then
+        Begin
+          Channel.Revoke(Value.RunId);
+          Channel.CancelApprovals(Value.RunId);
+          FinishAssistantReply('The conversation changed before the turn started.');
+        End;
+      Result := FSending;
+    Except
+      On Error: Exception Do
+        Begin
+          If Assigned(Coordinator) Then Coordinator.Close;
+          If FSending Then FinishAssistantReply(Error.Message);
+        End;
+    End;
   Finally
-    FPollingTurn := False;
+    Skills.Free;
   End;
+End;
+
+Procedure TProjectAssistantForm.TurnUpdated(Const Change: TAssistantTurnUpdate);
+Var
+  Batch: TAssistantEventArray;
+Begin
+  If (csDestroying In ComponentState) Or Not FSending Or (Change.RunId <> LiveTurnId) Then Exit;
+  TurnResult := Change.Snapshot;
+  If FUserCancelled Then Exit;
+  If Not TurnResult.Done And ((TurnTarget <> AssistantTarget.Identity) Or (TurnConnection <> FActiveConnectionId)) Then
+    Begin
+      StopStream;
+      Exit;
+    End;
+  If FPlanAgentRunning Then MarkPlanAgentAlive;
+  If (TurnResult.Content <> '') Or (TurnResult.Thinking <> '') Then
+    ApplyAssistantSnapshots(TurnResult.Content, TurnResult.Thinking);
+  If Not TurnResult.Done Then
+    Begin
+      Case Change.Event.Kind Of
+        aekPhaseChanged: SetStreamPhase(Change.Event.Text);
+        aekLoopStarted:
+          Begin
+            FLiveContent := '';
+            FAnswerSliceStart := 1;
+            SetStreamPhase(AssistantPhaseWaiting);
+          End;
+        aekToolStarted, aekToolCompleted, aekRecovery:
+          Begin
+            SetLength(Batch, 1);
+            Batch[0] := Change.Event;
+            ApplyTurnEvents(Batch);
+          End;
+      Else
+      End;
+      Exit;
+    End;
+  If TurnResult.EventsFile <> '' Then FTurnEventsFile := TurnResult.EventsFile;
+  NotePolledUsage(TurnResult.Usage);
+  If TurnResult.Usage.RateLimitJson <> '' Then ApplyClaudeRateLimit(TurnResult.Usage.RateLimitJson);
+  If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+    UsageBenchmark.ClaudeTurnUsage := TurnResult.Usage;
+  FinishAssistantReply(TurnResult.ErrorText);
+End;
+
+Function TProjectAssistantForm.SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Out Failure: String): Boolean;
+Begin
+  Result := False;
+  Failure := 'No active turn.';
+  If Not Assigned(Coordinator) Or Not Coordinator.Running Then Exit;
+  If Not AssistantCanSteer(FActiveBackend) Then
+    Begin
+      Failure := AssistantCapabilitySentence(FActiveBackend, acSteer);
+      Exit;
+    End;
+  Try
+    Coordinator.Steer(MessageText, Refs);
+  Except
+    On Error: EAssistantTurnUnavailable Do
+      Begin
+        Failure := Error.Message;
+        Exit;
+      End;
+  End;
+  NoteDirectSteer(MessageText, Refs);
+  SetStreamPhase(AssistantPhaseSteering);
+  Failure := '';
+  Result := True;
 End;
 
 Procedure TProjectAssistantForm.ElapsedTimerTimer(Sender: TObject);
 Begin
   Try
     If csDestroying In ComponentState Then Exit;
-      If FTransportWait And (Not Assigned(FCodexRun)) And (Not Assigned(ClaudeRuntime.Worker)) Then
-        Begin
-          If FSending And (FStatusPhase <> '') Then
-            StatusFooter.SetRightActivityText(FormatElapsedStatus(AssistantProgressPhase(FStatusPhase)),
-              StatusActivityReserve(AssistantProgressPhase(FStatusPhase)));
-          PollTransportWait;
-          Exit;
-        End;
+    If FSending And Assigned(Coordinator) And Coordinator.Running And
+      ((TurnTarget <> AssistantTarget.Identity) Or (TurnConnection <> FActiveConnectionId)) Then
+      Begin
+        StopStream;
+        Exit;
+      End;
       If FSending And (FStatusPhase <> '') Then
         StatusFooter.SetRightActivityText(FormatElapsedStatus(AssistantProgressPhase(FStatusPhase)),
           StatusActivityReserve(AssistantProgressPhase(FStatusPhase)));
       If AssistantIdeToolBusy Then
         Exit;
-      If Assigned(FCodexRun) Or Assigned(ClaudeRuntime.Worker) Then
-        Begin
-          PollTurn;
-          Exit;
-        End;
       If FSending And Assigned(FTraceView) And Assigned(FTrace) And FViewingLive Then
         FTraceView.RefreshElapsed(FTrace);
       If FSending And Assigned(AssistantClient) Then
@@ -4200,9 +3714,9 @@ Var
   WasSending: Boolean;
 Begin
   WasSending := FSending;
-  If (FActiveBackend <> 'codex') And IsSending And (Not FSending) Then
+  If IsSending And (Not FSending) Then
     AssistantBeginQuietIdeSession
-  Else If (FActiveBackend <> 'codex') And (Not IsSending) And FSending Then
+  Else If (Not IsSending) And FSending Then
     AssistantEndQuietIdeSession;
   FSending := IsSending;
   If WasSending And (Not IsSending) Then
@@ -4220,8 +3734,6 @@ Begin
       If FPlanAgentRunning Then
         MarkPlanAgentAlive;
       FContinuationCap := AssistantAutomaticContinuationCap;
-      FReconnectIntervalMs := AssistantReconnectIntervalMs;
-      FCreditIntervalMs := AssistantCreditIntervalMs;
       FContinuationCount := 0;
       FHeldAnswer := '';
       FHoldingContinuation := False;
@@ -5267,19 +4779,8 @@ Begin
   AttemptUsage := Default(TAssistantTurnUsage);
   If FActiveConnectionId = '' Then
     Exit;
-  If AssistantTurnContinuity(FActiveBackend).KeepRuntime Then
-    Begin
-      HasUsage := AssistantUsageFromSnapshot(FPublishedUsage, InputTokens, OutputTokens, ReasoningTokens, HasReasoning);
-      FPublishedUsage := Default(TAssistantTurnUsage);
-      FClaudeUsageReported := False;
-    End
-  Else If Assigned(AssistantClient) Then
-    Begin
-      AttemptUsage := AssistantClient.TakeAttemptUsage;
-      HasUsage := AssistantClient.TakeReportedUsage(InputTokens, OutputTokens, ReasoningTokens, HasReasoning);
-    End
-  Else
-    HasUsage := False;
+  AttemptUsage := FPublishedUsage;
+  HasUsage := AssistantUsageFromSnapshot(FPublishedUsage, InputTokens, OutputTokens, ReasoningTokens, HasReasoning);
   If Not HasUsage And (AttemptUsage.Requests = 0) Then
     Exit;
   Root := '';
@@ -5357,17 +4858,6 @@ Begin
   FHoldingContinuation := FHeldAnswer <> '';
 End;
 
-Procedure TProjectAssistantForm.ContinueCodexAfterFinish(Data: PtrInt);
-Begin
-  If csDestroying In ComponentState Then
-    Exit;
-  If (Not FSending) Or FUserCancelled Or (FActiveBackend <> 'codex') Then
-    Exit;
-  If LaunchStoredCodexRun Or (Not FSending) Then
-    Exit;
-  FinishAssistantReply('The continuation could not be started.');
-End;
-
 Function TProjectAssistantForm.CurrentTurnFinishFacts(Truncated, ToolRoundCap, ServiceHadTools: Boolean): TAssistantTurnFinishFacts;
 Var
   I: Integer;
@@ -5421,13 +4911,10 @@ Begin
   OutN := 0;
   ReasonN := 0;
   HasReasoning := False;
-  Native := False;
-  If (FActiveBackend <> 'claude') And (FActiveBackend <> 'codex') And Assigned(AssistantClient) Then
-    Native := AssistantClient.TakeReportedUsage(InN, OutN, ReasonN, HasReasoning);
-  If Native Then
-    AssistantClient.NoteReportedUsage(InN, OutN, ReasonN, HasReasoning);
-  RememberPlanItemUsage(FPlanItemUsage, FTrace, FBuildWorkSectionTitle, (FActiveBackend = 'claude'), (FActiveBackend = 'codex'), FClaudeUsageReported,
-    FClaudeHasCached, Native, FClaudeInputTokens, FClaudeOutputTokens, FClaudeCachedInputTokens, InN, OutN,
+  Native := AssistantUsageFromSnapshot(FPublishedUsage, InN, OutN, ReasonN, HasReasoning);
+  RememberPlanItemUsage(FPlanItemUsage, FTrace, FBuildWorkSectionTitle, AssistantBackendContinuity(FActiveBackend) = acoRuntimeSession,
+    AssistantBackendContinuity(FActiveBackend) = acoRecapOnly, FPublishedUsage.Reported, FPublishedUsage.HasCached, Native,
+    FPublishedUsage.InputTokens, FPublishedUsage.OutputTokens, FPublishedUsage.CachedInputTokens, InN, OutN,
     CurrentStreamDurationMs);
 End;
 
@@ -5437,72 +4924,14 @@ Var
   WorkedMs: Integer;
   Truncated, ToolRoundCap, HadTools: Boolean;
   FinishFacts: TAssistantTurnFinishFacts;
-  Answer: TAssistantContinuation;
-  RetainSession, RetainClaude: Boolean;
 Begin
-  RetainSession := FRetainCodexSession;
-  FRetainCodexSession := False;
-  RetainClaude := FRetainClaudeSession;
-  FRetainClaudeSession := False;
-  { Notice on every return. A nil listener stops at the assigned check. }
+  If AssistantFinishIsLate(FSending) Then Exit;
   Try
-  If FSending And (Not FUserCancelled) And TryDeferDroppedTransport(FLiveContent, ErrorText, ErrorText) Then
-    Begin
-      { Keep the broker. The process is dead; the same prompt is started again after the wait. }
-      ReleaseCodexProcess;
-      ReleaseClaudeProcess;
-      Exit;
-    End;
-  { Only a live process finish cancels its broker. A late HTTP finish must not. }
-  If FSending And (FActiveBackend = 'codex') And (Assigned(FCodexRun) Or FCodexLaunchReady) Then
-    If RetainSession And Assigned(FCodexRun) And FCodexRun.KeepsSession Then
-      Begin
-        If Assigned(FToolBroker) Then
-          FToolBroker.Cancel;
-      End
-    Else
-      ReleaseCodexRun;
-  If FSending And (FActiveBackend = 'claude') And (Assigned(ClaudeRuntime.Worker) Or FClaudeLaunchReady) Then
-    If RetainClaude And ClaudeRuntime.CanPark Then
-      Begin
-        FClaudeIdleSince := GetTickCount64;
-      End
-    Else
-      ReleaseClaudeProcess;
-  ClearTransportWait;
-  FCodexLaunchReady := False;
-  FClaudeLaunchReady := False;
   ResolvedError := ErrorText;
-  If IsAssistantProgressStatus(ResolvedError) Then
-    ResolvedError := '';
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-    AssistantClient.ToolsEnabled := ActiveMode <> amChat;
-  { Second IsFinished (or Stop after finish) must not append another conversation row. }
-  If AssistantFinishIsLate(FSending) Then
-    Begin
-      If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-        AssistantClient.MarkStreamComplete;
-      Exit;
-    End;
-  If FUserCancelled Then
-    Begin
-      FUserCancelled := False;
-      FStreamingActive := False;
-      If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-        AssistantClient.MarkStreamComplete;
-      If FBuildWorkSectionIndex >= 0 Then
-        SetBuildStatusFeedback(Format('"%s" cancelled — still in progress.',
-          [FBuildWorkSectionTitle]));
-      FPendingReviewErrorOffer := False;
-      UnlockModeAfterSend;
-      SetSending(False);
-      Exit;
-    End;
-  Truncated := False;
-  ToolRoundCap := False;
-  HadTools := False;
-  If Assigned(AssistantClient) Then
-    AssistantClient.TakeTurnFinishFacts(Truncated, ToolRoundCap, HadTools);
+  If IsAssistantProgressStatus(ResolvedError) Then ResolvedError := '';
+  Truncated := TurnResult.Truncated;
+  ToolRoundCap := TurnResult.ToolRoundCap;
+  HadTools := TurnResult.ToolCount > 0;
   FLastTurnFinish.Reason := atfFinished;
   FLastTurnFinish.Unfinished := False;
   { FLive* are authoritative for the completed stream (pane may be browsing elsewhere). }
@@ -5514,45 +4943,9 @@ Begin
     End
   Else
     Begin
-      { Full conversation for the API lives on AssistantClient (all prior turns). }
       FinishFacts := CurrentTurnFinishFacts(Truncated, ToolRoundCap, HadTools);
       FLastTurnFinish := ClassifyAssistantTurnFinish(FinishFacts);
-      If (FActiveBackend = 'codex') And FLastTurnFinish.Unfinished And (Not FinishFacts.PlanItemBlockedWithUserAction) Then
-        Begin
-          Answer := AssistantDecideContinuation(FinishFacts, False, False, FContinuationCount, FContinuationCap,
-            FBuildWorkSectionTitle);
-          If Answer.ContinueTurn Then
-            Begin
-              Inc(FContinuationCount);
-              If Answer.Note <> '' Then
-                PostRecoverySentence(Answer.Note);
-              If Length(FLiveContent) > Length(FHeldAnswer) Then
-                FHeldAnswer := FLiveContent;
-              FHoldingContinuation := FHeldAnswer <> '';
-              If RetainSession And Assigned(FCodexRun) And FCodexRun.CanContinue(CurrentCodexBinding) Then
-                CodexLaunch.ThreadPrompt := AssistantContinuationInstruction
-              Else
-                Begin
-                  If ContinuationToolRecap <> '' Then
-                    CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding +
-                      'Last tool results:' + LineEnding + ContinuationToolRecap;
-                  If Trim(FLiveContent) <> '' Then
-                    CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding +
-                      'Assistant so far:' + LineEnding + Copy(FLiveContent, 1, 8000);
-                  CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding + AssistantContinuationInstruction;
-                  CodexLaunch.ThreadPrompt := '';
-                End;
-              FCodexLaunchReady := True;
-              Application.QueueAsyncCall(@ContinueCodexAfterFinish, 0);
-              Exit;
-            End
-          Else If Answer.Note <> '' Then
-            PostRecoverySentence(Answer.Note);
-        End;
-      { Item 3.3: an empty finished reply becomes one trace summary before Ready. Existing text is kept. }
       EnsureFinalAssistantSummary;
-      If (FActiveBackend <> 'claude') And Assigned(AssistantClient) And (FLiveContent <> '') Then
-        AssistantClient.AddMessage(amrAssistant, FLiveContent);
       FContextUsed := FContextUsed + Length(FLiveContent) Div 4 + 20;
       If FLiveThinking <> '' Then
         FContextUsed := FContextUsed + Length(FLiveThinking) Div 4;
@@ -5608,8 +5001,7 @@ Begin
       RefreshComposerImages;
     End;
   FComposerImagesSent := False;
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-    AssistantClient.MarkStreamComplete;
+  If AssistantTurnContinuity(FActiveBackend).ExportHistory Then RebuildClientFromConversation;
   { Validation evidence can auto-complete when the root is not a Git repository.
     In a repository the model sets Status, and that plan file is committed before the item counts as complete.
     An item that is already complete does not stop the plan agent. }
@@ -5678,49 +5070,6 @@ Begin
   End;
 End;
 
-Procedure TProjectAssistantForm.StreamToken(Const ContentSnapshot, ThinkingSnapshot: String;
-  IsFinished: Boolean; Const ErrorText: String);
-Var
-  FinishErr: String;
-Begin
-  If csDestroying In ComponentState Then
-    Begin
-      ClassifyFormFault(Self, afoCallbackAfterDetach, 'TProjectAssistantForm.StreamToken', Nil, False);
-      Exit;
-    End;
-  { Invoked on the main thread (Queue) from the stream worker. }
-  If FUserCancelled Then
-    Begin
-      If IsFinished Then
-        Begin
-          FUserCancelled := False;
-          FStreamingActive := False;
-          If Assigned(AssistantClient) Then
-            AssistantClient.MarkStreamComplete;
-          UnlockModeAfterSend;
-          SetSending(False);
-        End;
-      Exit;
-    End;
-  If Not IsFinished Then
-    Begin
-      ApplyAssistantSnapshots(ContentSnapshot, ThinkingSnapshot);
-      If ErrorText <> '' Then
-        If AssistantProgressPhase(ErrorText) = ErrorText Then
-          SetStreamPhase(ErrorText)
-        Else
-          AdoptRecoverySentence(ErrorText);
-      Exit;
-    End;
-  FinishErr := ErrorText;
-  If IsAssistantProgressStatus(FinishErr) Then
-    FinishErr := '';
-  { Apply final snapshot only while still the active send (not a duplicate finish). }
-  If FSending And ((ContentSnapshot <> '') Or (ThinkingSnapshot <> '')) Then
-    ApplyAssistantSnapshots(ContentSnapshot, ThinkingSnapshot);
-  FinishAssistantReply(FinishErr);
-End;
-
 Procedure TProjectAssistantForm.StopStream;
 Var
   WorkedMs: Integer;
@@ -5730,34 +5079,11 @@ Begin
   { First, before any free or wait. A tool already on this thread sees the flag and kills its child. }
   RequestAssistantToolStop;
   FUserCancelled := True;
-  If AssistantIdeToolBusy Then
-    Begin
-      If Assigned(FCodexRun) Then
-        FCodexRun.Cancel;
-      ClaudeRuntime.Cancel;
-      If Assigned(FToolBroker) Then
-        FToolBroker.Cancel;
-      If Assigned(AssistantClient) Then
-        AssistantClient.RequestCancel;
-      Exit;
-    End;
-  ClearTransportWait;
-  FCodexLaunchReady := False;
-  FClaudeLaunchReady := False;
-  ReleaseCodexRun;
-  ReleaseClaudeProcess;
-  { CancelStream pumps CheckSynchronize so Queue/Synchronize cannot deadlock. }
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-    Begin
-      AssistantClient.CancelStream;
-      AssistantClient.ToolsEnabled := ActiveMode <> amChat;
-    End;
+  If Assigned(Coordinator) Then Coordinator.Stop;
   If FStreamingActive Or (FLiveUser <> '') Then
     Begin
       If (FLiveContent <> '') Or (FLiveThinking <> '') Then
         Begin
-          If (FActiveBackend <> 'claude') And Assigned(AssistantClient) And (FLiveContent <> '') Then
-            AssistantClient.AddMessage(amrAssistant, FLiveContent);
           FContextUsed := FContextUsed + Length(FLiveContent) Div 4 + 20;
         End;
       FDisplayUser := FLiveUser;
@@ -5784,7 +5110,6 @@ Begin
   RefreshConversationList;
   RefreshChatDisplay(True, True);
   PersistSession;
-  ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
   If FPlanAgentRunning Then
     StopRunPlan(preUserStop, 'stream cancelled by user');
   WorkflowLogger.Info('ProjectAssistant', 'Stream cancelled by user');
@@ -5899,18 +5224,6 @@ Begin
     Exit;
   If AutoSend And (Not TurnEngineReady) Then
     Exit;
-  If AutoSend And (FActiveBackend = 'grok') Then
-    Begin
-      If (Not Assigned(AssistantChatConfig)) Or (Not AssistantChatConfig.IsSignedIn) Then
-        Begin
-          AppendMessage('user', DisplayText);
-          AppendMessage('system', 'Sign in under Settings to send this request to the Assistant.');
-          Exit;
-        End;
-      If Not Assigned(AssistantClient) Then
-        Exit;
-      RefreshFromConfig;
-    End;
   { One capability check for every backend. A missing modality list allows attach. }
   If AutoSend And (Length(Refs) > 0) And (Not ComposerAttachAllowed(BlockReason)) Then
     Begin
@@ -5922,106 +5235,27 @@ Begin
         InputMemo.Text := DisplayText;
       Exit;
     End;
-  If AutoSend And (FActiveBackend = 'claude') Then
+  If Not AutoSend Then
     Begin
-      Result := SubmitClaudeMessage(DisplayText, ApiText);
+      AppendMessage('user', DisplayText);
       Exit;
     End;
-  If AutoSend And (FActiveBackend = 'codex') Then
-    Begin
-      Result := SubmitChatGPTMessage(DisplayText, ApiText);
-      Exit;
-    End;
-  If AutoSend Then
-    Begin
-      MaybeWarnHighContextUsage;
-      { Visible words stay DisplayText. The look sentence is model text only. }
-      ModelText := AssistantImageModelText(ApiText, Length(Refs));
-      FinalApi := BuildSubmitApiText(ModelText, WithContext);
-      BeginSubmittedTurn(DisplayText, FinalApi, WithContext);
-      { Prior turns already on AssistantClient are sent with this request (trimmed if huge).
-        IDE context is already a text suffix on FinalApi. It is not an image part. }
-      If AssistantTurnContinuity(FActiveBackend).ExportHistory Then
-        AssistantClient.AddUserMessage(FinalApi, Refs);
-      FContextUsed := AssistantClient.EstimatedPromptTokens;
-      If FContextUsed < Length(FinalApi) Div 4 Then
-        FContextUsed := Length(FinalApi) Div 4 + 8;
-      FStatusPhase := AssistantPhaseWaiting;
-      SetSending(True);
-      BeginAssistantReply;
-      RevealSubmittedPrompt;
-      { Large skill + IDE context means a noticeable wait before the first token.
-        That gap is model/server time-to-first-token, not local UI hang. }
-      FTurnEventsFile := '';
-      If TGrokTurnBackend.StartLocal(AssistantClient, InFlightTurnId, ActiveMode <> amChat, @StreamToken) Then
-        Begin
-          FComposerImagesSent := Length(Refs) > 0;
-          Result := True;
-        End
-      Else
-        Begin
-          FinishAssistantReply(AssistantClient.LastError);
-          If Assigned(GrokOAuthClient) And (Not GrokOAuthClient.IsAuthenticated) Then
-            SettingsActionExecute(Nil);
-          Result := False;
-        End;
-    End
-  Else
-    AppendMessage('user', DisplayText);
+  RefreshFromConfig;
+  MaybeWarnHighContextUsage;
+  ModelText := AssistantImageModelText(ApiText, Length(Refs));
+  FinalApi := BuildSubmitApiText(ModelText, WithContext);
+  Result := StartInteractiveTurn(DisplayText, FinalApi, WithContext, False, Refs);
 End;
 
 Procedure TProjectAssistantForm.SteerQueuedText(Const UserText: String);
-Begin
-  If Trim(UserText) = '' Then
-    Exit;
-  If Assigned(FCodexRun) Then
-    Begin
-      If FCodexRun.Steer(UserText) Then
-        Begin
-          NoteDirectSteer(UserText, Nil);
-          SetStreamPhase(AssistantPhaseSteering);
-        End
-      Else
-        InputMemo.Text := UserText;
-      Exit;
-    End;
-  If Assigned(ClaudeRuntime.Worker) Then
-    Begin
-      If ClaudeSteer(UserText, Nil) Then SetStreamPhase(AssistantPhaseSteering)
-      Else If Assigned(InputMemo) Then InputMemo.Text := UserText;
-      Exit;
-    End;
-  If (Not AssistantCanSteer(FActiveBackend)) Or FTransportWait Then
-    Begin
-      If Assigned(InputMemo) Then
-        InputMemo.Text := UserText;
-      Exit;
-    End;
-  If Assigned(AssistantClient) Then
-    AssistantClient.EnqueueSteer(UserText);
-  SetStreamPhase(AssistantPhaseSteering);
-  WorkflowLogger.Info('ProjectAssistant', 'Steer queued (' + IntToStr(Length(Trim(UserText))) + ' chars)');
-End;
-
-{ The kept Claude Code program reads the message before its next model call, or answers it after the current
-  answer with a result of its own; the turn ends once it is answered either way. }
-Function TProjectAssistantForm.ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
 Var
-  Images: TClaudeImageArray;
-  ImageError: String;
+  Failure: String;
 Begin
-  Result := False;
-  If (Not FSending) Or (Not Assigned(ClaudeRuntime.Worker)) Or FTransportWait Then
-    Exit;
-  SetLength(Images, 0);
-  If (Length(Refs) > 0) And
-    (Not ClaudeImagesFromRefs(ProjectAssistantRoot, AssistantImageRefsToJson(Refs), Images, ImageError)) Then
-    Exit;
-  Result := ClaudeRuntime.Worker.Steer(ClaudeUserMessageLine(AssistantImageModelText(SteerText, Length(Refs)), Images));
-  If Result Then
+  If Trim(UserText) = '' Then Exit;
+  If Not SteerTurn(UserText, Nil, Failure) Then
     Begin
-      NoteDirectSteer(SteerText, Refs);
-      WorkflowLogger.Info('ProjectAssistant', 'Claude steer added (' + IntToStr(Length(Trim(SteerText))) + ' chars)');
+      InputMemo.Text := UserText;
+      SetCurrentSystemNote(Failure);
     End;
 End;
 
@@ -6865,37 +6099,12 @@ Begin
         Begin
           ParseAssistantImageRefs(FComposerImagesJson, Refs);
           Refs := LimitAssistantImageRefs(Refs);
-          If (FActiveBackend = 'codex') Then
+          If Not SteerTurn(UserText, Refs, Reason) Then
             Begin
-              If (Not Assigned(FCodexRun)) Or
-                (Not FCodexRun.Steer(AssistantImageModelText(UserText, Length(Refs)), AssistantImageRefsToJson(Refs))) Then
-                Begin
-                  If Assigned(FCodexRun) And (FCodexRun.LastSteerError <> '') Then
-                    Begin
-                      SetCurrentSystemNote(FCodexRun.LastSteerError);
-                      RunAssistantModal(FCodexRun.LastSteerError, mtInformation, [mbOK], 0);
-                    End
-                  Else
-                    PicturesStay;
-                  Exit;
-                End;
-              NoteDirectSteer(UserText, Refs);
-            End
-          Else If FActiveBackend = 'claude' Then
-            Begin
-              If Not ClaudeSteer(UserText, Refs) Then
-                Begin
-                  PicturesStay;
-                  Exit;
-                End;
-            End
-          Else If (Not AssistantCanSteer(FActiveBackend)) Or FTransportWait Then
-            Begin
+              SetCurrentSystemNote(Reason);
               PicturesStay;
               Exit;
-            End
-          Else If (Not Assigned(AssistantClient)) Or (Not AssistantClient.EnqueueSteer(UserText, Refs)) Then
-            Exit;
+            End;
           InputMemo.Clear;
           FComposerImagesJson := '';
           RefreshComposerImages;
@@ -6919,13 +6128,6 @@ Begin
     End;
   If Not TurnEngineReady Then
     Exit;
-  If (FActiveBackend = 'grok') And
-    ((Not Assigned(AssistantChatConfig)) Or (Not AssistantChatConfig.IsSignedIn)) Then
-    Begin
-      RunAssistantModal('Sign in with SuperGrok / X Premium in Settings before sending.', mtInformation, [mbOK], 0);
-      SettingsActionExecute(Nil);
-      Exit;
-    End;
   If Not SubmitUserText(UserText, True) Then Exit;
   InputMemo.Clear;
   StashComposerImages;
@@ -7093,50 +6295,8 @@ End;
 
 Procedure TProjectAssistantForm.SubmitReviewRequest(Const DisplayLabel, ApiText: String);
 Begin
-  If Trim(ApiText) = '' Then
-    Exit;
-  If FSending Then
-    Exit;
-  If (FActiveBackend = 'claude') Then
-    Begin
-      SubmitClaudeMessage(DisplayLabel, ApiText);
-      Exit;
-    End;
-  If (FActiveBackend = 'codex') Then
-    Begin
-      SubmitChatGPTMessage(DisplayLabel, ApiText);
-      Exit;
-    End;
-  If (Not Assigned(AssistantChatConfig)) Or (Not AssistantChatConfig.IsSignedIn) Then
-    Begin
-      AppendMessage('user', DisplayLabel);
-      AppendMessage('system', 'Sign in under Settings to send this review to the Assistant.');
-      Exit;
-    End;
-  If Not Assigned(AssistantClient) Then
-    Exit;
-  RefreshFromConfig;
-  ApplyActiveMode;
-  { Reviews: short list label, full messages only in the API body, no IDE file dump, no tools. }
-  SetCurrentUserDisplay(DisplayLabel, False);
-  FLiveUser := FDisplayUser;
-  FLiveContent := '';
-  FLiveThinking := '';
-  FAssistantContent := '';
-  FAssistantThinking := '';
-  AppendMessage('user', FDisplayUser);
-  AssistantClient.AddMessage(amrUser, ApiText);
-  FContextUsed := FContextUsed + Length(ApiText) Div 4 + 8;
-  FStatusPhase := AssistantPhaseWaiting;
-  SetSending(True);
-  BeginAssistantReply;
-  RevealSubmittedPrompt;
-  FTurnEventsFile := '';
-  If Not TGrokTurnBackend.StartLocal(AssistantClient, InFlightTurnId, False, @StreamToken) Then
-    Begin
-      AssistantClient.ToolsEnabled := ActiveMode <> amChat;
-      FinishAssistantReply(AssistantClient.LastError);
-    End;
+  If (Trim(ApiText) = '') Or FSending Or Not TurnEngineReady Then Exit;
+  StartInteractiveTurn(DisplayLabel, ApiText, False, True, Nil);
 End;
 
 Procedure TProjectAssistantForm.ReviewProject(Reason: TCompileReason; Const KindLabel: String);
@@ -7245,7 +6405,7 @@ Begin
     Report := EndRunPlan(preNewChat, 'new chat');
   If FSending Then
     StopStream;
-  ReleaseCodexRun;
+  ReleaseTurn;
   SetSending(False);
   ClearUnsentComposerImages;
   EnsureConversationStore;
@@ -7307,7 +6467,7 @@ Begin
     Conversation turns are already on disk via AppendTurn. }
   If FSending Then
     StopStream;
-  ReleaseCodexRun;
+  ReleaseTurn;
   ClearUnsentComposerImages;
   Caption := 'Project Assistant';
   FSessionProjectKey := '';
@@ -7398,7 +6558,6 @@ Begin
   If Assigned(AssistantClient) Then
     Begin
       AssistantClient.OnTrace := @HandleTraceEvent;
-      AssistantClient.OnContinuationQuery := @QueryContinuation;
     End;
   { Re-sync client tools/mode after shell prefs (and after default tab if no config). }
   ApplyActiveMode;
@@ -7827,7 +6986,7 @@ Begin
   EnsureConversationStore;
   If Not Assigned(ProjectAssistantConversation) Then
     Exit;
-  ReleaseCodexRun;
+  ReleaseTurn;
   If Not ProjectAssistantConversation.ActivateArchive(ArchiveId) Then
     Begin
       RunAssistantModal('Could not open conversation:' + LineEnding + ProjectAssistantConversation.LastError,
@@ -8393,7 +7552,7 @@ Begin
     View.PlanTitle := Title;
   View.CanSend := TurnEngineReady And (Not FSending) And (Not FPlanAgentRunning);
   View.UnavailableSentence := AssistantTurnUnavailableSentence(FActiveBackend);
-  View.CanSteer := FSending And AssistantCanSteer(FActiveBackend) And (Not FTransportWait);
+  View.CanSteer := FSending And AssistantCanSteer(FActiveBackend);
   View.CanStop := FSending;
   View.CanChangeMode := Not (FSending Or FModeLocked);
   View.RemoteApproval := False;
@@ -8845,7 +8004,7 @@ Begin
       Raise Exception.Create('Remove pending attachments before starting the usage benchmark.');
     If AssistantUnsavedWork(amBuild) <> auwNone Then
       Raise Exception.Create(AssistantUnsavedEditsRefusal);
-    If Not TurnEngineReady Or Not ((FActiveBackend = 'codex') Or (FActiveBackend = 'grok') Or (FActiveBackend = 'claude')) Then
+    If Not TurnEngineReady Then
       Raise Exception.Create('Select a working ChatGPT, Grok or Claude connection before starting the benchmark.');
     UsageBenchmark := TAssistantUsageBenchmark.Create(Repository);
     With UsageBenchmark Do
@@ -9099,41 +8258,7 @@ Begin
       ErrorText := 'Nothing is running to steer.';
       Exit;
     End;
-  If Not AssistantCanSteer(FActiveBackend) Then
-    Begin
-      ErrorText := AssistantCapabilitySentence(FActiveBackend, acSteer);
-      Exit;
-    End;
-  If FTransportWait Then
-    Begin
-      ErrorText := 'This connection cannot steer.';
-      Exit;
-    End;
-  If (FActiveBackend = 'codex') Then
-    Begin
-      If Not Assigned(FCodexRun) Or Not FCodexRun.Steer(Trim(MessageText)) Then
-        Begin
-          If Assigned(FCodexRun) And (FCodexRun.LastSteerError <> '') Then
-            ErrorText := FCodexRun.LastSteerError
-          Else
-            ErrorText := 'This connection cannot steer.';
-          Exit;
-        End;
-      NoteDirectSteer(MessageText, Refs);
-    End
-  Else If FActiveBackend = 'claude' Then
-    Begin
-      If Not ClaudeSteer(Trim(MessageText), Refs) Then
-        Begin
-          ErrorText := 'This connection cannot steer.';
-          Exit;
-        End;
-    End
-  Else If (Not Assigned(AssistantClient)) Or (Not AssistantClient.EnqueueSteer(Trim(MessageText), Refs)) Then
-    Begin
-      ErrorText := 'The steer could not be queued.';
-      Exit;
-    End;
+  If Not SteerTurn(Trim(MessageText), Refs, ErrorText) Then Exit;
   SetStreamPhase(AssistantPhaseSteering);
   WorkflowLogger.Info('ProjectAssistant', 'Steer queued (' + IntToStr(Length(Trim(MessageText))) + ' chars)');
   Result := True;

@@ -19,8 +19,12 @@ Type
     Procedure CancelApprovals(Const RunId: String);
   End;
 
+  TContinuationQuery = Function(Truncated, ToolRoundCap, HadToolRound: Boolean; Const AssistantText: String): Boolean Of Object;
+
   TAssistantTurnOptions = Record
-    BackendId, PlanFile: String;
+    ContinueTurn: TContinuationQuery;
+    BackendId, PlanFile, Catalogue: String;
+    HostRecordsTurn: Boolean;
     Skills: TStrings;
     Offer: TAssistantBrokerOffer;
     Resume: Boolean;
@@ -48,9 +52,10 @@ Type
     Input: TAssistantTurnInput;
     BackendId, PlanFile, StartedAt: String;
     StartedTick: QWord;
-    Active, Closed, Settling, UsedTool, Steered: Boolean;
+    Active, Closed, Settling, UsedTool, Steered, HostRecordsTurn: Boolean;
     Current: TAssistantTurnUpdate;
     Notify: TAssistantTurnNotify;
+    ContinueTurn: TContinuationQuery;
     Procedure Launch(Resume: Boolean);
     Procedure ReleaseAttempt(Cancel: Boolean);
     Procedure Receive(Const Event: TAssistantEvent; Const Final: TAssistantTurnSnapshot);
@@ -68,13 +73,14 @@ Type
     Procedure TargetChanged;
     /// Detach the UI before cancellation. The final outcome remains in LastUpdate.
     Procedure Close;
+    Property Running: Boolean Read Active;
     Property LastUpdate: TAssistantTurnUpdate Read Current;
   End;
 
 Implementation
 
 Uses
-  SysUtils, Math, AssistantCapabilities, AssistantHarness, AssistantRecovery, AssistantRecap;
+  SysUtils, Math, AssistantCapabilities, AssistantHarness, AssistantRecovery, AssistantRecap, AssistantToolWire;
 
 Type
   TRetryBudget = Class(TInterfacedObject, IAssistantRetryBudget)
@@ -88,7 +94,7 @@ Type
     Final: TAssistantTurnSnapshot;
   End;
 
-  TAttemptSink = Class(TInterfacedObject, IAssistantTurnEvents, IAssistantTurnTools)
+  TAttemptSink = Class(TInterfacedObject, IAssistantTurnEvents, IAssistantTurnTools, IAssistantMediaTools)
   Private
     Lock: TRTLCriticalSection;
     Owner: TAssistantTurnCoordinator;
@@ -106,6 +112,7 @@ Type
     Procedure Publish(Const Id: String; Const Event: TAssistantEvent);
     Procedure Finish(Const Id: String; Const Snapshot: TAssistantTurnSnapshot);
     Function Execute(Const Id, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+    Function ExecuteMedia(Const Id, CallId, ToolName, ArgumentsJSON: String; Out Output: String; Out Media: TTurnMedia): Boolean;
   End;
 
 Function TRetryBudget.TryRetry(ReplaySafe: Boolean): Boolean;
@@ -225,9 +232,17 @@ End;
 
 Function TAttemptSink.Execute(Const Id, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
 Var
+  Media: TTurnMedia;
+Begin
+  Result := ExecuteMedia(Id, CallId, ToolName, ArgumentsJSON, Output, Media);
+End;
+
+Function TAttemptSink.ExecuteMedia(Const Id, CallId, ToolName, ArgumentsJSON: String; Out Output: String; Out Media: TTurnMedia): Boolean;
+Var
   Target: IAssistantRunGateway;
   Spec: TAssistantToolSpec;
 Begin
+  Media := Default(TTurnMedia);
   Output := 'Inactive turn or unavailable tool.';
   Result := False;
   EnterCriticalSection(Lock);
@@ -244,7 +259,7 @@ Begin
     LeaveCriticalSection(Lock);
   End;
   If Assigned(Target) Then
-    Result := Target.Execute(Id, CallId, ToolName, ArgumentsJSON, Output);
+    Result := ExecuteTurnTool(Target, Id, CallId, ToolName, ArgumentsJSON, Output, Media);
 End;
 
 Constructor TAssistantTurnCoordinator.Create(History: TAssistantConversationStore; RunGateway: IAssistantRunGateway; OnUpdate: TAssistantTurnNotify);
@@ -284,6 +299,8 @@ Begin
     (Value.ConversationId <> Store.OpenConversationId) Then Exit;
   Input := TAssistantTurnRequest.Create(Value).Snapshot;
   BackendId := Options.BackendId;
+  HostRecordsTurn := Options.HostRecordsTurn;
+  ContinueTurn := Options.ContinueTurn;
   PlanFile := Options.PlanFile;
   StartedAt := IsoNowUtc;
   StartedTick := GetTickCount64;
@@ -312,11 +329,15 @@ Begin
     Offer.Subagents := Offer.Subagents And AssistantCapabilityDelivered(BackendId, acSubagents);
     Names := TStringList.Create;
     Try
-      CollectBrokerToolNames(Offer, Names);
+      If Options.Catalogue <> '' Then
+        ReadAssistantToolNames(Options.Catalogue, Names)
+      Else
+        CollectBrokerToolNames(Offer, Names);
       SetLength(Input.Tools, Names.Count);
       Count := 0;
       For Name In Names Do
-        If FindAssistantToolSpec(Name, Spec) And AssistantToolInMode(Name, Input.Mode) Then
+        If FindAssistantToolSpec(Name, Spec) And ((Spec.Modes = []) Or AssistantToolInMode(Name, Input.Mode)) And
+          (Not Spec.Gated Or AssistantCapabilityDelivered(BackendId, Spec.Capability)) Then
           Begin
             Input.Tools[Count] := Spec;
             Inc(Count);
@@ -345,10 +366,20 @@ Var
   Value: TAssistantTurnInput;
   Request: TAssistantTurnRequest;
   Client: IAssistantTurnBackend;
+  Recap: String;
 Begin
   Value := Input;
-  If Not Resume And AssistantTurnContinuity(BackendId).RecoverWithRecap Then
-    Value.ModelInput := AssistantRecapPrompt(AssistantBoundedRecap(Store, Value.Model), Value.ModelInput);
+  If Not Resume And Not Value.IsolatedSession And AssistantTurnContinuity(BackendId).RecoverWithRecap Then
+    Begin
+      AssistantBuildRecap(Store, Store.ProjectRoot, Value.Model, Value.Attachments, AssistantTurnContinuity(BackendId).ReattachImages,
+        AssistantImageMaxAttachments, Recap, Value.FreshAttachments);
+      Value.FreshInput := AssistantRecapPrompt(Recap, Value.ModelInput);
+      If Not Value.PreferResume Then
+        Begin
+          Value.ModelInput := Value.FreshInput;
+          Value.Attachments := Value.FreshAttachments;
+        End;
+    End;
   Request := TAssistantTurnRequest.Create(Value);
   Channel := TAttemptSink.Create(Self);
   Sink := Channel;
@@ -360,7 +391,7 @@ End;
 
 Procedure TAssistantTurnCoordinator.Receive(Const Event: TAssistantEvent; Const Final: TAssistantTurnSnapshot);
 Var
-  Retry: Boolean;
+  Retry, ContinueRequested: Boolean;
   Previous: TAssistantTurnSnapshot;
 Begin
   If Not Active Or Settling Then Exit;
@@ -397,7 +428,10 @@ Begin
     (Current.Snapshot.Content = '') And Not UsedTool And Not Steered And
     (IsTransientNetworkError(Final.ErrorText) Or AssistantRecoverLostRuntime(BackendId, Final.ReplaySafe, Final.SessionMissing, False)) And
     Input.RetryBudget.TryRetry(Final.ReplaySafe);
-  If Retry Then
+  ContinueRequested := (Final.ErrorText = '') And (Final.Fault = afkNone) And Assigned(ContinueTurn) And
+    ContinueTurn(Final.Truncated, Final.ToolRoundCap, UsedTool, Current.Snapshot.Content);
+  If Not Active Then Exit;
+  If Retry Or ContinueRequested Then
     Begin
       ReleaseAttempt(False);
       Previous := Current.Snapshot;
@@ -408,6 +442,14 @@ Begin
       Current.Event.Kind := aekRecovery;
       Current.Event.Text := Final.ErrorText;
       Try
+        Input.PreferResume := ContinueRequested;
+        If ContinueRequested Then
+          Begin
+            Input.ModelInput := AssistantContinuationInstruction;
+            Input.Attachments := Nil;
+            Current.Event.Kind := aekLoopStarted;
+            Current.Event.Text := 'continuation';
+          End;
         Launch(False);
       Except
         On E: Exception Do
@@ -503,7 +545,7 @@ Begin
   Current.Event.Kind := aekTurnEnded;
   Current.Event.Ok := (Current.Snapshot.Fault = afkNone) And (Current.Snapshot.ErrorText = '');
   Try
-    SaveTurn;
+    If Not HostRecordsTurn Then SaveTurn;
   Except
     On E: Exception Do Current.StorageError := E.Message;
   End;
@@ -514,8 +556,8 @@ End;
 Procedure TAssistantTurnCoordinator.Steer(Const MessageText: String; Const Attachments: TAssistantImageRefArray);
 Begin
   If Not Active Or Not Assigned(Backend) Then Raise EAssistantTurnUnavailable.Create('No active turn.');
-  Steered := True;
   Backend.Steer(Input.RunId, MessageText, Attachments);
+  Steered := True;
 End;
 
 Procedure TAssistantTurnCoordinator.Stop;

@@ -208,6 +208,10 @@
         <UnitName Value="AssistantChatGPTBackend"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantIDEGateway.pas"/>
+        <UnitName Value="AssistantIDEGateway"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantClaudeTurn.pas"/>
         <UnitName Value="AssistantClaudeTurn"/>
       </Item>

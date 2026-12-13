@@ -37,13 +37,6 @@ Type
     Procedure Close;
   End;
 
-  TClaudeSubmission = Record
-    SessionId, SessionKey, SubmitText, Prompt, Images: String;
-    Resume, FreshRetried: Boolean;
-    Procedure Prepare(Var Item: TClaudePlanItemSession; PlanRunning: Boolean; Const StoreFile, Key, MessageText, RecapText, Refs: String);
-    Function Recover(Var Item: TClaudePlanItemSession; Const State: TAssistantTurnSnapshot; Const RecapText: String): Boolean;
-  End;
-
 /// Capture the active trusted connection before creating a registered backend.
 Procedure ConfigureClaude(Const Value: TClaudeConnection);
 
@@ -79,47 +72,6 @@ Var
 Procedure ConfigureClaude(Const Value: TClaudeConnection);
 Begin
   ActiveConnection := Value;
-End;
-
-Procedure TClaudeSubmission.Prepare(Var Item: TClaudePlanItemSession; PlanRunning: Boolean;
-  Const StoreFile, Key, MessageText, RecapText, Refs: String);
-Begin
-  Images := Refs;
-  SubmitText := MessageText;
-  FreshRetried := False;
-  If (SessionId = '') Or (SessionKey <> Key) Then
-    Begin
-      SessionId := LoadClaudeSession(StoreFile, Key);
-      SessionKey := Key;
-      If SessionId <> '' Then NoteClaudeHarnessDelivered(SessionId);
-    End;
-  If ApplyClaudePlanItemSession(Item, SessionId, SessionKey, Resume, PlanRunning, SubmitText, Prompt) Then Exit;
-  Resume := AssistantContinuityReusesRuntime('claude', (SessionId <> '') And (SessionKey = Key));
-  If Resume Then
-    Prompt := SubmitText
-  Else
-    Begin
-      SessionId := NewClaudeSessionId;
-      Prompt := RecapText;
-    End;
-End;
-
-Function TClaudeSubmission.Recover(Var Item: TClaudePlanItemSession; Const State: TAssistantTurnSnapshot; Const RecapText: String): Boolean;
-Begin
-  Result := Resume And AssistantRecoverLostRuntime('claude', AssistantMayReplayTurn(State.ReplaySafe),
-    ClaudeSessionMissing(State.ErrorText), FreshRetried);
-  If Not Result Then Exit;
-  FreshRetried := True;
-  SessionId := NewClaudeSessionId;
-  Resume := False;
-  If Item.Active Then
-    Begin
-      Item.Resume := False;
-      Item.SessionId := SessionId;
-      Prompt := SubmitText;
-    End
-  Else
-    Prompt := RecapText;
 End;
 
 Procedure TClaudeRuntime.Cancel;
@@ -237,14 +189,26 @@ Begin
   If (Connection.Executable = '') Or (Connection.Model <> Value.Model) Or (Connection.Target <> Value.Target) Or
     (Value.RunId = '') Or (Value.ConversationId = '') Then Raise EAssistantTurnUnavailable.Create('Claude connection or target unavailable.');
   SessionKey := Connection.ConnectionId + '|' + Connection.Directory + '|' + Value.ConversationId;
-  If ContinueSession Then SessionId := LoadClaudeSession(Connection.SessionFile, SessionKey)
-  Else SessionId := NewClaudeSessionId;
+  If Value.SessionKey <> '' Then SessionKey := Connection.ConnectionId + '|' + Connection.Directory + '|' + Value.SessionKey;
+  SessionId := '';
+  If ContinueSession Or Value.PreferResume Then SessionId := LoadClaudeSession(Connection.SessionFile, SessionKey);
+  If Not ContinueSession Then
+    Begin
+      ContinueSession := SessionId <> '';
+      If Not ContinueSession Then
+        Begin
+          SessionId := NewClaudeSessionId;
+          If Value.FreshInput <> '' Then Value.ModelInput := Value.FreshInput;
+        End;
+    End;
   If SessionId = '' Then Raise EAssistantTurnUnavailable.Create('Claude session unavailable.');
   Settings := Default(TClaudeTurnSettings);
   Settings.Executable := Connection.Executable;
   Settings.Model := Value.Model;
   Settings.WorkingDirectory := Connection.Directory;
   Settings.Effort := Connection.Effort;
+  If Value.Effort <> '' Then Settings.Effort := Value.Effort;
+  Settings.EventsFile := Value.EventsFile;
   Settings.SessionId := SessionId;
   Settings.Resume := ContinueSession;
   Settings.SystemPrompt := Value.Instructions;

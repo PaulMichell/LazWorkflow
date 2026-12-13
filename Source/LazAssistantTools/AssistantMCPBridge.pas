@@ -238,6 +238,8 @@ Var
   CallSucceeded: Boolean;
   CallResult, CallError: String;
   CallImages: TMCPToolImages;
+  Media: TTurnMedia;
+  Index: Integer;
 Begin
   Try
     EnterCriticalSection(CallLock);
@@ -254,7 +256,13 @@ Begin
     Try
       If Assigned(Channel) Then
         Begin
-          CallSucceeded := Channel.Execute(RunId, CallId, Tool, Arguments, CallResult);
+          CallSucceeded := ExecuteTurnTool(Channel, RunId, CallId, Tool, Arguments, CallResult, Media);
+          SetLength(CallImages, Length(Media.Images));
+          For Index := 0 To High(Media.Images) Do
+            Begin
+              CallImages[Index].Data := Media.Images[Index].Data;
+              CallImages[Index].MimeType := Media.Images[Index].MimeType;
+            End;
           If Not CallSucceeded Then CallError := CallResult;
         End
       Else
@@ -414,7 +422,7 @@ Begin
     End
   Else If GetCurrentThreadId = MainThreadID Then
     Result := FBroker.ExecuteCall(CallRunId, CallId, Tool, Arguments, ResultText, ErrorText, Images)
-  Else If (Tool = 'run_command') And Not Assigned(Channel) Then
+  Else If Tool = 'run_command' Then
     Result := RunCommandToEnd(CallRunId, Arguments, CallId, ResultText, ErrorText)
   Else
     Result := QueueCall(CallRunId, Tool, Arguments, CallId, ResultText, ErrorText, Images);

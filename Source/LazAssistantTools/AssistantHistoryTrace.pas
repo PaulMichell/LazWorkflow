@@ -138,11 +138,8 @@ Begin
     EnsureConversationStore;
     If ProjectAssistantConversation.ProjectRoot = '' Then
       Exit;
-    If Assigned(AssistantClient) Then
-      Begin
-        Turn.MessagesJson := AssistantClient.ExportUnstoredMessagesJson;
-        Turn.AttachmentsJson := AssistantClient.OpeningUserAttachmentsJson;
-      End;
+    Turn := Default(TConversationTurn);
+    Turn.MessagesJson := TurnResult.MessagesJson;
     If (Trim(Turn.AttachmentsJson) = '') And (Trim(FPendingTurnAttachments) <> '') Then
       Turn.AttachmentsJson := FPendingTurnAttachments;
     If Trim(ErrorText) = '' Then
@@ -198,7 +195,7 @@ Begin
     Else
       Turn.ThinkingMs := 0;
     Turn.Model := FModelName;
-    If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
+    If Assigned(AssistantClient) Then
       Turn.Skill := AssistantClient.ActiveSkill
     Else
       Turn.Skill := '';
@@ -214,15 +211,11 @@ Begin
     Turn.EventsFile := '';
     If FTurnEventsFile <> '' Then
       Turn.EventsFile := AssistantEventsRelativePath(FTurnEventsFile, ProjectAssistantConversation.ProjectRoot)
-    Else If Assigned(AssistantClient) And (AssistantClient.LastEventsFile <> '') Then
-      Turn.EventsFile := AssistantEventsRelativePath(AssistantClient.LastEventsFile,
-        ProjectAssistantConversation.ProjectRoot);
+    Else Turn.EventsFile := '';
     If ProjectAssistantConversation.AppendTurn(Turn, Entry) Then
       Begin
         FTurnRecorded := True;
         StoredTurnId := Turn.Id;
-        If (FActiveBackend <> 'claude') And Assigned(AssistantClient) Then
-          AssistantClient.NoteMessagesStored;
         RefreshHistoryCombo;
       End
     Else

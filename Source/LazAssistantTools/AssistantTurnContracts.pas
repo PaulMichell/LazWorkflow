@@ -27,6 +27,9 @@ Type
     RetryBudget: IAssistantRetryBudget;
     History: Array Of TConversationTurn;
     RunId, ConversationId, Target, Model: String;
+    SessionKey, EventsFile, FreshInput, Effort: String;
+    PreferResume, IsolatedSession: Boolean;
+    FreshAttachments: TAssistantImageRefArray;
     Mode: TAssistantMode;
     DisplayText, ModelInput, Instructions: String;
     Attachments: TAssistantImageRefArray;
@@ -50,6 +53,20 @@ Type
 
   IAssistantTurnTools = Interface
     Function Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+  End;
+
+  TTurnImage = Record
+    MimeType, Data: String;
+  End;
+  TTurnImages = Array Of TTurnImage;
+  TTurnMedia = Record
+    Refs: TAssistantImageRefArray;
+    Images: TTurnImages;
+  End;
+
+  IAssistantMediaTools = Interface
+    ['{9D6BC0E7-56C2-4311-857B-DC21A92BE59F}']
+    Function ExecuteMedia(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String; Out Media: TTurnMedia): Boolean;
   End;
 
   IAssistantTurnBackend = Interface
@@ -79,6 +96,8 @@ Type
   End;
   TAssistantTurnFactory = Class Of TAssistantTurnBackend;
 
+Function ExecuteTurnTool(Const Tools: IAssistantTurnTools; Const Id, CallId, Name, Args: String; Out Output: String; Out Media: TTurnMedia): Boolean;
+
 /// Adapter units register after their capability descriptor during initialization.
 Procedure RegisterAssistantTurnFactory(Const Id: String; Factory: TAssistantTurnFactory);
 Function HasAssistantTurnFactory(Const Id: String): Boolean;
@@ -88,6 +107,17 @@ Implementation
 
 Uses
   AssistantCapabilities;
+
+Function ExecuteTurnTool(Const Tools: IAssistantTurnTools; Const Id, CallId, Name, Args: String; Out Output: String; Out Media: TTurnMedia): Boolean;
+Var
+  Rich: IAssistantMediaTools;
+Begin
+  Media := Default(TTurnMedia);
+  If Supports(Tools, IAssistantMediaTools, Rich) Then
+    Result := Rich.ExecuteMedia(Id, CallId, Name, Args, Output, Media)
+  Else
+    Result := Tools.Execute(Id, CallId, Name, Args, Output);
+End;
 
 Type
   TFactoryEntry = Record
@@ -102,6 +132,7 @@ Var
 Function CopyInput(Const Value: TAssistantTurnInput): TAssistantTurnInput;
 Begin
   Result := Value;
+  Result.FreshAttachments := Copy(Value.FreshAttachments);
   Result.Attachments := Copy(Value.Attachments);
   Result.Tools := Copy(Value.Tools);
   Result.History := Copy(Value.History);
