@@ -36,9 +36,11 @@ Function IsRegularFile(Const Path: String; MaxBytes: Int64): Boolean;
 /// Safe-file existence test. True for any entry, including a dangling symlink. The final component is not followed.
 Function PathEntryExists(Const Path: String): Boolean;
 /// Exclusive create for the Git config lock. ErrorText is the OS message. Caller closes Handle with FileClose.
-Function TryExclusiveCreate(Const Path: String; Out Handle: THandle; Out ErrorText: String): Boolean;
+Function TryExclusiveCreate(Const Path: String; Out Handle: THandle; Out ErrorText: String; PrivateMode: Boolean = True): Boolean;
 /// Replaces DestinationPath with the exclusive file. Caller closes any handle on SourcePath first.
 Function ReplaceWithExclusiveFile(Const SourcePath, DestinationPath: String; Out ErrorText: String; OwnerOnly: Boolean = False): Boolean;
+/// Serialize editable text before atomic replacement. Returns the published bytes or raises on failure.
+Function SaveDocumentLines(Const Path: String; Lines: TStrings): RawByteString;
 /// Publish a private settings, session or cache file from complete byte strings.
 Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String; Const Header: RawByteString = ''): Boolean;
 
@@ -665,7 +667,7 @@ Begin
   {$ENDIF}
 End;
 
-Function TryExclusiveCreate(Const Path: String; Out Handle: THandle; Out ErrorText: String): Boolean;
+Function TryExclusiveCreate(Const Path: String; Out Handle: THandle; Out ErrorText: String; PrivateMode: Boolean): Boolean;
 {$IFDEF UNIX}
 Var
   Opened: cint;
@@ -675,7 +677,10 @@ Begin
   Handle := THandle(-1);
   ErrorText := '';
   {$IFDEF UNIX}
-  Opened := fpOpen(PChar(Path), O_WRONLY Or O_CREAT Or O_EXCL, &600);
+  If PrivateMode Then
+    Opened := fpOpen(PChar(Path), O_WRONLY Or O_CREAT Or O_EXCL, &600)
+  Else
+    Opened := fpOpen(PChar(Path), O_WRONLY Or O_CREAT Or O_EXCL, &666);
   If Opened < 0 Then
     Begin
       ErrorText := SysErrorMessage(fpGetErrno);
@@ -755,7 +760,7 @@ Begin
   {$ENDIF}
 End;
 
-Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String; Const Header: RawByteString): Boolean;
+Function PublishFile(Const Path: String; Const Body, Header: RawByteString; OwnerOnly: Boolean; Out ErrorText: String): Boolean;
 Var
   Identifier: TGUID;
   Temporary: String;
@@ -770,7 +775,7 @@ Begin
       Exit;
     End;
   Temporary := Path + '.' + GUIDToString(Identifier) + '.tmp';
-  If Not TryExclusiveCreate(Temporary, Handle, ErrorText) Then
+  If Not TryExclusiveCreate(Temporary, Handle, ErrorText, OwnerOnly Or PathEntryExists(Path)) Then
     Exit;
   Try
     Try
@@ -781,7 +786,11 @@ Begin
             Output.WriteBuffer(Header[1], Length(Header));
           {$IFDEF TEST_PRIVATE_SAVE}
           If SaveFailure = sfWrite Then
-            Raise EWriteError.Create('Injected write failure');
+            Begin
+              If Length(Body) > 1 Then
+                Output.WriteBuffer(Body[1], Length(Body) Div 2);
+              Raise EWriteError.Create('Injected short write');
+            End;
           {$ENDIF}
           If Body <> '' Then
             Output.WriteBuffer(Body[1], Length(Body));
@@ -806,7 +815,7 @@ Begin
       {$ENDIF}
       If Not Closed Then
         Raise EInOutError.Create('Could not close temporary file.');
-      Result := ReplaceWithExclusiveFile(Temporary, Path, ErrorText, True);
+      Result := ReplaceWithExclusiveFile(Temporary, Path, ErrorText, OwnerOnly);
     Except
       On E: Exception Do
         ErrorText := E.Message;
@@ -815,6 +824,86 @@ Begin
     If (Not Result) And (Not SysUtils.DeleteFile(Temporary)) Then
       ErrorText := ErrorText + ' Could not remove ' + Temporary;
   End;
+End;
+
+Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String; Const Header: RawByteString): Boolean;
+Begin
+  Result := PublishFile(Path, Body, Header, True, ErrorText);
+End;
+
+{ Memo controls use platform line endings. Keep the existing text format without
+  changing the caller's lines or their modification state. }
+Procedure PreserveDocumentFormat(Const Path: String; Var Body: RawByteString);
+Const
+  UTF8Marker: RawByteString = #$EF#$BB#$BF;
+Var
+  Input: TFileStream;
+  Buffer: Array[0..4095] Of AnsiChar;
+  Count, Index: Integer;
+  First: Boolean;
+  Following: AnsiChar;
+Begin
+  If Not FileExists(Path) Then
+    Exit;
+  Input := TFileStream.Create(Path, fmOpenRead Or fmShareDenyNone);
+  Try
+    First := True;
+    Repeat
+      Count := Input.Read(Buffer, SizeOf(Buffer));
+      If Count < 0 Then
+        Raise EReadError.Create('Could not read document format.');
+      If First And (Count >= 3) And CompareMem(@Buffer[0], @UTF8Marker[1], 3) And (Copy(Body, 1, 3) <> UTF8Marker) Then
+        Body := UTF8Marker + Body;
+      First := False;
+      For Index := 0 To Count - 1 Do
+        Case Buffer[Index] Of
+          #10:
+            Begin
+              Body := AdjustLineBreaks(Body, tlbsLF);
+              Exit;
+            End;
+          #13:
+            Begin
+              If Index + 1 < Count Then
+                Following := Buffer[Index + 1]
+              Else If Input.Read(Following, 1) <> 1 Then
+                Following := #0;
+              If Following = #10 Then
+                Body := AdjustLineBreaks(Body, tlbsCRLF)
+              Else
+                Body := AdjustLineBreaks(Body, tlbsCR);
+              Exit;
+            End;
+          #0: Exit;
+        Else
+          Continue;
+        End;
+    Until Count = 0;
+  Finally
+    Input.Free;
+  End;
+End;
+
+Function SaveDocumentLines(Const Path: String; Lines: TStrings): RawByteString;
+Var
+  Output: TMemoryStream;
+  ErrorText: String;
+Begin
+  Output := TMemoryStream.Create;
+  Try
+    Lines.SaveToStream(Output);
+    SetString(Result, PAnsiChar(Output.Memory), Output.Size);
+  Finally
+    Output.Free;
+  End;
+  {$IFDEF UNIX}
+  { A directory rename alone does not enforce the existing document's write permission. }
+  If PathEntryExists(Path) And (fpAccess(PChar(Path), W_OK) <> 0) Then
+    Raise EWriteError.Create('Cannot write "' + Path + '". ' + SysErrorMessage(fpGetErrno));
+  {$ENDIF}
+  PreserveDocumentFormat(Path, Result);
+  If Not PublishFile(Path, Result, '', False, ErrorText) Then
+    Raise EWriteError.Create('Could not save "' + Path + '". ' + ErrorText);
 End;
 
 Function InstallImageFile(Const SourcePath, DestinationPath: String; Overwrite: Boolean): Boolean;

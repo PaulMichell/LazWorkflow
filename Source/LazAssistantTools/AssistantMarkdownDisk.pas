@@ -22,7 +22,7 @@ Procedure SaveMarkdownBytes(Const Path: String; Lines: TStrings; Var Baseline: R
 Implementation
 
 Uses
-  SysUtils;
+  SysUtils, SafeFileAccess;
 
 Function ReadMarkdownBytes(Const Path: String): RawByteString;
 Var
@@ -49,19 +49,8 @@ Begin
 End;
 
 Procedure SaveMarkdownBytes(Const Path: String; Lines: TStrings; Var Baseline: RawByteString);
-Var
-  Output: TMemoryStream;
-  Snapshot: RawByteString;
 Begin
-  Output := TMemoryStream.Create;
-  Try
-    Lines.SaveToStream(Output);
-    SetString(Snapshot, PAnsiChar(Output.Memory), Output.Size);
-    Output.SaveToFile(Path);
-    Baseline := Snapshot;
-  Finally
-    Output.Free;
-  End;
+  Baseline := SaveDocumentLines(Path, Lines);
 End;
 
 End.

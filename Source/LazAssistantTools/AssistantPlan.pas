@@ -147,7 +147,7 @@ Function PlanHeadingLevel(Const Line: String; Out Title: String): Integer;
 Implementation
 
 Uses
-  LazFileUtils, Process, fpjson, jsonparser, AssistantMarkdownForm, WorkflowLog, WorkflowEvents,
+  LazFileUtils, Process, fpjson, jsonparser, AssistantMarkdownForm, WorkflowLog, WorkflowEvents, SafeFileAccess,
   AssistantConversation, AssistantGit;
 
 Var
@@ -971,6 +971,20 @@ Begin
   End;
 End;
 
+Procedure SavePlanLines(Const Path: String; Lines: TStrings);
+Var
+  Target: String;
+Begin
+  Target := Path;
+  If FileIsSymlink(Path) Then
+    Begin
+      Target := GetPhysicalFilename(Path, pfeEmpty);
+      If (Target = '') Or Not FileExistsUTF8(Target) Or Not PlanIsUnderRoot(PlanProjectRoot, Path) Then
+        Raise EWriteError.Create('Cannot resolve the plan link inside the project.');
+    End;
+  SaveDocumentLines(Target, Lines);
+End;
+
 { Existing non-symlink files keep the ending already on disk. New files and symlinks use LF. }
 Function PlanFileLineBreak(Const Path: String): String;
 Var
@@ -1031,7 +1045,7 @@ Begin
     Try
       SL.Text := Content;
       SL.LineBreak := PlanFileLineBreak(Resolved);
-      SL.SaveToFile(Resolved);
+      SavePlanLines(Resolved, SL);
       Result := True;
       If PlanBodyIntroducesCompletion(Previous, Content) Then
         NotePlanCompletionWrite(Resolved, Previous, Existed);
@@ -1131,7 +1145,7 @@ Begin
         End;
       SL.Text := Body;
       SL.LineBreak := FileEol;
-      SL.SaveToFile(Resolved);
+      SavePlanLines(Resolved, SL);
       Result := True;
       If PlanBodyIntroducesCompletion(Previous, Body) Then
         NotePlanCompletionWrite(Resolved, Previous, True);
@@ -1140,7 +1154,11 @@ Begin
       PublishPlanFileWrite(Resolved, SL.Text);
     Except
       On E: Exception Do
-        ErrorText := E.Message;
+        Begin
+          If Not Result Then
+            ReplaceCount := 0;
+          ErrorText := E.Message;
+        End;
     End;
   Finally
     SL.Free;
@@ -1598,7 +1616,7 @@ Begin
         Try
           Lines.Text := CompletionPrevious;
           Lines.LineBreak := DetectFileEol(CompletionPrevious);
-          Lines.SaveToFile(CompletionPath);
+          SavePlanLines(CompletionPath, Lines);
           PublishPlanFileWrite(CompletionPath, CompletionPrevious);
           Result := 'The plan status was put back because the plan commit failed. ' +
             'Commit the finished work, set Status to complete, then commit the plan file.';
@@ -1971,7 +1989,7 @@ Begin
               End;
           End;
         SL.LineBreak := PlanFileLineBreak(Resolved);
-        SL.SaveToFile(Resolved);
+        SavePlanLines(Resolved, SL);
         Result := True;
         WorkflowLogger.Info('AssistantPlan',
           Format('Set section "%s" to %s in %s',
@@ -2112,13 +2130,14 @@ Begin
         If Not HadAction Then
           Begin
             SL.Insert(StatusIndex + 1, 'User action: ' + ActionText);
-            StoredAction := ActionText;
             Changed := True;
           End;
         If Changed Then
           Begin
             SL.LineBreak := PlanFileLineBreak(Resolved);
-            SL.SaveToFile(Resolved);
+            SavePlanLines(Resolved, SL);
+            If Not HadAction Then
+              StoredAction := ActionText;
             PublishPlanFileWrite(Resolved, SL.Text);
             WorkflowLogger.Info('AssistantPlan',
               Format('Blocked section "%s" in %s', [Section.Title, Resolved]));

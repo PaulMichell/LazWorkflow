@@ -1606,7 +1606,7 @@ Begin
       Exit;
     End;
   Try
-    Lines.SaveToFile(IgnorePath);
+    SaveDocumentLines(IgnorePath, Lines);
     Result := True;
     EmitWorkingTreeChanged;
   Except

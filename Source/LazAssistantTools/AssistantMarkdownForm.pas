@@ -701,7 +701,7 @@ End;
 Function TAssistantMarkdownForm.SaveToDisk: Boolean;
 Var
   DiskState: TMarkdownDiskState;
-  Target: String;
+  Target, PhysicalTarget: String;
 Begin
   Result := False;
   If FSnippet Then
@@ -754,7 +754,14 @@ Begin
         End;
     End;
   Try
-    SaveMarkdownBytes(Target, SourceMemo.Lines, DiskBytes);
+    PhysicalTarget := Target;
+    If FileIsSymlink(Target) Then
+      Begin
+        PhysicalTarget := GetPhysicalFilename(Target, pfeEmpty);
+        If (PhysicalTarget = '') Or Not FileExistsUTF8(PhysicalTarget) Then
+          Raise EWriteError.Create('Cannot resolve the Markdown link.');
+      End;
+    SaveMarkdownBytes(PhysicalTarget, SourceMemo.Lines, DiskBytes);
     { The document only takes the name once the file is written, so a failed write leaves it new. }
     If FNewDocument Then
       Begin
@@ -775,7 +782,11 @@ Begin
     WorkflowLogger.Info('AssistantMarkdown', 'Saved ' + FFileName);
   Except
     On E: Exception Do
+      {$IFDEF TEST_PRIVATE_SAVE}
+      Raise;
+      {$ELSE}
       MessageDlg('Failed to save Markdown: ' + E.Message, mtError, [mbOK], 0);
+      {$ENDIF}
   End;
 End;
 
