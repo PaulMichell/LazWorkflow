@@ -2,7 +2,7 @@ Unit AssistantGrokBackend;
 
 { Grok turn-backend registration (c) 2026 Michell Computing.
 
-  Reports the section 5 matrix. Does not start a turn and does not wrap the actor.
+  Capability registration stays lightweight. AssistantGrokTurn registers the executable factory.
   Image output is the profile flag, not a hard absence. Subagents are this engine's own child runs. }
 
 {$IFDEF FPC}

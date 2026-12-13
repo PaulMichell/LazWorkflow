@@ -25,6 +25,7 @@ Type
 
   TAssistantTurnInput = Record
     RetryBudget: IAssistantRetryBudget;
+    History: Array Of TConversationTurn;
     RunId, ConversationId, Target, Model: String;
     Mode: TAssistantMode;
     DisplayText, ModelInput, Instructions: String;
@@ -103,6 +104,7 @@ Begin
   Result := Value;
   Result.Attachments := Copy(Value.Attachments);
   Result.Tools := Copy(Value.Tools);
+  Result.History := Copy(Value.History);
 End;
 
 Class Function TAssistantTurnRequest.Create(Const Value: TAssistantTurnInput): TAssistantTurnRequest;

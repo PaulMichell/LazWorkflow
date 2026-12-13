@@ -294,6 +294,14 @@ Begin
   Active := True;
   Result := True;
   Try
+    Input.History := Nil;
+    If AssistantTurnContinuity(BackendId).ExportHistory Then
+      Begin
+        SetLength(Input.History, Store.TurnCount);
+        For Count := 0 To High(Input.History) Do
+          If Not Store.GetTurn(Count, Input.History[Count]) Then
+            Raise EAssistantTurnUnavailable.Create('Cannot restore conversation history.');
+      End;
     Budget := TRetryBudget.Create;
     Input.RetryBudget := Budget;
     Budget.Remaining := AssistantFaultRetryCap(Options.RetryLimit);
@@ -360,6 +368,7 @@ Begin
     Begin
       Current.Event := Event;
       Case Event.Kind Of
+        aekLoopStarted: Current.Snapshot.Content := '';
         aekContentDelta: Current.Snapshot.Content += Event.Text;
         aekThoughtDelta: Current.Snapshot.Thinking += Event.Text;
         aekPhaseChanged: Current.Snapshot.Phase := Event.Text;
@@ -441,6 +450,7 @@ Begin
   Turn.Mode := AssistantModeToStr(Input.Mode);
   Turn.Prompt := Input.DisplayText;
   Turn.Response := Current.Snapshot.Content;
+  Turn.MessagesJson := Current.Snapshot.MessagesJson;
   Turn.Thinking := Current.Snapshot.Thinking;
   Turn.Model := Input.Model;
   Turn.PlanFile := PlanFile;
@@ -484,6 +494,8 @@ Begin
   Facts := DefaultAssistantTurnFinishFacts;
   Facts.AssistantText := Current.Snapshot.Content;
   Facts.HadToolRound := UsedTool;
+  Facts.Truncated := Current.Snapshot.Truncated;
+  Facts.ToolRoundCap := Current.Snapshot.ToolRoundCap;
   Current.Classification := ClassifyAssistantTurnFinish(Facts);
   Current.Snapshot.Done := True;
   Current.Event := Default(TAssistantEvent);

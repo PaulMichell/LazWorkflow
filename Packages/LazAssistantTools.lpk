@@ -192,6 +192,10 @@
         <UnitName Value="AssistantGrokBackend"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantGrokTurn.pas"/>
+        <UnitName Value="AssistantGrokTurn"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantChatGPTBackend.pas"/>
         <UnitName Value="AssistantChatGPTBackend"/>
       </Item>

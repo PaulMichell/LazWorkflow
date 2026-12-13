@@ -739,7 +739,7 @@ Implementation
 {$R *.lfm}
 
 Uses AssistantWorkTarget, PackageIntf,
-  WorkflowLog, CanvasUtils, AssistantService, AssistantConfig, AssistantSettingsForm, AssistantIDEContext,
+  WorkflowLog, CanvasUtils, AssistantService, AssistantGrokTurn, AssistantConfig, AssistantSettingsForm, AssistantIDEContext,
   AssistantPlanDocument, AssistantSaveBeforeTurn,
   AssistantTools, AssistantMarkdownForm, AssistantSubagents, GrokOAuth, AssistantAccountWorker, LazFileUtils,
   FileUtil, LCLIntf, LazIDEIntf, IDEMsgIntf, SrcEditorIntf, fpimage, fpwritepng,
@@ -6160,14 +6160,13 @@ Begin
       If FContextUsed < Length(FinalApi) Div 4 Then
         FContextUsed := Length(FinalApi) Div 4 + 8;
       FStatusPhase := AssistantPhaseWaiting;
-      AssistantClient.ToolsEnabled := ActiveMode <> amChat;
       SetSending(True);
       BeginAssistantReply;
       RevealSubmittedPrompt;
       { Large skill + IDE context means a noticeable wait before the first token.
         That gap is model/server time-to-first-token, not local UI hang. }
       FTurnEventsFile := '';
-      If AssistantClient.StartStream(@StreamToken) Then
+      If TGrokTurnBackend.StartLocal(AssistantClient, InFlightTurnId, ActiveMode <> amChat, @StreamToken) Then
         Begin
           FComposerImagesSent := Length(Refs) > 0;
           Result := True;
@@ -7342,12 +7341,11 @@ Begin
   AssistantClient.AddMessage(amrUser, ApiText);
   FContextUsed := FContextUsed + Length(ApiText) Div 4 + 8;
   FStatusPhase := AssistantPhaseWaiting;
-  AssistantClient.ToolsEnabled := False;
   SetSending(True);
   BeginAssistantReply;
   RevealSubmittedPrompt;
   FTurnEventsFile := '';
-  If Not AssistantClient.StartStream(@StreamToken) Then
+  If Not TGrokTurnBackend.StartLocal(AssistantClient, InFlightTurnId, False, @StreamToken) Then
     Begin
       AssistantClient.ToolsEnabled := ActiveMode <> amChat;
       FinishAssistantReply(AssistantClient.LastError);

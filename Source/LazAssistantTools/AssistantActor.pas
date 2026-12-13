@@ -2,7 +2,8 @@ Unit AssistantActor;
 
 { Session actor thread: Responses stream, tool rounds, steer drain, cancel (c) 2026 Michell Computing.
 
-  Named Actor because the model message list is stored on the conversation turn. }
+  Size note reviewed 2026-12. The streaming, retry and tool loops share one
+  worker lifetime. The coordinator adapter lives in AssistantGrokTurn. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -13,12 +14,16 @@ Interface
 
 Uses
   Classes, SysUtils, AssistantProtocol, AssistantSampler, AssistantEvents, AssistantService,
-  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery, AssistantTurnFinish, AssistantToolGateway;
+  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery, AssistantTurnFinish, AssistantToolGateway, AssistantTurnContracts;
 
 Type
   TAssistantActor = Class(TThread)
   Private
     Gateway: IAssistantToolGateway;
+    TurnEvents: IAssistantTurnEvents;
+    TurnTools: IAssistantTurnTools;
+    RetryBudget: IAssistantRetryBudget;
+    ToolCount: Integer;
     FService: TAssistantService;
     FApiBase: String;
     FAccessToken: String;
@@ -117,6 +122,8 @@ Type
     Function HttpsShouldStop: Boolean;
     Procedure AbortHttp;
     Function LockedService: TAssistantService;
+    Procedure ExecuteRounds;
+    Procedure FinishTurn;
     Procedure RunTools;
     Procedure RunOneTool(Const Call: TSamplerToolCall);
     Procedure FinishSpawnSlot(Const Call: TSamplerToolCall; Const RunId, KindName, ResultText,
@@ -140,6 +147,8 @@ Type
     Constructor Create(Service: TAssistantService; Const ApiBase, AccessToken, Model,
       ReasoningEffort, ToolsJson, EventsFile: String; OnToken: TAssistantStreamEvent);
     Destructor Destroy; Override;
+    /// Bind only while suspended, before the first model request.
+    Procedure BindTurn(Const Id, Target: String; Events: IAssistantTurnEvents; Tools: IAssistantTurnTools; Budget: IAssistantRetryBudget);
     Procedure Cancel;
     Function TurnSnapshot: TAssistantTurnSnapshot;
     Function EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray): Boolean;
@@ -267,6 +276,14 @@ Begin
   DoneCriticalSection(FHttpLock);
   DoneCriticalSection(FSnapLock);
   Inherited Destroy;
+End;
+
+Procedure TAssistantActor.BindTurn(Const Id, Target: String; Events: IAssistantTurnEvents; Tools: IAssistantTurnTools; Budget: IAssistantRetryBudget);
+Begin
+  Gateway := NewToolGateway(Id, Target, FToolsJson, Gateway.Mode, AssistantWriteScopeForMode(Gateway.Mode));
+  TurnEvents := Events;
+  TurnTools := Tools;
+  RetryBudget := Budget;
 End;
 
 Procedure TAssistantActor.Cancel;
@@ -486,6 +503,11 @@ Begin
       Begin
         If FTerminalNoted Then
           Exit;
+        If Assigned(TurnEvents) And (Not Assigned(RetryBudget) Or Not RetryBudget.TryRetry(Not FMutatingToolRan)) Then
+          Begin
+            PostTerminalStop(Area, E.ClassName, E.Message);
+            Exit;
+          End;
         If Origin = afoTool Then
           SealUnansweredTools(E.ClassName, E.Message);
         FActiveToolName := '';
@@ -644,11 +666,13 @@ Begin
       EnterCriticalSection(FSnapLock);
       Try
         FToolRan := True;
+        Inc(ToolCount);
       Finally
         LeaveCriticalSection(FSnapLock);
       End;
     End;
   AppendAssistantEvent(FEventsFile, Event);
+  If Assigned(TurnEvents) And (Kind <> aekTurnEnded) Then TurnEvents.Publish(Gateway.RunId, Event);
   If TraceKindForUi(Kind) Then
     QueueTrace(Event);
 End;
@@ -663,8 +687,7 @@ Begin
     Result.EventsFile := FEventsFile;
     Result.ReplaySafe := Not FToolRan;
     Result.Usage := TurnUsageTotals;
-    If FToolRan Then
-      Result.ToolCount := 1;
+    Result.ToolCount := ToolCount;
     If FFinishEmitted Or FPendingFinish Then
       Begin
         Result.Done := FFinishEmitted;
@@ -853,6 +876,11 @@ Begin
         Exit;
       FLastSnapTick := NowTick;
     End;
+  If Assigned(TurnEvents) Then
+    Begin
+      If IsDone Then FErrorText := ErrorText;
+      Exit;
+    End;
   NeedQueue := False;
   EnterCriticalSection(FSnapLock);
   Try
@@ -903,12 +931,14 @@ Begin
         sekThoughtDelta:
           Begin
             SetPhase(apThinking);
+            If Assigned(TurnEvents) Then LogEvent(aekThoughtDelta, Event.Text);
             FThinking := FThinkingBeforeRound + FParser.Thinking;
             EmitSnapshot(False, AssistantPhaseThinking, False);
           End;
         sekContentDelta:
           Begin
             SetPhase(apStreaming);
+            If Assigned(TurnEvents) Then LogEvent(aekContentDelta, Event.Text);
             FContent := FParser.Content;
             EmitSnapshot(False, AssistantPhaseStreaming, False);
           End;
@@ -1122,6 +1152,7 @@ Begin
         FHttpFaultAttempt + 1, True, FResponsePrefix);
       If Decision.Action <> araRetryLastAction Then
         Exit;
+      If Assigned(TurnEvents) And (Not Assigned(RetryBudget) Or Not RetryBudget.TryRetry(Not FMutatingToolRan)) Then Exit;
       Case Decision.HttpWait Of
         ahwCredits:
           Begin
@@ -1181,6 +1212,7 @@ Type
     FArgs: String;
     FToolId: String;
     Gateway: IAssistantToolGateway;
+    TurnTools: IAssistantTurnTools;
     FSkipApproval: Boolean;
     FMode: TAssistantMode;
     FOk: Boolean;
@@ -1371,8 +1403,18 @@ Begin
           BindToolStopFlag(@FStopFlag);
           Try
             Try
-              ToolOk := ExecuteAssistantToolForMode(FName, FArgs, FToolId, FMode, ToolResult, ToolError, ImageRefs,
-                FSkipApproval, Gateway);
+              If Assigned(TurnTools) Then
+                Begin
+                  ToolOk := Gateway.Check(Gateway.RunId, AssistantTarget.Identity, ToolError);
+                  If ToolOk Then
+                    Begin
+                      ToolOk := TurnTools.Execute(Gateway.RunId, FToolId, FName, FArgs, ToolResult);
+                      If Not ToolOk Then ToolError := ToolResult;
+                    End;
+                End
+              Else
+                ToolOk := ExecuteAssistantToolForMode(FName, FArgs, FToolId, FMode, ToolResult, ToolError, ImageRefs,
+                  FSkipApproval, Gateway);
             Except
               On E: Exception Do
                 Begin
@@ -1588,7 +1630,8 @@ Begin
           Begin
             Handled := False;
             RemoteAllowed := False;
-            If AssistantRemoteApprovalAssigned Then
+            { The injected gateway owns approvals for coordinated calls. }
+            If Not Assigned(TurnTools) And AssistantRemoteApprovalAssigned Then
               RemoteAllowed := QueryAssistantRemoteApproval(Call.Name, Call.Id, Call.Arguments, @ApprovalMustDeny,
                 ErrorText, Handled);
             { Stop, a terminal note, or a detached service skips the tool even after an allow. }
@@ -1609,6 +1652,7 @@ Begin
                 ToolDispatch := TIdeToolDispatch.Create(Call.Name, Call.Arguments, Call.Id, Mode, Self,
                   Handled And RemoteAllowed);
                 ToolDispatch.Gateway := Gateway;
+                ToolDispatch.TurnTools := TurnTools;
                 { Queue, not Synchronize: Terminate cannot unblock a stuck Synchronize.
                   Handled false leaves this dispatch in place. SkipApproval avoids a second ask. }
                 TThread.Queue(Nil, @ToolDispatch.ExecuteOnMain);
@@ -1639,6 +1683,11 @@ Begin
             If ErrorText = '' Then
               ErrorText := CancelWaitHint;
           End
+        Else If Assigned(TurnTools) Then
+          Begin
+            Ok := TurnTools.Execute(Gateway.RunId, Call.Id, Call.Name, Call.Arguments, ResultText);
+            If Not Ok Then ErrorText := ResultText;
+          End
         Else
           Ok := ExecuteAssistantToolForMode(Call.Name, Call.Arguments, Call.Id, Mode,
             ResultText, ErrorText, ImageRefs, False, Gateway);
@@ -1654,7 +1703,7 @@ Begin
             ResultText := '';
           End;
       End;
-      If Ok Or (Not Faulted) Or FTerminalNoted Then
+      If Ok Or (Not Faulted) Or FTerminalNoted Or Assigned(TurnTools) Then
         Break;
       Inc(Tries);
       Decision := ClassifyFault(afoTool, 'ExecuteAssistantToolForMode', Call.Name, FaultClass, FaultMessage, 0,
@@ -2214,7 +2263,52 @@ Begin
   RecordRequestBytes(Items, Options.ToolsJson, Result);
 End;
 
+Procedure TAssistantActor.FinishTurn;
+Var
+  Final: TAssistantTurnSnapshot;
+  Service: TAssistantService;
+  HadTools: Boolean;
+Begin
+  Final := TurnSnapshot;
+  Final.Done := True;
+  Service := LockedService;
+  Try
+    If Terminated Or Not Assigned(Service) Then
+      Begin
+        Final.Fault := afkCancelled;
+        Final.ErrorText := CancelWaitHint;
+        Final.ReplaySafe := False;
+      End
+    Else
+      Begin
+        Service.TakeTurnFinishFacts(Final.Truncated, Final.ToolRoundCap, HadTools);
+        If Final.ErrorText <> '' Then
+          Final.Fault := afkTurnFailed
+        Else If Not FToolCallsCommitted And (Final.Content <> '') Then
+          Service.AddMessage(amrAssistant, Final.Content);
+        Final.MessagesJson := Service.ExportUnstoredMessagesJson;
+      End;
+  Except
+    On E: Exception Do
+      Begin
+        Final.Fault := afkTurnFailed;
+        Final.ErrorText := E.Message;
+        Final.ReplaySafe := False;
+      End;
+  End;
+  TurnEvents.Finish(Gateway.RunId, Final);
+End;
+
 Procedure TAssistantActor.Execute;
+Begin
+  Try
+    ExecuteRounds;
+  Finally
+    If Assigned(TurnEvents) Then FinishTurn;
+  End;
+End;
+
+Procedure TAssistantActor.ExecuteRounds;
 Var
   Decision: TAssistantRecovery;
   Origin: TAssistantFaultOrigin;
@@ -2263,7 +2357,8 @@ Begin
           Else
             { A tool already ran, including a read-only one. Do not start the turn again.
               A Grok read used to allow one whole-turn retry. That retry is gone. }
-            If FTerminalNoted Or FToolRan Or (Attempt >= 2) Then
+            If FTerminalNoted Or FToolRan Or (Attempt >= 2) Or
+              (Assigned(TurnEvents) And (Not Assigned(RetryBudget) Or Not RetryBudget.TryRetry(True))) Then
               Begin
                 If FToolRan And (Not FTerminalNoted) And (Attempt < 2) Then
                   LogEvent(aekRecovery, AssistantTurnNotReplayed);

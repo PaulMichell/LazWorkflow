@@ -72,6 +72,8 @@ Type
     { False once any tool has been requested. Recovery must not replay the turn. }
     ReplaySafe: Boolean;
     ToolCount: Integer;
+    MessagesJson: String;
+    Truncated, ToolRoundCap: Boolean;
     EventsFile: String;
   End;
 

@@ -5,7 +5,7 @@ Unit AssistantService;
   Size note: exceeds the 1000 line preference. The service owns history, prompt
   assembly, model listing, and actor lifetime in one place; splitting would
   separate the only callers of the private trim/export helpers.
-  Reviewed 2026-10: unused chat-completions request builder and escape cache removed. }
+  Reviewed 2026-12. The interactive adapter lives separately in AssistantGrokTurn. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -16,7 +16,7 @@ Interface
 
 Uses
   Classes, SysUtils, Contnrs, WorkflowLog, WorkflowEvents, AssistantConfig, AssistantConversation,
-  AssistantProtocol, AssistantEvents, AssistantModelProvider, AssistantImages;
+  AssistantProtocol, AssistantEvents, AssistantModelProvider, AssistantImages, AssistantTurnContracts;
 
 Type
   TAssistantMessageRole = (amrSystem, amrUser, amrAssistant, amrTool);
@@ -62,6 +62,10 @@ Type
 
   TAssistantService = Class
   Private
+    TurnEvents: IAssistantTurnEvents;
+    TurnTools: IAssistantTurnTools;
+    TurnBudget: IAssistantRetryBudget;
+    TurnTarget: String;
     FProvider: IAssistantModelProvider;
     FApiBase: String;
     FModel: String;
@@ -109,6 +113,7 @@ Type
     Procedure AbandonStreamThread;
     Procedure ClearStreamThread;
     Procedure ClearTurnFinishFacts;
+    Procedure ApplyRuntimeConfig(Config: TAssistantConfig);
     Procedure RebuildSystemPrompt;
     Function ToolsJsonCached: String;
     Function MessagePayloadChars(Const Msg: TAssistantMessage): Integer;
@@ -119,7 +124,12 @@ Type
     Procedure DropMessageRange(FromIndex, Count: Integer);
     { Shrink/drop old messages so the next request fits the model limit. }
     Procedure TrimMessagesForBudget;
+  Protected
+    Function AcquireStreamToken(Out AccessToken: String): Boolean; Virtual;
+    Function CreateStreamWorker(Const AccessToken, ToolsJson, EventsFile: String; OnToken: TAssistantStreamEvent): TThread; Virtual;
   Public
+    /// Start a coordinated turn on a fresh service with the frozen prompt and offer.
+    Function StartTurn(Const Value: TAssistantTurnInput; Events: IAssistantTurnEvents; Tools: IAssistantTurnTools): Boolean;
     Constructor Create;
     Destructor Destroy; Override;
     Procedure ApplyConfig(Config: TAssistantConfig);
@@ -155,7 +165,7 @@ Type
     { Shrink older turns/tool payloads. Returns estimated tokens removed. }
     Function CompactOlderHistory: Integer;
     { Starts background SSE stream; OnToken is Synchronized to the main thread. }
-    Function StartStream(OnToken: TAssistantStreamEvent): Boolean;
+    Function StartStream(OnToken: TAssistantStreamEvent; Const RunId: String = ''): Boolean;
     Procedure CancelStream;
     { Signal the actor and its children. Does not wait. Safe while an IDE-thread tool is on the stack. }
     Procedure RequestCancel;
@@ -228,7 +238,8 @@ Implementation
 
 Uses
   Math, fpjson, jsonparser, AssistantXaiProvider, AssistantSkills, AssistantTools, AssistantExactReplace, AssistantActor,
-  AssistantHarness, AssistantSubagents, AssistantPlan, AssistantConnections, AssistantImageAdapters;
+  AssistantHarness, AssistantSubagents, AssistantPlan, AssistantConnections, AssistantImageAdapters, AssistantToolWire, AssistantToolSpecs,
+  AssistantWorkTarget;
 
 Function RoleToJson(Role: TAssistantMessageRole): String;
 Begin
@@ -1122,8 +1133,14 @@ Procedure TAssistantService.ApplyConfig(Config: TAssistantConfig);
 Begin
   If Not Assigned(Config) Then
     Exit;
-  SetEndpoint(Config.ApiBase, Config.Model);
+  ApplyRuntimeConfig(Config);
   SetActiveSkill(Config.ActiveSkill);
+End;
+
+Procedure TAssistantService.ApplyRuntimeConfig(Config: TAssistantConfig);
+Begin
+  If Not Assigned(Config) Then Exit;
+  SetEndpoint(Config.ApiBase, Config.Model);
   FReasoningEffort := ThinkingLevelToStr(Config.GetThinkingLevel);
   FAnswerVerbosity := Config.AnswerVerbosity;
   FMaxOutputTokens := Config.MaxOutputTokens;
@@ -1290,8 +1307,7 @@ Begin
     FMessages[I] := FMessages[I + Count];
   SetLength(FMessages, N - Count);
   If FromIndex < FStoredMessageCount Then
-    FStoredMessageCount := FStoredMessageCount - Count;
-  If FStoredMessageCount < 0 Then FStoredMessageCount := 0;
+    FStoredMessageCount := Max(FromIndex, FStoredMessageCount - Count);
   If FStoredMessageCount > Length(FMessages) Then FStoredMessageCount := Length(FMessages);
 End;
 
@@ -1469,6 +1485,8 @@ Begin
             FMessages[I] := FMessages[I - 1];
           FMessages[0].Role := amrUser;
           FMessages[0].Content := Notice;
+          { The prefix is local context. Keep the export cursor on the same first unsaved message. }
+          Inc(FStoredMessageCount);
           FMessages[0].ToolCallId := '';
           FMessages[0].ToolCallsJson := '';
           FMessages[0].ResponsesOutputJson := '';
@@ -2165,7 +2183,64 @@ Begin
     Result := FProvider.ListModels(FApiBase, ModelIds, Not FIsSubagent, ErrorText);
 End;
 
-Function TAssistantService.StartStream(OnToken: TAssistantStreamEvent): Boolean;
+Function TAssistantService.StartTurn(Const Value: TAssistantTurnInput; Events: IAssistantTurnEvents; Tools: IAssistantTurnTools): Boolean;
+Var
+  Turn: TConversationTurn;
+  Spec: TAssistantToolSpec;
+  Names: TStringList;
+  Refs: TAssistantImageRefArray;
+Begin
+  If FBusy Or Assigned(TurnEvents) Or (Value.RunId = '') Or (Value.Target = '') Or (Value.Target <> AssistantTarget.Identity) Or
+    Not Assigned(Events) Or Not Assigned(Tools) Then
+    Raise EAssistantTurnUnavailable.Create('Invalid Grok turn or workspace.');
+  ApplyRuntimeConfig(AssistantChatConfig);
+  TurnTarget := Value.Target;
+  TurnEvents := Events;
+  TurnTools := Tools;
+  TurnBudget := Value.RetryBudget;
+  FActiveMode := Value.Mode;
+  SetEndpoint('', Value.Model);
+  FSystemPrompt := Value.Instructions;
+  Names := TStringList.Create;
+  Try
+    For Spec In Value.Tools Do
+      If AssistantToolInMode(Spec.Name, Value.Mode) Then Names.Add(Spec.Name);
+    FToolsEnabled := Names.Count > 0;
+    FToolsJsonCache := RenderAssistantToolNames(Names, twkOpenAI, False, EmptyToolRenderNotes);
+    FToolsJsonMode := Value.Mode;
+    FToolsJsonValid := True;
+  Finally
+    Names.Free;
+  End;
+  For Turn In Value.History Do
+    If Turn.Id <> Value.RunId Then
+      Begin
+        If (Turn.MessagesJson <> '') And (Turn.MessagesJson <> '[]') Then
+          RestoreMessagesJson(Turn.MessagesJson)
+        Else
+          Begin
+            Refs := Nil;
+            If Turn.AttachmentsJson <> '' Then ParseAssistantImageRefs(Turn.AttachmentsJson, Refs);
+            AddUserMessage(Turn.Prompt, Refs);
+            If Turn.Response <> '' Then AddMessage(amrAssistant, Turn.Response);
+          End;
+      End;
+  NoteMessagesStored;
+  AddUserMessage(Value.ModelInput, Value.Attachments);
+  Result := StartStream(Nil, Value.RunId);
+End;
+
+Function TAssistantService.AcquireStreamToken(Out AccessToken: String): Boolean;
+Begin
+  Result := RequireSubscriptionProvider(FProvider, FLastError) And FProvider.GetAccessToken(Not FIsSubagent, AccessToken, FLastError);
+End;
+
+Function TAssistantService.CreateStreamWorker(Const AccessToken, ToolsJson, EventsFile: String; OnToken: TAssistantStreamEvent): TThread;
+Begin
+  Result := TAssistantActor.Create(Self, FApiBase, AccessToken, FModel, FReasoningEffort, ToolsJson, EventsFile, OnToken);
+End;
+
+Function TAssistantService.StartStream(OnToken: TAssistantStreamEvent; Const RunId: String): Boolean;
 Var
   AccessToken, EventsFile, ToolsJson: String;
 Begin
@@ -2176,15 +2251,20 @@ Begin
       FLastError := 'A request is already in progress.';
       Exit;
     End;
-  If Not RequireSubscriptionProvider(FProvider, FLastError) Then Exit;
-  If Not FProvider.GetAccessToken(Not FIsSubagent, AccessToken, FLastError) Then Exit;
-  If Not Assigned(OnToken) Then
+  If Not Assigned(TurnEvents) Then TurnTarget := AssistantTarget.Identity;
+  If Not AcquireStreamToken(AccessToken) Then Exit;
+  If Not Assigned(OnToken) And Not Assigned(TurnEvents) Then
     Begin
       FLastError := 'No stream callback.';
       Exit;
     End;
 
   ClearStreamThread;
+  If (RunId <> '') And (TurnTarget <> AssistantTarget.Identity) Then
+    Begin
+      FLastError := 'Workspace changed before the Grok turn started.';
+      Exit;
+    End;
   ClearTurnFinishFacts;
   FAttemptUsage := Default(TAssistantTurnUsage);
   FHasReportedUsage := False;
@@ -2192,12 +2272,13 @@ Begin
   FReportedOutputTokens := 0;
   FReportedReasoningTokens := 0;
   FReportedHasReasoning := False;
-  If (Not FIsSubagent) And Assigned(WorkflowAssistantHarness) Then
-    WorkflowAssistantHarness.ClearTurnTodos;
-  { Refresh mode, plan path, and the profile image-output flag before every request.
-    A model switch applies on the next turn, not mid-request. }
-  RebuildSystemPrompt;
-  FToolsJsonValid := False;
+  If Not Assigned(TurnEvents) Then
+    Begin
+      If (Not FIsSubagent) And Assigned(WorkflowAssistantHarness) Then
+        WorkflowAssistantHarness.ClearTurnTodos;
+      RebuildSystemPrompt;
+      FToolsJsonValid := False;
+    End;
   TrimMessagesForBudget;
   EventsFile := '';
   If (Not FIsSubagent) And Assigned(ProjectAssistantConversation) And
@@ -2208,8 +2289,10 @@ Begin
     ToolsJson := ToolsJsonCached
   Else
     ToolsJson := '';
-  FStreamThread := TAssistantActor.Create(Self, FApiBase, AccessToken, FModel, FReasoningEffort,
-    ToolsJson, EventsFile, OnToken);
+  FStreamThread := CreateStreamWorker(AccessToken, ToolsJson, EventsFile, OnToken);
+  If Not Assigned(FStreamThread) Then Exit;
+  If RunId <> '' Then
+    TAssistantActor(FStreamThread).BindTurn(RunId, TurnTarget, TurnEvents, TurnTools, TurnBudget);
   TAssistantActor(FStreamThread).OnTrace := FOnTrace;
   FBusy := True;
   FStreamThread.Start;
