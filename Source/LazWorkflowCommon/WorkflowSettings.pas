@@ -187,7 +187,7 @@ End;
 
 Function SaveDocument(Document: TJSONObject; Out ErrorText: String): Boolean;
 Var
-  Path, Temp: String;
+  Path: String;
   Lines: TStringList;
 Begin
   Result := False;
@@ -203,27 +203,14 @@ Begin
       ErrorText := 'Could not create the workflow settings directory.';
       Exit;
     End;
-  Temp := Path + '.tmp';
   Lines := TStringList.Create;
   Try
     Try
       Lines.Text := Document.FormatJSON;
-      Lines.SaveToFile(Temp);
-      If Not ProtectOwnerOnlyFile(Temp) Then
-        Raise Exception.Create('Could not protect workflow settings.');
-      If Not RenameFile(Temp, Path) Then
-        Begin
-          DeleteFileUTF8(Path);
-          If Not RenameFile(Temp, Path) Then
-            Raise Exception.Create('Could not replace workflow settings.');
-        End;
-      Result := True;
+      Result := SavePrivateFile(Path, Lines.Text, ErrorText);
     Except
       On E: Exception Do
-        Begin
-          ErrorText := E.Message;
-          DeleteFileUTF8(Temp);
-        End;
+        ErrorText := E.Message;
     End;
   Finally
     Lines.Free;

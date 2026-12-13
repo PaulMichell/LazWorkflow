@@ -38,7 +38,17 @@ Function PathEntryExists(Const Path: String): Boolean;
 /// Exclusive create for the Git config lock. ErrorText is the OS message. Caller closes Handle with FileClose.
 Function TryExclusiveCreate(Const Path: String; Out Handle: THandle; Out ErrorText: String): Boolean;
 /// Replaces DestinationPath with the exclusive file. Caller closes any handle on SourcePath first.
-Function ReplaceWithExclusiveFile(Const SourcePath, DestinationPath: String; Out ErrorText: String): Boolean;
+Function ReplaceWithExclusiveFile(Const SourcePath, DestinationPath: String; Out ErrorText: String; OwnerOnly: Boolean = False): Boolean;
+/// Publish a private settings, session or cache file from complete byte strings.
+Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String; Const Header: RawByteString = ''): Boolean;
+
+{$IFDEF TEST_PRIVATE_SAVE}
+Type
+  TSaveFailure = (sfNone, sfWrite, sfClose, sfReplace);
+Var
+  SaveFailure: TSaveFailure;
+{$ENDIF}
+
 /// Install a complete sibling file atomically, respecting overwrite permission.
 Function InstallImageFile(Const SourcePath, DestinationPath: String; Overwrite: Boolean): Boolean;
 /// Git null-device argument: NUL on Windows, /dev/null elsewhere. Not a file to open.
@@ -65,7 +75,7 @@ Const
   ImageWriteError = 'Could not store the image.';
   ImageWriteSymlinkError = 'Refusing to store an image through a symbolic link.';
   NewTextUnsupportedError = 'New project file creation is currently supported on Linux only.';
-  RestoreConfigError = 'Could not restore repository config';
+
 
 {$IFDEF UNIX}
 Function OpenAt(Dir: LongInt; Name: PChar; Flags: LongInt; Mode: Cardinal): LongInt; Cdecl; External 'c' Name 'openat';
@@ -689,7 +699,11 @@ Begin
   {$ENDIF}
 End;
 
-Function ReplaceWithExclusiveFile(Const SourcePath, DestinationPath: String; Out ErrorText: String): Boolean;
+Function ReplaceWithExclusiveFile(Const SourcePath, DestinationPath: String; Out ErrorText: String; OwnerOnly: Boolean): Boolean;
+{$IFDEF WINDOWS}
+Var
+  Attempt, FailureCode: Integer;
+{$ENDIF}
 {$IFDEF UNIX}
 Var
   Info: Stat;
@@ -697,27 +711,110 @@ Var
 Begin
   Result := False;
   ErrorText := '';
+  {$IFDEF TEST_PRIVATE_SAVE}
+  If SaveFailure = sfReplace Then
+    Begin
+      ErrorText := 'Injected replacement failure';
+      Exit;
+    End;
+  {$ENDIF}
+  If OwnerOnly And Not ProtectOwnerOnlyFile(SourcePath) Then
+    Begin
+      ErrorText := 'Could not restrict file permissions.';
+      Exit;
+    End;
   {$IFDEF UNIX}
   Info := Default(Stat);
-  If fpStat(DestinationPath, Info) = 0 Then fpChmod(SourcePath, Info.st_mode And &777);
+  If (Not OwnerOnly) And (fpStat(DestinationPath, Info) = 0) And (fpChmod(SourcePath, Info.st_mode And &777) <> 0) Then
+    Begin
+      ErrorText := SysErrorMessage(fpGetErrno);
+      Exit;
+    End;
   If Not RenameFile(SourcePath, DestinationPath) Then
     Begin
-      ErrorText := RestoreConfigError;
+      ErrorText := 'Could not replace file: ' + SysErrorMessage(GetLastOSError);
       Exit;
     End;
   Result := True;
   {$ELSE}
     {$IFDEF WINDOWS}
-    If Not MoveFileEx(PChar(SourcePath), PChar(DestinationPath), MOVEFILE_REPLACE_EXISTING Or MOVEFILE_WRITE_THROUGH) Then
+    { Concurrent Windows renames can briefly deny access while the previous target is closing. }
+    For Attempt := 0 To 4 Do
       Begin
-        ErrorText := RestoreConfigError;
-        Exit;
+        If MoveFileEx(PChar(SourcePath), PChar(DestinationPath), MOVEFILE_REPLACE_EXISTING Or MOVEFILE_WRITE_THROUGH) Then
+          Exit(True);
+        FailureCode := GetLastOSError;
+        If (Not OwnerOnly) Or (Attempt = 4) Or (Not (FailureCode In [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION])) Then
+          Break;
+        Sleep(1 Shl Attempt);
       End;
-    Result := True;
+    ErrorText := 'Could not replace file: ' + SysErrorMessage(FailureCode);
     {$ELSE}
-    ErrorText := RestoreConfigError;
+    ErrorText := 'Could not replace file: ' + SysErrorMessage(GetLastOSError);
     {$ENDIF}
   {$ENDIF}
+End;
+
+Function SavePrivateFile(Const Path, Body: RawByteString; Out ErrorText: String; Const Header: RawByteString): Boolean;
+Var
+  Identifier: TGUID;
+  Temporary: String;
+  Handle: THandle;
+  Closed: Boolean;
+  Output: THandleStream;
+Begin
+  Result := False;
+  If CreateGUID(Identifier) <> 0 Then
+    Begin
+      ErrorText := 'Could not allocate a unique file name.';
+      Exit;
+    End;
+  Temporary := Path + '.' + GUIDToString(Identifier) + '.tmp';
+  If Not TryExclusiveCreate(Temporary, Handle, ErrorText) Then
+    Exit;
+  Try
+    Try
+      Try
+        Output := THandleStream.Create(Handle);
+        Try
+          If Header <> '' Then
+            Output.WriteBuffer(Header[1], Length(Header));
+          {$IFDEF TEST_PRIVATE_SAVE}
+          If SaveFailure = sfWrite Then
+            Raise EWriteError.Create('Injected write failure');
+          {$ENDIF}
+          If Body <> '' Then
+            Output.WriteBuffer(Body[1], Length(Body));
+        Finally
+          Output.Free;
+        End;
+      Finally
+        {$IFDEF UNIX}
+        Closed := fpClose(Handle) = 0;
+        {$ELSE}
+          {$IFDEF WINDOWS}
+          Closed := Windows.CloseHandle(Handle);
+          {$ELSE}
+          Closed := False;
+          {$ENDIF}
+        {$ENDIF}
+      End;
+      {$IFDEF TEST_PRIVATE_SAVE}
+      If SaveFailure = sfClose Then
+        Closed := False;
+
+      {$ENDIF}
+      If Not Closed Then
+        Raise EInOutError.Create('Could not close temporary file.');
+      Result := ReplaceWithExclusiveFile(Temporary, Path, ErrorText, True);
+    Except
+      On E: Exception Do
+        ErrorText := E.Message;
+    End;
+  Finally
+    If (Not Result) And (Not SysUtils.DeleteFile(Temporary)) Then
+      ErrorText := ErrorText + ' Could not remove ' + Temporary;
+  End;
 End;
 
 Function InstallImageFile(Const SourcePath, DestinationPath: String; Overwrite: Boolean): Boolean;

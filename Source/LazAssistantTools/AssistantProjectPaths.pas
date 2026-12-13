@@ -96,7 +96,7 @@ End;
 
 Function SaveTargetConfig(Const StoreDirectory: String; Config: TJSONObject; Out ErrorText: String): Boolean;
 Var
-  Path, Temp: String;
+  Path: String;
   Lines: TStringList;
 Begin
   Result := False;
@@ -112,27 +112,14 @@ Begin
       ErrorText := 'Could not create the target store.';
       Exit;
     End;
-  Temp := Path + '.tmp';
   Lines := TStringList.Create;
   Try
     Try
       Lines.Text := Config.FormatJSON;
-      Lines.SaveToFile(Temp);
-      If Not ProtectOwnerOnlyFile(Temp) Then
-        Raise Exception.Create('Could not protect the target document.');
-      If Not RenameFile(Temp, Path) Then
-        Begin
-          DeleteFileUTF8(Path);
-          If Not RenameFile(Temp, Path) Then
-            Raise Exception.Create('Could not replace the target document.');
-        End;
-      Result := True;
+      Result := SavePrivateFile(Path, Lines.Text, ErrorText);
     Except
       On E: Exception Do
-        Begin
-          ErrorText := E.Message;
-          DeleteFileUTF8(Temp);
-        End;
+        ErrorText := E.Message;
     End;
   Finally
     Lines.Free;

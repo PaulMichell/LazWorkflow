@@ -201,8 +201,7 @@ End;
 
 Function SaveHistoryCache(Const RepoPath, Identity, RevListText: String): Boolean;
 Var
-  Path, Temp, Header, ErrorText: String;
-  Stream: TFileStream;
+  Path, Header, ErrorText: String;
 Begin
   Result := False;
   If (RepoPath = '') Or (Length(Identity) <> 40) Or (RevListText = '') Or (HistoryCacheDirectory = '') Then
@@ -212,42 +211,10 @@ Begin
   If Not ForceDirectoriesUTF8(HistoryCacheDirectory) Then
     Exit;
   Path := HistoryCacheFile(RepoPath);
-  Temp := Path + '.tmp';
   Header := HistoryCacheMagic + LineEnding + RepoPath + LineEnding + Identity + LineEnding + LineEnding;
-  Stream := Nil;
-  Try
-    If FileExistsUTF8(Temp) Then
-      DeleteFileUTF8(Temp);
-    Stream := TFileStream.Create(Temp, fmCreate);
-    If Header <> '' Then
-      Stream.WriteBuffer(Header[1], Length(Header));
-    If RevListText <> '' Then
-      Stream.WriteBuffer(RevListText[1], Length(RevListText));
-    FreeAndNil(Stream);
-    If Not ProtectOwnerOnlyFile(Temp) Then
-      Begin
-        DeleteFileUTF8(Temp);
-        Exit;
-      End;
-    If Not RenameFile(Temp, Path) Then
-      Begin
-        DeleteFileUTF8(Path);
-        If Not RenameFile(Temp, Path) Then
-          Begin
-            DeleteFileUTF8(Temp);
-            Exit;
-          End;
-      End;
-    Result := True;
-  Except
-    On E: Exception Do
-      Begin
-        ErrorText := E.Message;
-        WorkflowLogger.Warning('GitHistoryIndex', 'Could not store history cache: ' + ErrorText);
-        FreeAndNil(Stream);
-        DeleteFileUTF8(Temp);
-      End;
-  End;
+  Result := SavePrivateFile(Path, RevListText, ErrorText, Header);
+  If Not Result Then
+    WorkflowLogger.Warning('GitHistoryIndex', 'Could not store history cache: ' + ErrorText);
 End;
 
 Constructor TGitHistoryWorker.Create(Index: TGitHistoryIndex);

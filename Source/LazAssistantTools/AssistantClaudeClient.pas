@@ -242,7 +242,7 @@ Implementation
 
 Uses
   SysUtils, Process, Pipes, FileUtil, LazFileUtils, DirectoryListing, fpjson, jsonparser, ProcessSession,
-  AssistantCodexTransport,
+  SafeFileAccess, WorkflowLog, AssistantCodexTransport,
   AssistantMCPProtocol;
 
 Type
@@ -674,7 +674,7 @@ Var
   Root: TJSONObject;
   Lines: TStringList;
   I: Integer;
-  TempFile: String;
+  ErrorText: String;
 Begin
   Result := False;
   If (StoreFile = '') Or (Key = '') Or (SessionId = '') Then
@@ -692,18 +692,12 @@ Begin
     Root.Add('sessions', Sessions);
     Sessions := Nil;
     Lines.Text := Root.FormatJSON;
-    { Whole-file replace, so a crash leaves the old store or the new one, never half of one. }
-    TempFile := StoreFile + '.tmp';
-    Try
-      If Not ForceDirectories(ExtractFileDir(StoreFile)) Then
-        Exit;
-      Lines.SaveToFile(TempFile);
-      If FileExists(StoreFile) And (Not DeleteFile(StoreFile)) Then
-        Exit;
-      Result := RenameFile(TempFile, StoreFile);
-    Except
-      Result := False;
-    End;
+    If Not ForceDirectories(ExtractFileDir(StoreFile)) Then
+      ErrorText := 'Could not create the session directory.'
+    Else
+      Result := SavePrivateFile(StoreFile, Lines.Text, ErrorText);
+    If Not Result Then
+      WorkflowLogger.Warning('AssistantClaudeClient', 'Could not save Claude sessions: ' + ErrorText);
   Finally
     Lines.Free;
     Root.Free;
