@@ -2,6 +2,7 @@ Program AssistantCodexClientTest;
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, FileUtil, Classes, SysUtils, fpjson, jsonparser, fpimage, fpwritepng,
   {$IFDEF UNIX}BaseUnix, {$ENDIF}
+  Forms, AssistantChatGPTTurn, AssistantTurnContracts, AssistantEvents, AssistantToolSpecs,
   AssistantCodexClient, AssistantCodexHandshake, AssistantCodexRun, AssistantToolBroker,
   AssistantConversation, AssistantCodexAccount, AssistantCodexProfile, AssistantCodexQualification, AssistantImages, AssistantCodexContext;
 
@@ -272,6 +273,15 @@ Begin
           End
         Else If (Method = '') And Assigned(Obj.Find('result')) Then
           Begin
+            If (Prompt = 'drop-after-tool') Or (Prompt = 'exit-after-tool') Then
+              Begin
+                If (Id <> '"tool-request"') Or Not Assigned(Obj.FindPath('result.contentItems[0].text')) Or
+                  (Obj.FindPath('result.contentItems[0].text').AsString <> 'gateway result') Then Halt(12);
+                If Prompt = 'exit-after-tool' Then Halt(0);
+                Send('{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"failed",' +
+                  '"error":{"message":"stream disconnected"}}}}');
+                Continue;
+              End;
             For UsageSample := 1 To 2 Do
               Send('{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":' +
                 '{"modelContextWindow":200000,"last":{"totalTokens":50000},"total":{"totalTokens":900000}}}}');
@@ -284,6 +294,103 @@ Begin
       Finally Data.Free; End;
     End;
 End;
+Type
+  TChatGPTFixture = Class(TInterfacedObject, IAssistantTurnEvents, IAssistantTurnTools)
+    Calls, Finished: Integer;
+    LastRun, LastCall, Stream: String;
+    State: TAssistantTurnSnapshot;
+    Procedure Publish(Const RunId: String; Const Event: TAssistantEvent);
+    Procedure Finish(Const RunId: String; Const Snapshot: TAssistantTurnSnapshot);
+    Function Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+  End;
+
+Procedure TChatGPTFixture.Publish(Const RunId: String; Const Event: TAssistantEvent);
+Begin
+  If Event.Kind = aekContentDelta Then Stream += Event.Text;
+End;
+
+Procedure TChatGPTFixture.Finish(Const RunId: String; Const Snapshot: TAssistantTurnSnapshot);
+Begin
+  Inc(Finished);
+  LastRun := RunId;
+  State := Snapshot;
+End;
+
+Function TChatGPTFixture.Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+Begin
+  Inc(Calls);
+  LastCall := RunId + '/' + CallId;
+  Result := (ToolName = 'read_file') And (Pos('test.pas', ArgumentsJSON) > 0);
+  If Result Then Output := 'gateway result' Else Output := 'unexpected request';
+End;
+
+Procedure TestChatGPTAdapter;
+Var
+  Fixture: TChatGPTFixture;
+  Sink: IAssistantTurnEvents;
+  Backend: IAssistantTurnBackend;
+  Binding: TCodexThreadBinding;
+  Value: TAssistantTurnInput;
+
+  Procedure RunTurn(Const Id, Prompt: String; Resume, Interrupt: Boolean);
+  Var
+    Deadline: QWord;
+    Before: Integer;
+  Begin
+    Before := Fixture.Finished;
+    Fixture.Stream := '';
+    Backend := CreateAssistantTurnBackend('codex', Sink, Fixture);
+    Value.RunId := Id;
+    Value.ModelInput := Prompt;
+    If Resume Then Backend.Resume(TAssistantTurnRequest.Create(Value))
+    Else Backend.Start(TAssistantTurnRequest.Create(Value));
+    Deadline := GetTickCount64 + 8000;
+    Repeat
+      Application.ProcessMessages;
+      If Interrupt And (GetTickCount64 + 7400 >= Deadline) Then Backend.Cancel(Id);
+      Sleep(5);
+    Until (Fixture.Finished > Before) Or (GetTickCount64 > Deadline);
+    Check(Id + ' finishes once', (Fixture.Finished = Before + 1) And (Fixture.LastRun = Id) And Fixture.State.Done);
+    Backend := Nil;
+  End;
+
+Begin
+  Fixture := TChatGPTFixture.Create;
+  Sink := Fixture;
+  Value := Default(TAssistantTurnInput);
+  Value.Model := 'test-model';
+  Value.Mode := amInspect;
+  Value.Target := 'fixture';
+  Value.ConversationId := 'conversation';
+  SetLength(Value.Tools, 1);
+  Check('fixture read tool', FindAssistantToolSpec('read_file', Value.Tools[0]));
+  Binding := EmptyCodexThreadBinding;
+  Binding.Runtime := ParamStr(0);
+  Binding.WorkingDirectory := ExtractFilePath(ParamStr(0));
+  Binding.Model := Value.Model;
+  Binding.TargetIdentity := Value.Target;
+  ConfigureChatGPT(Binding);
+  AssignContinueMode('ok');
+  Try
+    RunTurn('first-run', 'FIRST_SECRET', False, False);
+    Check('adapter streams first turn', Fixture.Stream = 'first');
+    RunTurn('next-run', 'second-only', True, False);
+    Check('adapter reuses live thread without stale output', (Fixture.State.Content = 'continued') And (Fixture.Stream = 'continued'));
+    AssignContinueMode('');
+    RunTurn('tool-run', 'drop-after-tool', False, False);
+    Check('gateway received one correlated call', (Fixture.Calls = 1) And (Fixture.LastCall = 'tool-run/call-1'));
+    Check('disconnect after reply prevents replay', Not Fixture.State.ReplaySafe And (Pos('after a tool', Fixture.State.ErrorText) > 0));
+    RunTurn('exit-run', 'exit-after-tool', False, False);
+    Check('process exit after reply cannot repeat a tool', (Fixture.Calls = 2) And (Fixture.LastCall = 'exit-run/call-1') And
+      Not Fixture.State.ReplaySafe And (Fixture.State.ErrorText <> ''));
+    RunTurn('cancel-run', 'hang', False, True);
+    Check('interruption stops the adapter', Fixture.State.ErrorText <> '');
+  Finally
+    AssignContinueMode('');
+    ConfigureChatGPT(EmptyCodexThreadBinding);
+  End;
+End;
+
 Procedure TestCodexThreadBinding;
 Var
   Left, Right: TCodexThreadBinding;
@@ -962,6 +1069,7 @@ Begin
   TestDynamicTools;
   TestTurnStartBody;
   TestCodexThreadBinding;
+  TestChatGPTAdapter;
   TestCodexContinuation('ok');
   TestCodexContinuation('reject');
   TestCodexContinuation('drop');

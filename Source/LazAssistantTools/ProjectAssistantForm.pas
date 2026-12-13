@@ -17,7 +17,7 @@ Uses
   Classes, SysUtils, Contnrs, Forms, Controls, Graphics, GraphType, Dialogs, ExtCtrls, StdCtrls, ComCtrls,
   LCLType, Menus, ActnList, Clipbrd, WorkflowEvents, StatusFooterFrame, SpellMemo, CompOptsIntf,
   IDEExternToolIntf, AssistantConversation, AssistantImages, AssistantPlan, AssistantEvents, AssistantTrace,
-  AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantClaudeClient, AssistantClaudeInput,
+  AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantChatGPTTurn, AssistantClaudeClient, AssistantClaudeInput,
   AssistantToolBroker, AssistantMCPBridge, AssistantMCPListener,
   AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
   AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark;
@@ -237,7 +237,7 @@ Type
     FTransportWaitStart, FTransportWaitMs: QWord;
     FTransportBackend, FTransportConnectionId: String;
     FReconnectIntervalMs, FCreditIntervalMs: QWord;
-    FCodexLaunchPrompt, FCodexLaunchTools, FCodexLaunchInstructions, FCodexLaunchWire, FCodexThreadPrompt: String;
+    CodexLaunch: TChatGPTLaunch;
     FCodexLaunchReady, FRetainCodexSession: Boolean;
     { A Claude Code program kept after a successful turn, and since when it has waited for the next one. }
     FRetainClaudeSession: Boolean;
@@ -250,7 +250,7 @@ Type
     ClaudeListener: TMCPListener;
     Procedure LoadConnectionSettings;
     Procedure RecordCompletedUsage;
-    Function StartCodexReply(Const DisplayText, ApiText: String): Boolean;
+    Function SubmitChatGPTMessage(Const DisplayText, ApiText: String): Boolean;
     Function StartClaudeReply(Const DisplayText, ApiText: String): Boolean;
     Procedure BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
     Procedure NotePolledUsage(Const Usage: TAssistantTurnUsage);
@@ -3006,6 +3006,10 @@ Begin
         WorkflowLogger.Error('PluginBoundary', 'TProjectAssistantForm.LoadConnectionSettings: ' + E.Message);
       End;
   End;
+  If FActiveBackend = 'codex' Then
+    ConfigureChatGPT(CodexIdentityBinding)
+  Else
+    ConfigureChatGPT(EmptyCodexThreadBinding);
   If Assigned(FCodexRun) And FCodexRun.KeepsSession And (Not FCodexRun.IdentityMatches(CodexIdentityBinding)) Then
     Begin
       If FSending Then
@@ -3021,14 +3025,9 @@ End;
 
 Procedure TProjectAssistantForm.ReleaseCodexProcess;
 Begin
-  FCodexThreadPrompt := '';
+  CodexLaunch.ThreadPrompt := '';
   FRetainCodexSession := False;
-  If Assigned(FCodexRun) Then
-    Begin
-      FCodexRun.Cancel;
-      ReapCodexWorker(FCodexRun);
-      FCodexRun := Nil;
-    End;
+  ReleaseChatGPTWorker(FCodexRun);
 End;
 
 Procedure TProjectAssistantForm.ReleaseCodexRun;
@@ -3230,51 +3229,14 @@ Begin
 End;
 
 Function TProjectAssistantForm.LaunchStoredCodexRun: Boolean;
-Var
-  Binding: TCodexThreadBinding;
-  Prompt: String;
 Begin
   Result := False;
-  If (Not FCodexLaunchReady) Or (Not Assigned(FToolBroker)) Or (Not Assigned(FIDEWorkspace)) Then
-    Exit;
-  If FIDEWorkspace.Identity <> FCodexIdentity Then
-    Exit;
-  Binding := CurrentCodexBinding;
-  If Assigned(FCodexRun) And FCodexRun.CanContinue(Binding) Then
-    Begin
-      If FTurnEventsFile = '' Then
-        BeginTurnEventsFile;
-      Prompt := FCodexThreadPrompt;
-      If Prompt = '' Then
-        Prompt := FCodexLaunchPrompt;
-      FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
-      { A live thread already has earlier pictures. The stored wire is for a replacement thread. }
-      If FCodexThreadPrompt <> '' Then
-        Result := FCodexRun.BeginNextTurn(Prompt, '', FTurnEventsFile, FToolBroker.RunId)
-      Else
-        Result := FCodexRun.BeginNextTurn(Prompt, FCodexLaunchWire, FTurnEventsFile, FToolBroker.RunId);
-      If Result Then
-        SetStreamPhase(AssistantPhaseWaiting)
-      Else
-        ReleaseCodexProcess;
-      If Result Then
-        Exit;
-    End
-  Else If Assigned(FCodexRun) Then
-    ReleaseCodexProcess;
-  FCodexThreadPrompt := '';
+  If (Not FCodexLaunchReady) Or (Not Assigned(FToolBroker)) Or (Not Assigned(FIDEWorkspace)) Then Exit;
+  If FIDEWorkspace.Identity <> FCodexIdentity Then Exit;
   FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
   Try
-    If FTurnEventsFile = '' Then
-      BeginTurnEventsFile;
-    FCodexRun := TAssistantCodexRun.Create(FCodexRuntime, FCodexProfile, FCodexModel, FCodexLaunchPrompt,
-      FCodexLaunchTools, FToolBroker.RunId, 600000, FCodexProfile,
-      PlanRunTurnEffort(FPlanAgentRunning, FCodexEffort, AssistantChatConfig.PlanRunEffort), FCodexLaunchInstructions,
-      ActiveMode, ProjectAssistantRoot, FCodexLaunchWire, FTurnEventsFile);
-    Binding.Instructions := FCodexLaunchInstructions;
-    Binding.ToolsJson := FCodexLaunchTools;
-    FCodexRun.BindForReuse(Binding);
-    FCodexRun.Start;
+    If FTurnEventsFile = '' Then BeginTurnEventsFile;
+    If Not CodexLaunch.Restart(FCodexRun, CurrentCodexBinding, FTurnEventsFile, FToolBroker.RunId) Then Exit;
     SetStreamPhase(AssistantPhaseWaiting);
     Result := True;
   Except
@@ -3473,11 +3435,11 @@ Begin
   Seam_NoteTurnUsageChanged(Self);
 End;
 
-Function TProjectAssistantForm.StartCodexReply(Const DisplayText, ApiText: String): Boolean;
+Function TProjectAssistantForm.SubmitChatGPTMessage(Const DisplayText, ApiText: String): Boolean;
 Var
-  Prompt, Recap, SubmitText, ToolsJson, Instructions, ImageError, InputJson, WireJson, CurrentWire: String;
+  SubmitText, ImageError: String;
   WithContext, Continued: Boolean;
-  Refs, WireRefs: TAssistantImageRefArray;
+  Refs: TAssistantImageRefArray;
   Binding: TCodexThreadBinding;
 Begin
   Result := False;
@@ -3503,59 +3465,26 @@ Begin
   Refs := LimitAssistantImageRefs(Refs);
   SubmitText := BuildSubmitApiText(AssistantImageModelText(ApiText, Length(Refs)), WithContext);
   FPendingTurnAttachments := AssistantImageRefsToJson(Refs);
-  { Recovery recap. A compatible thread does not use it. The strategy owns image re-attachment. }
-  AssistantBuildRecap(ProjectAssistantConversation, ProjectAssistantRoot, FModelName, Refs,
-    AssistantTurnContinuity('codex').ReattachImages, AssistantImageMaxAttachments,
-    Recap, WireRefs);
-  WireJson := AssistantImageRefsToJson(WireRefs);
-  { Recap is transport history, not an instruction essay. A missing old file is skipped, not described. }
-  Prompt := AssistantRecapPrompt(Recap, SubmitText);
-  ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
-  Instructions := CodexDeveloperInstructions(ActiveMode);
   Binding := CodexIdentityBinding;
-  Binding.Instructions := Instructions;
-  Binding.ToolsJson := ToolsJson;
-  FCodexLaunchPrompt := Prompt;
-  FCodexLaunchTools := ToolsJson;
-  FCodexLaunchInstructions := Instructions;
-  FCodexLaunchWire := WireJson;
-  Continued := False;
-  CurrentWire := AssistantImageRefsToJson(Refs);
-  If AssistantContinuityReusesRuntime('codex', Assigned(FCodexRun) And FCodexRun.CanContinue(Binding)) Then
+  Binding.Instructions := CodexDeveloperInstructions(ActiveMode);
+  Binding.ToolsJson := BuildAssistantToolsJsonForMode(ActiveMode);
+  BeginTurnEventsFile;
+  If Not CodexLaunch.Prepare(FCodexRun, Binding, ProjectAssistantConversation, FModelName, SubmitText, Refs,
+    FTurnEventsFile, FToolBroker.RunId, ImageError) Then
     Begin
-      If Not CodexUserInputJson(ProjectAssistantRoot, SubmitText, CurrentWire, InputJson, ImageError) Then
-        Begin
-          FPendingTurnAttachments := '';
-          UnlockModeAfterSend;
-          SetCurrentSystemNote(ImageError);
-          RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
-          Exit;
-        End;
-      BeginTurnEventsFile;
-      FCodexThreadPrompt := SubmitText;
-      Continued := FCodexRun.BeginNextTurn(SubmitText, CurrentWire, FTurnEventsFile, FToolBroker.RunId);
-      If Not Continued Then
-        ReleaseCodexProcess;
-    End
-  Else If Assigned(FCodexRun) Then
-    ReleaseCodexProcess;
-  If Not Continued Then
-    Begin
-      If Not CodexUserInputJson(ProjectAssistantRoot, Prompt, WireJson, InputJson, ImageError) Then
-        Begin
-          FPendingTurnAttachments := '';
-          UnlockModeAfterSend;
-          SetCurrentSystemNote(ImageError);
-          RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
-          Exit;
-        End;
-      FCodexThreadPrompt := '';
+      FToolBroker.Cancel;
+      FPendingTurnAttachments := '';
+      UnlockModeAfterSend;
+      SetCurrentSystemNote(ImageError);
+      RunAssistantModal(ImageError, mtInformation, [mbOK], 0);
+      Exit;
     End;
+  Continued := Assigned(FCodexRun);
   If AssistantTurnContinuity('codex').ExportHistory And Assigned(AssistantClient) Then
     AssistantClient.AddUserMessage(SubmitText, Refs);
   BeginSubmittedTurn(DisplayText, SubmitText, WithContext);
   If Not Continued Then
-    FContextUsed := Length(Prompt) Div 4;
+    FContextUsed := Length(CodexLaunch.Prompt) Div 4;
   FCodexContextUsage := EmptyCodexContextUsage;
   SetSending(True);
   BeginAssistantReply;
@@ -3569,21 +3498,15 @@ Begin
         Result := True;
         Exit;
       End;
-    BeginTurnEventsFile;
-    FCodexRun := TAssistantCodexRun.Create(FCodexRuntime, FCodexProfile, FCodexModel,
-      Prompt, ToolsJson, FToolBroker.RunId, 600000, FCodexProfile,
-      PlanRunTurnEffort(FPlanAgentRunning, FCodexEffort, AssistantChatConfig.PlanRunEffort), Instructions, ActiveMode,
-      ProjectAssistantRoot, WireJson, FTurnEventsFile);
-    FCodexRun.BindForReuse(Binding);
     BeginWriteImageTurn;
-    FCodexRun.Start;
+    FCodexRun := StartChatGPT(Binding, CodexLaunch.Prompt, CodexLaunch.Wire, FTurnEventsFile, FToolBroker.RunId);
     FComposerImagesSent := Length(Refs) > 0;
     Result := True;
   Except
     On E: Exception Do
       Begin
         { Finish defers a transport or credit failure. Do not cancel the broker first. }
-        If ClassifyFormFault(Self, afoTurn, 'TProjectAssistantForm.StartCodexReply', E, True) = araIgnore Then
+        If ClassifyFormFault(Self, afoTurn, 'TProjectAssistantForm.SubmitChatGPTMessage', E, True) = araIgnore Then
           FinishAssistantReply('')
         Else
           FinishAssistantReply(E.Message);
@@ -3915,10 +3838,10 @@ Begin
             If FCodexRun <> CodexRun Then
               Exit;
             { A refused turn/start never ran. Replace the thread with the stored recap. Anything else uses recovery. }
-            If (FCodexThreadPrompt <> '') And CodexReplaceRejectedContinuation(
+            If (CodexLaunch.ThreadPrompt <> '') And CodexReplaceRejectedContinuation(
               CodexRun.ContinuationRejectedBeforeStart, Turn.ReplaySafe, FUserCancelled) Then
               Begin
-                FCodexThreadPrompt := '';
+                CodexLaunch.ThreadPrompt := '';
                 If Assigned(FToolBroker) Then
                   FToolBroker.Cancel;
                 ReleaseCodexProcess;
@@ -5742,17 +5665,17 @@ Begin
                 FHeldAnswer := FLiveContent;
               FHoldingContinuation := FHeldAnswer <> '';
               If RetainSession And Assigned(FCodexRun) And FCodexRun.CanContinue(CurrentCodexBinding) Then
-                FCodexThreadPrompt := AssistantContinuationInstruction
+                CodexLaunch.ThreadPrompt := AssistantContinuationInstruction
               Else
                 Begin
                   If ContinuationToolRecap <> '' Then
-                    FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
+                    CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding +
                       'Last tool results:' + LineEnding + ContinuationToolRecap;
                   If Trim(FLiveContent) <> '' Then
-                    FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding +
+                    CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding +
                       'Assistant so far:' + LineEnding + Copy(FLiveContent, 1, 8000);
-                  FCodexLaunchPrompt := FCodexLaunchPrompt + LineEnding + LineEnding + AssistantContinuationInstruction;
-                  FCodexThreadPrompt := '';
+                  CodexLaunch.Prompt := CodexLaunch.Prompt + LineEnding + LineEnding + AssistantContinuationInstruction;
+                  CodexLaunch.ThreadPrompt := '';
                 End;
               FCodexLaunchReady := True;
               Application.QueueAsyncCall(@ContinueCodexAfterFinish, 0);
@@ -6142,7 +6065,7 @@ Begin
     End;
   If AutoSend And (FActiveBackend = 'codex') Then
     Begin
-      Result := StartCodexReply(DisplayText, ApiText);
+      Result := SubmitChatGPTMessage(DisplayText, ApiText);
       Exit;
     End;
   If AutoSend Then
@@ -7317,7 +7240,7 @@ Begin
     End;
   If (FActiveBackend = 'codex') Then
     Begin
-      StartCodexReply(DisplayLabel, ApiText);
+      SubmitChatGPTMessage(DisplayLabel, ApiText);
       Exit;
     End;
   If (Not Assigned(AssistantChatConfig)) Or (Not AssistantChatConfig.IsSignedIn) Then

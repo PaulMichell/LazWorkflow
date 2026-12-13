@@ -196,6 +196,14 @@
         <UnitName Value="AssistantGrokTurn"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantWorkerReaper.pas"/>
+        <UnitName Value="AssistantWorkerReaper"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantChatGPTTurn.pas"/>
+        <UnitName Value="AssistantChatGPTTurn"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantChatGPTBackend.pas"/>
         <UnitName Value="AssistantChatGPTBackend"/>
       </Item>

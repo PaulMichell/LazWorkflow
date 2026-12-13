@@ -3,6 +3,7 @@ Unit AssistantCodexRun;
 { Thread boundary for a managed Codex run. The conversation keeps one worker and
   its client across compatible turns. The IDE timer calls ServiceTool on the main
   thread. No Synchronize, IDE pointers, or main-thread waits occur inside Execute.
+  Reviewed 2026-12. The worker exceeds 1000 lines to keep synchronized tool, image and session handoffs together.
   Destroy only after Done. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -13,7 +14,8 @@ Unit AssistantCodexRun;
 Interface
 
 Uses
-  Classes, SysUtils, AssistantCodexClient, AssistantConversation, AssistantCodexContext, AssistantEvents, AssistantGeneratedImage, AssistantToolGateway;
+  Classes, SysUtils, AssistantCodexClient, AssistantConversation, AssistantCodexContext, AssistantEvents, AssistantGeneratedImage,
+  AssistantToolGateway, AssistantTurnContracts;
 
 Type
   TCodexImageReservation = Record
@@ -42,6 +44,9 @@ Type
     FExecutable, FCwd, FModel, FPrompt, FToolsJson, FRunId, FProfile, FEffort, FDeveloperInstructions: String;
     FProjectRoot, FAttachments, FSteerInput, FToolAttachments, FLastSteerError: String;
     Gateway: IAssistantToolGateway;
+    TurnTools: IAssistantTurnTools;
+    RetryBudget: IAssistantRetryBudget;
+    Reconnected: Boolean;
     FMode: TAssistantMode;
     FSnapshot: TCodexRunSnapshot;
     FEvents: TAssistantEventLog;
@@ -71,6 +76,7 @@ Type
     Destructor Destroy; Override;
     Procedure Cancel;
     { The conversation may keep this client after a healthy turn. Call before Start. }
+    Procedure SetTurnChannels(Const Channel: IAssistantTurnTools; Const Budget: IAssistantRetryBudget);
     Procedure BindForReuse(Const Binding: TCodexThreadBinding);
     Function KeepsSession: Boolean;
     { Full match, including thread-bound instructions, tools and working directory. }
@@ -175,6 +181,13 @@ End;
 Function TAssistantCodexRun.Cancelled: Boolean;
 Begin
   Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
+End;
+
+Procedure TAssistantCodexRun.SetTurnChannels(Const Channel: IAssistantTurnTools; Const Budget: IAssistantRetryBudget);
+Begin
+  { The caller owns a suspended or parked worker. }
+  TurnTools := Channel;
+  RetryBudget := Budget;
 End;
 
 Procedure TAssistantCodexRun.BindForReuse(Const Binding: TCodexThreadBinding);
@@ -312,6 +325,7 @@ Begin
           FSteer := '';
           FSteerInput := '';
           ReplayUnsafe := False;
+          Reconnected := False;
           ImageFailure := '';
           ImageReady := False;
           FSnapshot.Content := '';
@@ -446,10 +460,13 @@ Begin
   Result := EmptyAssistantTurnSnapshot;
   EnterCriticalSection(FLock);
   Try
+    { A queued continuation still has the preceding snapshot until the worker takes it. }
+    If FNextTurnReady And Not FSnapshot.Done Then Exit;
     Result.Content := FSnapshot.Content;
     Result.Thinking := FSnapshot.Thinking;
     Result.ErrorText := FSnapshot.ErrorText;
     Result.Done := FSnapshot.Done;
+    Result.ReplaySafe := Not ReplayUnsafe;
     Pending := FToolPending And Not FToolReady;
     Result.Usage.Reported := FSnapshot.ContextUsage.Reported;
     Result.Usage.ContextWindow := FSnapshot.ContextUsage.ModelContextWindow;
@@ -480,7 +497,7 @@ Begin
   If Assigned(FEvents) Then
     Begin
       Result.EventsFile := FEvents.FileName;
-      Result.ReplaySafe := Not FEvents.ToolRan;
+      Result.ReplaySafe := Result.ReplaySafe And Not FEvents.ToolRan;
       If FEvents.ToolRan Then
         Result.ToolCount := 1;
     End;
@@ -705,6 +722,8 @@ Begin
         OK := False;
         Text := ErrorText;
       End
+    Else If Assigned(TurnTools) Then
+      OK := TurnTools.Execute(FRunId, Tool.CallId, Tool.Tool, Tool.Arguments, Text)
     Else If (Tool.Tool = 'write_image') And PendingImage Then
       Text := 'The previous image request is still pending.'
     Else If (Tool.Tool = 'write_image') And Not CodexImageDestination(Tool.Arguments, Destination, ApprovalSummary, ErrorText, Overwrite) Then
@@ -751,7 +770,7 @@ Begin
     Result := True;
     EnterCriticalSection(FLock);
     Try
-      If Not Cancelled And Not FSnapshot.Done And FToolPending Then
+      If Not Cancelled And Not FSnapshot.Done And FToolPending And (FTool.CallId = Tool.CallId) Then
         Begin
           FToolResult := Text;
           FToolAttachments := Attachments;
@@ -844,9 +863,18 @@ Begin
           Client.CancelConnection
         Else If Client.State = crsWaitingReconnect Then
           Begin
-            If RetryAt = 0 Then RetryAt := Now + ReconnectDelayMs;
-            If Now >= RetryAt Then
+            If ReplayUnsafe Then
+              Client.CancelConnection('Codex disconnected after a tool or steer. Review the result before continuing.')
+            Else If RetryAt = 0 Then
               Begin
+                If Reconnected Or (Assigned(RetryBudget) And Not RetryBudget.TryRetry(True)) Then
+                  Client.CancelConnection('Codex reconnect limit reached.')
+                Else
+                  RetryAt := Now + ReconnectDelayMs;
+              End;
+            If (RetryAt <> 0) And (Now >= RetryAt) And (Client.State = crsWaitingReconnect) Then
+              Begin
+                Reconnected := True;
                 Client.StartTurn('Continue the interrupted task from the work already recorded in this thread.', FEffort);
                 RetryAt := 0;
                 Deadline := Now + FTimeout;
@@ -922,8 +950,10 @@ Begin
         End;
         { A failed send can stop the process. Never hold the UI snapshot lock
           across client operations, process cleanup or any other wait. }
-        If HaveResult Then Client.CompleteTool(ToolCallId, ToolResult, FProjectRoot, ToolAttachments, ToolSuccess);
-        If Client.TakeTool(Tool) Then
+        If HaveResult And Not Client.CompleteTool(ToolCallId, ToolResult, FProjectRoot, ToolAttachments, ToolSuccess) And
+          (Client.State = crsRunning) Then
+          Client.CancelConnection('Codex could not match the reply to the pending tool call.');
+        If Not FToolPending And Client.TakeTool(Tool) Then
           Begin
             EnterCriticalSection(FLock);
             Try

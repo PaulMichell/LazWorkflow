@@ -67,7 +67,7 @@ Implementation
 
 Uses
   Dialogs, LCLIntf, Process, FileUtil, fpjson, jsonparser, AssistantCodexHandshake, AssistantCodexProfile, LazFileUtils,
-  AssistantSettingsPages, AssistantConnections, AssistantSettingsForm, AssistantConfig;
+  AssistantWorkerReaper, AssistantSettingsPages, AssistantConnections, AssistantSettingsForm, AssistantConfig;
 
 Type
   TCodexSettingsPage = Class(TAssistantSettingsPage)
@@ -127,18 +127,6 @@ End;
 Function TCodexSettingsPage.Busy(Host: TComponent): Boolean;
 Begin
   Result := TAssistantSettingsForm(Host).CodexFrame.Busy;
-End;
-
-Type
-  TWorkerReaper = Class(TThread)
-    Worker: TThread;
-    Procedure Execute; Override;
-  End;
-
-Procedure TWorkerReaper.Execute;
-Begin
-  Worker.WaitFor;
-  Worker.Free;
 End;
 
 Function CollectCodexModelIds(Const ModelsJson: String; ModelIds: TStrings): Boolean;
@@ -247,14 +235,8 @@ Begin
 End;
 
 Procedure ReapCodexWorker(Worker: TThread);
-Var
-  Reaper: TWorkerReaper;
 Begin
-  If Not Assigned(Worker) Then Exit;
-  Reaper := TWorkerReaper.Create(True);
-  Reaper.FreeOnTerminate := True;
-  Reaper.Worker := Worker;
-  Reaper.Start;
+  ReapAssistantWorker(Worker);
 End;
 
 Destructor TCodexConnectionFrame.Destroy;
