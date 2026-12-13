@@ -191,6 +191,16 @@ Begin
  Check('selection is the words under the picture', Pos('Words', View.SelectedText) > 0);
  View.PressShift(VK_C, [ssCtrl]);
  Check('Ctrl+C on a text selection still copies text', Pos('Words', Clipboard.AsText) > 0);
+ View.PopupMenu.OnPopup(View.PopupMenu);
+ Check('copy follows selection commands', MenuByCaption('Copy').MenuIndex > MenuByCaption('Select Conversation').MenuIndex);
+ Check('both copy commands enabled', MenuByCaption('Copy').Enabled And MenuByCaption('Copy Markdown').Enabled);
+ MenuByCaption('Copy Markdown').Click;
+ Check('partial Markdown excludes the rest of the conversation', Clipboard.AsText = 'Words');
+ View.ClearSelection;
+ View.PopupMenu.OnPopup(View.PopupMenu);
+ Check('both copy commands disabled', Not MenuByCaption('Copy').Enabled And Not MenuByCaption('Copy Markdown').Enabled);
+ View.PressShift(VK_C, [ssCtrl]);
+ Check('empty copy preserves clipboard', Clipboard.AsText = 'Words');
  View.MoveTo(SampleX, View.ViewRect.Top + View.Layout[0].Padding + View.Layout.ImageRowHeight(0) + 4);
  View.PopupMenu.OnPopup(View.PopupMenu);
  Check('Copy Image hides off the attachment', Assigned(MenuByCaption('Copy Image')) And Not MenuByCaption('Copy Image').Visible);

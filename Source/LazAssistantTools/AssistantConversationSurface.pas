@@ -4,7 +4,7 @@ Unit AssistantConversationSurface;
 
   Size note: exceeds the 1000 line preference. The picture cache stays with
   this canvas so paint, hit-testing, and section height use one image row.
-  Reviewed 2026-11-24: the preview cache shares the layout's image dimensions and lifetime. }
+  Reviewed 2026-12-13: the preview cache shares the layout's image dimensions and lifetime. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -92,6 +92,8 @@ Type
     Procedure SetFilters(Thinking, Tools: Boolean);
     Procedure SetShowThinking(Value: Boolean);
     Procedure SetShowTools(Value: Boolean);
+    Function SelectionText(AsMarkdown: Boolean): String;
+    Procedure CopySelection(AsMarkdown: Boolean);
     Function GetSelectedText: String;
     Procedure SelectionBounds(Out First, Last: TConversationPosition);
   Protected
@@ -360,7 +362,7 @@ Var
   Item: TMenuItem;
   I: Integer;
 Const
-  Captions: Array[0..4] Of String = ('Copy', 'Copy Markdown', 'Select Word', 'Select Line', 'Select All');
+  Captions: Array[0..6] Of String = ('Select Word', 'Select Line', 'Select All', 'Select Conversation', '-', 'Copy', 'Copy Markdown');
 Begin
   Inherited Create(AOwner);
   FFollowTail := True;
@@ -392,16 +394,11 @@ Begin
     Begin
       Item := TMenuItem.Create(PopupMenu);
       Item.Caption := Captions[I];
-      Item.Tag := I;
-      Item.OnClick := @MenuClick;
+      Item.Tag := I + 1;
+      If Item.Caption <> '-' Then Item.OnClick := @MenuClick;
+      If Item.Tag In [6, 7] Then Item.Enabled := False;
       PopupMenu.Items.Add(Item);
     End;
-  Item := TMenuItem.Create(PopupMenu);
-  Item.Caption := 'Select Conversation';
-  Item.Tag := 5;
-  Item.OnClick := @MenuClick;
-  PopupMenu.Items.Add(Item);
-  { The copy and select items above are the clipboard group. }
   Item := TMenuItem.Create(PopupMenu);
   Item.Caption := '-';
   PopupMenu.Items.Add(Item);
@@ -412,7 +409,7 @@ Begin
   PopupMenu.Items.Add(ContextSummaryItem);
   Item := TMenuItem.Create(PopupMenu);
   Item.Caption := 'Jump To Latest';
-  Item.Tag := 6;
+  Item.Tag := 8;
   Item.OnClick := @MenuClick;
   PopupMenu.Items.Add(Item);
   SetScrollbars(True, False);
@@ -1168,7 +1165,61 @@ Begin
   Invalidate;
 End;
 
+Function SectionMarkdown(Section: TConversationSection): String;
+Begin
+  Result := '### ' + Section.Title + LineEnding + LineEnding + Section.Body;
+  If Section.Footer <> '' Then Result += LineEnding + LineEnding + '*' + Section.Footer + '*';
+End;
+
+Function MarkdownSlice(CanvasRenderer: TStyledCanvas; Const Content: TStyledContent): String;
+Var
+  Index, Offset: Integer;
+  Span: TStyledRange;
+  Style: TStyledStyle;
+  Part, Marker: String;
+Begin
+  Result := '';
+  For Index := 0 To High(Content) Do
+    Begin
+      If Index > 0 Then Result += LineEnding;
+      Offset := 0;
+      For Span In Content[Index].Ranges Do
+        Begin
+          Result += Copy(Content[Index].Text, Offset + 1, Span.Start - Offset);
+          Part := Copy(Content[Index].Text, Span.Start + 1, Span.Count);
+          Offset := Span.Start + Span.Count;
+          If Part = '' Then Continue;
+          Style := CanvasRenderer.StyleInfo[Span.Style];
+          If Style.FontName = 'Monospace' Then
+            Begin
+              Marker := '`';
+              While Pos(Marker, Part) > 0 Do Marker += '`';
+              If (Part[1] = '`') Or (Part[Length(Part)] = '`') Then Part := ' ' + Part + ' ';
+              Part := Marker + Part + Marker;
+            End;
+          If fsBold In Style.Styles Then Part := '**' + Part + '**';
+          If fsItalic In Style.Styles Then Part := '*' + Part + '*';
+          If fsStrikeOut In Style.Styles Then Part := '~~' + Part + '~~';
+          Result += Part;
+        End;
+      Result += Copy(Content[Index].Text, Offset + 1, MaxInt);
+    End;
+End;
+
+Procedure TAssistantConversationSurface.CopySelection(AsMarkdown: Boolean);
+Var
+  Value: String;
+Begin
+  Value := SelectionText(AsMarkdown);
+  If Value <> '' Then Clipboard.AsText := Value;
+End;
+
 Function TAssistantConversationSurface.GetSelectedText: String;
+Begin
+  Result := SelectionText(False);
+End;
+
+Function TAssistantConversationSurface.SelectionText(AsMarkdown: Boolean): String;
 Var
   First, Last: TConversationPosition;
   Anchor: TConversationAnchor;
@@ -1191,7 +1242,11 @@ Begin
       If I = A Then StartPos := Fragment.Document.Clamp(First.Text);
       If I = B Then EndPos := Fragment.Document.Clamp(Last.Text);
       If Result <> '' Then Result += LineEnding + LineEnding;
-      Result += StyledContentText(Fragment.Document.Extract(StartPos, EndPos));
+      If Not AsMarkdown Then Result += StyledContentText(Fragment.Document.Extract(StartPos, EndPos))
+      Else If Not FLayout[I].Collapsed And (ComparePositions(StartPos, StyledPosition(0, 0)) = 0) And
+        (ComparePositions(EndPos, Fragment.Document.EndPosition) = 0) Then
+        Result += SectionMarkdown(FLayout[I])
+      Else Result += MarkdownSlice(Renderer, Fragment.Document.Extract(StartPos, EndPos));
     End;
   FLayout.Reindex;
   FUpdating := True;
@@ -1213,8 +1268,7 @@ Begin
   For I := 0 To FLayout.Count - 1 Do
     Begin
       If Result <> '' Then Result += LineEnding + LineEnding;
-      Result += '### ' + FLayout[I].Title + LineEnding + LineEnding + FLayout[I].Body;
-      If FLayout[I].Footer <> '' Then Result += LineEnding + LineEnding + '*' + FLayout[I].Footer + '*';
+      Result += SectionMarkdown(FLayout[I]);
     End;
 End;
 
@@ -1385,8 +1439,9 @@ Begin
   For I := 0 To PopupMenu.Items.Count - 1 Do
     Begin
       Item := PopupMenu.Items[I];
-      If Item.Tag = 4 Then
-        Item.Enabled := MenuCardIndex >= 0;
+      If Item.Tag = 3 Then Item.Enabled := MenuCardIndex >= 0
+      Else If Item.Tag In [6, 7] Then
+        Item.Enabled := (SelectionStart.Key <> '') And (SelectionEnd.Key <> '') And (Compare(SelectionStart, SelectionEnd) <> 0);
     End;
 End;
 
@@ -1427,7 +1482,7 @@ Begin
     End;
       VK_C:
       Begin
-        Clipboard.AsText := SelectedText;
+        CopySelection(False);
         Key := 0;
       End;
     End;
@@ -1478,13 +1533,15 @@ End;
 Procedure TAssistantConversationSurface.MenuClick(Sender: TObject);
 Begin
   Case TMenuItem(Sender).Tag Of
-    0: Clipboard.AsText := SelectedText;
-    1: Clipboard.AsText := MarkdownText;
-    2: SelectWord;
-    3: SelectLine;
-    4: SelectCard(MenuCardIndex);
-    5: SelectConversation;
-    6: JumpToEnd;
+    1: SelectWord;
+    2: SelectLine;
+    3: SelectCard(MenuCardIndex);
+    4: SelectConversation;
+    6: CopySelection(False);
+    7: CopySelection(True);
+    8: JumpToEnd;
+  Else
+    Exit;
   End;
 End;
 End.
