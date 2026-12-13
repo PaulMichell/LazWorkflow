@@ -160,6 +160,10 @@
         <UnitName Value="AssistantCapabilities"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantTurnContracts.pas"/>
+        <UnitName Value="AssistantTurnContracts"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantRecap.pas"/>
         <UnitName Value="AssistantRecap"/>
       </Item>
