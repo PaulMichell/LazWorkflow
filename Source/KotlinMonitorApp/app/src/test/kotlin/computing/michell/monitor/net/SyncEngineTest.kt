@@ -729,6 +729,35 @@ class SyncEngineTest {
   }
 
   @Test
+  fun planStartDuringAnOlderReadRefreshesRowsWithoutAnotherPulse() {
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val calls = AtomicInteger()
+    withEngine(scriptHost(), dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().substringBefore('?') != "/v4/plan") return MockResponse().setBody("[]")
+        val first = calls.incrementAndGet() == 1
+        if (first) {
+          started.countDown()
+          release.await(5, TimeUnit.SECONDS)
+        }
+        val status = if (first) "not started" else "in progress"
+        val tag = if (first) "old" else "new"
+        return MockResponse().setBody("""{"etag":"$tag","rows":[{"index":1,"title":"1.1","status":"$status"}]}""")
+      }
+    }) { engine, _ ->
+      engine.onPulse(planPulse("old", false, ""))
+      assertTrue(started.await(5, TimeUnit.SECONDS))
+      engine.onPulse(planPulse("new", true, "1.1"))
+      release.countDown()
+      assertTrue(engine.awaitIdle(8_000))
+      val row = engine.database.monitor().plan("desk", "Documents/Plan.md")
+      assertEquals("new", row?.etag)
+      assertTrue(row?.rowsJson.orEmpty().contains("in progress"))
+    }
+  }
+
+  @Test
   fun aPlanTabReloadUpdatesTheDisplayAndFetchesOnce() {
     val before = planTabDisplay("Documents/Plan.md", "", true, "4.1", emptyList(), -1, "")
     assertTrue(before.running)

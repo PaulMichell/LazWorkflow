@@ -9624,7 +9624,13 @@ Function TProjectAssistantForm.RemoteStopPlan(Out ErrorText: String): Boolean;
 Begin
   ErrorText := '';
   If FPlanAgentRunning Then
-    StopRunPlan(preUserStop, 'stopped by user');
+    Begin
+      If FSending Then
+        StopStream;
+      { Between packages or while a busy tool defers stream cleanup. }
+      If FPlanAgentRunning Then
+        StopRunPlan(preUserStop, 'stopped by user');
+    End;
   Result := True;
 End;
 

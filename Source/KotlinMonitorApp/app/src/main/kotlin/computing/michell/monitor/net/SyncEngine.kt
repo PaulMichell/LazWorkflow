@@ -394,6 +394,13 @@ class SyncEngine(
     } finally {
       lock.withLock {
         inflight -= job.key
+        // A pulse can arrive while the catalogue thread is still reading the previous revision.
+        val current = latestPulse
+        if (!closed && current != null && current.planPath == job.planPath &&
+          (current.epoch != job.epoch || current.planEtag != job.planEtag)) {
+          if (job.kind == FetchKind.Plan) want(planJob(current), replace = true)
+          if (job.kind == FetchKind.PlanDocument && planScreenOpen) want(documentJob(current), replace = true)
+        }
         val again = if (job.key == BodyFlushKey) flushDirty.also { flushDirty = null } else null
         if (again != null && !closed) {
           // The rerun takes the newest queued body, so it also covers a failed one.
@@ -754,7 +761,8 @@ class SyncEngine(
         return
       }
       val queued = pending[job.key]
-      if (!replace && queued != null && (queued.epoch == job.epoch && queued.itemRevision >= job.itemRevision)) return
+      val changedPlan = (job.kind == FetchKind.Plan || job.kind == FetchKind.PlanDocument) && queued?.planEtag != job.planEtag
+      if (!replace && !changedPlan && queued != null && queued.epoch == job.epoch && queued.itemRevision >= job.itemRevision) return
       if (respectRetry && retries[job.key]?.job?.let { it.epoch == job.epoch && it.itemRevision >= job.itemRevision } == true) return
       val failed = retries.remove(job.key)?.job
       val failures = if (failed?.epoch == job.epoch && failed.url == job.url && failed.planEtag == job.planEtag) failed.failures else 0
@@ -1144,7 +1152,8 @@ class SyncEngine(
       endpoint,
       job.planPath,
       existing?.title ?: "",
-      job.planEtag.ifEmpty { existing?.etag ?: "" },
+      // Only the rows response can certify the cached item statuses.
+      existing?.etag.orEmpty(),
       existing?.rowsJson ?: "[]",
       body
     ))
