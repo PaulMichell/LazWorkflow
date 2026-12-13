@@ -17,7 +17,14 @@ Type
   EAssistantTurnUnavailable = Class(Exception);
   TAssistantTurnTools = Array Of TAssistantToolSpec;
 
+  { Protocol retries and coordinator replays consume the same allowance.
+    Adapters must never retry a request with an uncertain effect. }
+  IAssistantRetryBudget = Interface
+    Function TryRetry(ReplaySafe: Boolean): Boolean;
+  End;
+
   TAssistantTurnInput = Record
+    RetryBudget: IAssistantRetryBudget;
     RunId, ConversationId, Target, Model: String;
     Mode: TAssistantMode;
     DisplayText, ModelInput, Instructions: String;

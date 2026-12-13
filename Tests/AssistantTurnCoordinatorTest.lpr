@@ -1,0 +1,251 @@
+Program AssistantTurnCoordinatorTest;
+
+{$IFDEF FPC}
+  {$MODE ObjFPC}
+  {$LONGSTRINGS ON}
+{$ENDIF}
+
+Uses
+  {$IFDEF UNIX}
+  cthreads,
+  {$ENDIF}
+  Interfaces, Classes, SysUtils, AssistantConversation, AssistantEvents, AssistantCapabilities,
+  AssistantTurnContracts, AssistantTurnCoordinator;
+
+Type
+  TGateway = Class(TInterfacedObject, IAssistantRunGateway)
+  Public
+    Revoked, Approvals, Calls, Terminals, Updates: Integer;
+    Procedure Revoke(Const RunId: String);
+    Procedure CancelApprovals(Const RunId: String);
+    Function Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+    Procedure Observe(Const Update: TAssistantTurnUpdate);
+  End;
+
+  TFake = Class(TAssistantTurnBackend)
+  Public
+    Procedure Start(Const Request: TAssistantTurnRequest); Override;
+    Procedure Cancel(Const RunId: String); Override;
+  End;
+
+  TCompletion = Class(TThread)
+  Protected
+    Procedure Execute; Override;
+  End;
+
+Var
+  Sink: IAssistantTurnEvents;
+  Access: IAssistantTurnTools;
+  Starts, Cancels: Integer;
+  Captured, Input: TAssistantTurnInput;
+  Options: TAssistantTurnOptions;
+  Coordinator: TAssistantTurnCoordinator;
+  History: TAssistantConversationStore;
+  Gateway: TGateway;
+
+Procedure Check(Value: Boolean; Const Description: String);
+Begin
+  If Not Value Then Raise Exception.Create('FAIL ' + Description);
+  WriteLn('ok   ', Description);
+End;
+
+Procedure TGateway.Revoke(Const RunId: String);
+Begin
+  Inc(Revoked);
+End;
+
+Procedure TGateway.CancelApprovals(Const RunId: String);
+Begin
+  Inc(Approvals);
+End;
+
+Function TGateway.Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
+Begin
+  Inc(Calls);
+  Output := 'ok';
+  Result := True;
+End;
+
+Procedure TGateway.Observe(Const Update: TAssistantTurnUpdate);
+Begin
+  If GetCurrentThreadID <> MainThreadID Then Raise Exception.Create('worker notification');
+  Inc(Updates);
+  If Update.Snapshot.Done Then
+    Begin
+      If Update.StorageError <> '' Then Raise Exception.Create(Update.StorageError);
+      Inc(Terminals);
+    End;
+End;
+
+Procedure TFake.Start(Const Request: TAssistantTurnRequest);
+Begin
+  Inc(Starts);
+  Captured := Request.Snapshot;
+  Sink := Events;
+  Access := Tools;
+  If Captured.RunId = 'failure' Then Raise Exception.Create('launch refused');
+End;
+
+Procedure TFake.Cancel(Const RunId: String);
+Begin
+  Inc(Cancels);
+  Events.Finish(RunId, Default(TAssistantTurnSnapshot));
+End;
+
+Procedure Deliver(Const Destination: IAssistantTurnEvents; Const Id: String);
+Var
+  Event: TAssistantEvent;
+  Final: TAssistantTurnSnapshot;
+Begin
+  Event := Default(TAssistantEvent);
+  Event.Kind := aekContentDelta;
+  Event.Text := 'answer';
+  Destination.Publish(Id, Event);
+  Final := Default(TAssistantTurnSnapshot);
+  Final.Usage.HasTotal := True;
+  Final.Usage.TotalTokens := 17;
+  Destination.Finish(Id, Final);
+  Destination.Finish(Id, Final);
+End;
+
+Procedure TCompletion.Execute;
+Begin
+  Deliver(Sink, Captured.RunId);
+End;
+
+Procedure BeginRun(Const Id: String);
+Begin
+  Input.RunId := Id;
+  Check(Coordinator.Start(Input, Options), 'accepted ' + Id);
+End;
+
+Procedure Drop(Safe: Boolean);
+Var
+  Final: TAssistantTurnSnapshot;
+Begin
+  Final := Default(TAssistantTurnSnapshot);
+  Final.Usage.HasTotal := True;
+  Final.Usage.TotalTokens := 11;
+  Final.ReplaySafe := Safe;
+  Final.Fault := afkTurnFailed;
+  Final.ErrorText := 'connection reset';
+  Sink.Finish(Captured.RunId, Final);
+  CheckSynchronize;
+End;
+
+Procedure Exercise;
+Var
+  Old: IAssistantTurnEvents;
+  Worker: TCompletion;
+  Before, Count, Index: Integer;
+  Turn: TConversationTurn;
+  Output, Prompt: String;
+Begin
+  BeginRun('failure');
+  Check((Coordinator.LastUpdate.Snapshot.Fault = afkStartFailed) And (Gateway.Terminals = 1), 'start failure settles once');
+  Old := Sink;
+  BeginRun('normal');
+  Check((Captured.Instructions <> '') And (Length(Captured.Tools) > 0), 'harness and catalogue');
+  Check(Not Access.Execute('normal', '1', 'write_file', '{}', Output), 'inspect excludes write');
+  Deliver(Old, 'normal');
+  Deliver(Sink, 'wrong');
+  Worker := TCompletion.Create(True);
+  Try
+    Worker.Start;
+    Worker.WaitFor;
+    CheckSynchronize;
+  Finally
+    Worker.Free;
+  End;
+  Coordinator.Stop;
+  Check((Gateway.Terminals = 2) And History.GetTurn(1, Turn) And (Turn.Response = 'answer') And
+    (Turn.Prompt = 'visible') And (Turn.TokenEstimate = 17), 'main thread completion and one transcript row');
+  For Index := 1 To 12 Do
+    Begin
+      BeginRun('race' + IntToStr(Index));
+      Worker := TCompletion.Create(True);
+      Try
+        Worker.Start;
+        Coordinator.Stop;
+        Worker.WaitFor;
+        CheckSynchronize;
+      Finally
+        Worker.Free;
+      End;
+      Check((Gateway.Terminals = Index + 2) And (History.TurnCount = Gateway.Terminals), 'stop versus completion');
+    End;
+  BeginRun('retry');
+  Before := Starts;
+  Old := Sink;
+  Prompt := Captured.Instructions;
+  Drop(True);
+  Check((Starts = Before + 1) And (Captured.Instructions = Prompt) And Not Coordinator.LastUpdate.Snapshot.Done, 'one safe retry');
+  Deliver(Old, 'retry');
+  Drop(True);
+  Check((Starts = Before + 1) And Coordinator.LastUpdate.Snapshot.Done, 'retry cap and stale attempt');
+  Check(Coordinator.LastUpdate.Snapshot.Usage.TotalTokens = 22, 'usage spans retries');
+  BeginRun('unsafe');
+  Before := Starts;
+  Drop(False);
+  Check((Starts = Before) And Coordinator.LastUpdate.Snapshot.Done, 'uncertain transport never replayed');
+  BeginRun('tool');
+  Before := Starts;
+  Check(Access.Execute('tool', '2', 'read_file', '{}', Output), 'allowed tool dispatched');
+  Drop(True);
+  Check((Starts = Before) And Coordinator.LastUpdate.Snapshot.Done, 'tool dispatch vetoes replay');
+  BeginRun('shared');
+  Before := Starts;
+  Check(Captured.RetryBudget.TryRetry(True), 'adapter consumes allowance');
+  Drop(True);
+  Check((Starts = Before) And Coordinator.LastUpdate.Snapshot.Done, 'shared cap');
+  BeginRun('target');
+  Coordinator.TargetChanged;
+  Check((Gateway.Revoked = Gateway.Terminals) And (Gateway.Approvals = Gateway.Terminals) And
+    Not Access.Execute('target', '3', 'read_file', '{}', Output), 'target change revokes and cancels approvals');
+  BeginRun('close');
+  Count := Gateway.Updates;
+  Before := History.TurnCount;
+  Deliver(Sink, 'close');
+  FreeAndNil(Coordinator);
+  Deliver(Sink, 'close');
+  CheckSynchronize;
+  Check((Count = Gateway.Updates) And (History.TurnCount = Before + 1) And History.GetTurn(Before, Turn) And
+    (Turn.ErrorText = 'cancelled') And (Cancels >= 2), 'close detaches observer and settles once');
+End;
+
+Var
+  Info: TAssistantBackendInfo;
+  Owner: IAssistantRunGateway;
+  Root: String;
+Begin
+  Info := Default(TAssistantBackendInfo);
+  Info.Id := 'coordinator-test';
+  Info.DisplayName := 'Fake';
+  Info.ReadyKind := erSignedIn;
+  Info.Support := AbsentCapabilitySet;
+  RegisterAssistantBackend(Info);
+  RegisterAssistantTurnFactory(Info.Id, TFake);
+  Root := ExpandFileName('Temporary/Coordinator-' + NewMonitorConversationId);
+  ForceDirectories(Root);
+  History := TAssistantConversationStore.Create;
+  Try
+    History.SetProjectRoot(Root);
+    History.Load;
+    Gateway := TGateway.Create;
+    Owner := Gateway;
+    Coordinator := TAssistantTurnCoordinator.Create(History, Owner, @Gateway.Observe);
+    Input.Target := Root;
+    Input.Mode := amInspect;
+    Input.Model := 'fake';
+    Input.DisplayText := 'visible';
+    Input.ModelInput := 'model';
+    Input.ConversationId := History.OpenConversationId;
+    Options.BackendId := Info.Id;
+    Options.Offer.InspectFiles := True;
+    Options.RetryLimit := 1;
+    Exercise;
+  Finally
+    Coordinator.Free;
+    History.Free;
+  End;
+End.
