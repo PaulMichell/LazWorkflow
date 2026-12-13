@@ -29,7 +29,12 @@ Function WriteWorkflowSection(Const SectionName: String; Section: TJSONObject; O
 Implementation
 
 Uses
-  Classes, jsonparser, LazFileUtils, DirectoryListing, SafeFileAccess;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
+  Classes, jsonparser, jsonscanner, LazFileUtils, DirectoryListing, SafeFileAccess;
+
+Type
+  TSettingsState = (ssMissing, ssValid, ssInvalid, ssUnreadable);
 
 Var
   SettingsDirectory: String;
@@ -154,33 +159,72 @@ Begin
     Result := SettingsDirectory + WorkflowSettingsFileName;
 End;
 
-Function LoadDocument: TJSONObject;
+Function SettingsMissing(Const Path: String): Boolean;
+Begin
+  If PathEntryExists(Path) Then
+    Exit(False);
+  {$IFDEF WINDOWS}
+  Result := GetLastOSError In [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND];
+  {$ELSE}
+    {$IFDEF UNIX}
+    Result := fpGetErrno = ESysENOENT;
+    {$ELSE}
+    Result := False;
+    {$ENDIF}
+  {$ENDIF}
+End;
+
+Function LoadDocument(Out Document: TJSONObject; Out ErrorText: String): TSettingsState;
 Var
   Path: String;
   Lines: TStringList;
+  Parser: TJSONParser;
   Data: TJSONData;
 Begin
-  Result := TJSONObject.Create;
+  Document := Nil;
+  ErrorText := '';
   Path := WorkflowSettingsPath;
-  If (Path = '') Or IsRejectedSettingsFileName(Path) Or (Not FileExistsUTF8(Path)) Then
-    Exit;
+  If (Path = '') Or IsRejectedSettingsFileName(Path) Then
+    Begin
+      ErrorText := 'Workflow settings directory is not set.';
+      Exit(ssUnreadable);
+    End;
+  If SettingsMissing(Path) Then
+    Exit(ssMissing);
   Lines := TStringList.Create;
-  Data := Nil;
   Try
     Try
       Lines.LoadFromFile(Path);
-      Data := GetJSON(Lines.Text);
-      If Data Is TJSONObject Then
-        Begin
-          Result.Free;
-          Result := TJSONObject(Data);
-          Data := Nil;
-        End;
     Except
-      { Invalid document: defaults, no legacy fallback. }
+      On E: Exception Do
+        Begin
+          ErrorText := 'Cannot read workflow settings "' + Path + '". ' + E.Message;
+          Exit(ssUnreadable);
+        End;
+    End;
+    Try
+      Parser := TJSONParser.Create(Lines.Text, [joUTF8, joStrict]);
+      Try
+        Data := Parser.Parse;
+      Finally
+        Parser.Free;
+      End;
+      If Not (Data Is TJSONObject) Then
+        Begin
+          Data.Free;
+          ErrorText := 'Workflow settings "' + Path + '" must contain a JSON object.';
+          Exit(ssInvalid);
+        End;
+      Document := TJSONObject(Data);
+      Result := ssValid;
+    Except
+      On E: Exception Do
+        Begin
+          ErrorText := 'Invalid JSON in workflow settings "' + Path + '". ' + E.Message;
+          Result := ssInvalid;
+        End;
     End;
   Finally
-    Data.Free;
     Lines.Free;
   End;
 End;
@@ -221,11 +265,13 @@ Function ReadWorkflowSection(Const SectionName: String): TJSONObject;
 Var
   Document: TJSONObject;
   Node: TJSONData;
+  ErrorText: String;
 Begin
   Result := Nil;
   If Trim(SectionName) = '' Then
     Exit;
-  Document := LoadDocument;
+  If LoadDocument(Document, ErrorText) <> ssValid Then
+    Exit;
   Try
     Node := Document.Find(SectionName);
     If Node Is TJSONObject Then
@@ -246,7 +292,12 @@ Begin
       ErrorText := 'A settings section is required.';
       Exit;
     End;
-  Document := LoadDocument;
+  Case LoadDocument(Document, ErrorText) Of
+    ssMissing: Document := TJSONObject.Create;
+    ssValid: ;
+  Else
+    Exit;
+  End;
   Try
     If Assigned(Document.Find(SectionName)) Then
       Document.Delete(SectionName);
