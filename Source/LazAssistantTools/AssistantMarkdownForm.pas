@@ -53,6 +53,7 @@ Type
     FLoading: Boolean;
     FViewMode: TMarkdownViewMode;
     FDiskAge: LongInt;
+    DiskBytes: RawByteString;
     FPendingDiskReload: Boolean;
     FSnippet: Boolean;
     FSnippetKey: String;
@@ -69,8 +70,7 @@ Type
     Procedure RefreshActionState;
     Procedure SetDirty(IsDirty: Boolean);
     Function ConfirmDiscardEdits: Boolean;
-    Function DiskCopyIsNewer: Boolean;
-    Function ConfirmNewerDiskCopy: TModalResult;
+    Function ConfirmDiskChange: TModalResult;
     Function LoadFromDisk: Boolean;
     Function SaveToDisk: Boolean;
     Procedure ApplyPreviewText(Const Body: String);
@@ -125,7 +125,7 @@ Implementation
 {$R *.lfm}
 
 Uses
-  LazFileUtils, WorkflowLog, WorkflowEvents, LazIDEIntf, ProjectIntf, AssistantProjectPaths, AssistantPlan;
+  LazFileUtils, WorkflowLog, WorkflowEvents, LazIDEIntf, ProjectIntf, AssistantProjectPaths, AssistantPlan, AssistantMarkdownDisk;
 
 Const
   PreviewContentMargin = 4;
@@ -181,7 +181,7 @@ Begin
   Form := FirstUnsavedMarkdownDocument;
   While Assigned(Form) Do
     Begin
-      { SaveToDisk asks first when the disk copy is newer. A refusal leaves the window unsaved, and stops here. }
+      { SaveToDisk asks first when the disk copy differs. A refusal leaves the window unsaved, and stops here. }
       If (Not Form.SaveToDisk) Or Form.Dirty Then
         Begin
           ErrorText := '"' + ExtractFileName(Form.FileName) + '" was not saved.';
@@ -501,7 +501,7 @@ Begin
     RightText := 'Read only'
   Else If (FFileName <> '') And FPendingDiskReload And (Not FileExists(FFileName)) Then
     RightText := 'Deleted on disk'
-  Else If FDirty And DiskCopyIsNewer Then
+  Else If FDirty And FPendingDiskReload Then
     RightText := 'Modified; disk changed (local edits kept)'
   Else If FDirty Then
     RightText := 'Modified'
@@ -564,8 +564,12 @@ Begin
   End;
 End;
 
+
+
 Function TAssistantMarkdownForm.LoadFromDisk: Boolean;
 Var
+  Snapshot: RawByteString;
+  Input: TStringStream;
   Body: String;
   SL: TStringList;
 Begin
@@ -579,9 +583,16 @@ Begin
   FLoading := True;
   Try
     Try
-      SL.LoadFromFile(FFileName);
+      Snapshot := ReadMarkdownBytes(FFileName);
+      Input := TStringStream.Create(Snapshot);
+      Try
+        SL.LoadFromStream(Input);
+      Finally
+        Input.Free;
+      End;
       Body := SL.Text;
       SourceMemo.Lines.Assign(SL);
+      DiskBytes := Snapshot;
       Try
         ApplyPreviewText(Body);
       Except
@@ -613,18 +624,7 @@ Begin
   End;
 End;
 
-Function TAssistantMarkdownForm.DiskCopyIsNewer: Boolean;
-Var
-  Age: LongInt;
-Begin
-  Result := False;
-  If (FFileName = '') Or (Not FPendingDiskReload) Or (Not FileExists(FFileName)) Then
-    Exit;
-  Age := FileAge(FFileName);
-  Result := Age <> FDiskAge;
-End;
-
-Function TAssistantMarkdownForm.ConfirmNewerDiskCopy: TModalResult;
+Function TAssistantMarkdownForm.ConfirmDiskChange: TModalResult;
 Var
   Dlg: TForm;
   I: Integer;
@@ -632,7 +632,7 @@ Var
 Begin
   Dlg := CreateMessageDialog('"' + ExtractFileName(FFileName) + '" changed on disk while this window has local edits.' +
     LineEnding + LineEnding +
-    'Overwrite replaces the newer disk copy with your edits. Reload discards your edits and loads the disk copy.',
+    'Overwrite replaces the disk copy with your edits. Reload discards your edits and loads the disk copy.',
     mtWarning, [mbYes, mbNo, mbCancel]);
   Try
     Dlg.Caption := 'File changed on disk';
@@ -700,6 +700,7 @@ End;
 
 Function TAssistantMarkdownForm.SaveToDisk: Boolean;
 Var
+  DiskState: TMarkdownDiskState;
   Target: String;
 Begin
   Result := False;
@@ -715,11 +716,31 @@ Begin
       Target := FFileName;
       If Target = '' Then
         Exit;
-      If DiskCopyIsNewer Then
+      Try
+        DiskState := MarkdownDiskState(Target, DiskBytes);
+      Except
+        On E: Exception Do
+          Begin
+            MessageDlg('Cannot check the disk copy. Your edits are unsaved.' + LineEnding + E.Message, mtError, [mbOK], 0);
+            Exit;
+          End;
+      End;
+      FPendingDiskReload := DiskState <> mdsUnchanged;
+      UpdateStatus;
+      If DiskState = mdsMissing Then
         Begin
-          UpdateStatus;
-          Case ConfirmNewerDiskCopy Of
-            mrYes: { Explicit overwrite of the newer disk copy. };
+          If MessageDlg('"' + Target + '" is missing. Recreate it with your edits?', mtWarning, [mbYes, mbCancel], 0, mbCancel) <> mrYes Then
+            Exit;
+          If FileExists(Target) Then
+            Begin
+              MessageDlg('The file has reappeared. Save again to check its contents.', mtWarning, [mbOK], 0);
+              Exit;
+            End;
+        End
+      Else If FPendingDiskReload Then
+        Begin
+          Case ConfirmDiskChange Of
+            mrYes: { Explicit overwrite. };
             mrNo:
               Begin
                 Result := LoadFromDisk;
@@ -733,7 +754,7 @@ Begin
         End;
     End;
   Try
-    SourceMemo.Lines.SaveToFile(Target);
+    SaveMarkdownBytes(Target, SourceMemo.Lines, DiskBytes);
     { The document only takes the name once the file is written, so a failed write leaves it new. }
     If FNewDocument Then
       Begin
@@ -760,7 +781,7 @@ End;
 
 Function TAssistantMarkdownForm.OpenFile(Const FileName: String): Boolean;
 Var
-  Expanded: String;
+  Expanded, PreviousName: String;
   WasNew: Boolean;
 Begin
   Result := False;
@@ -769,14 +790,15 @@ Begin
     Exit;
   If FDirty And (Not ConfirmDiscardEdits) Then
     Exit;
+  PreviousName := FFileName;
   WasNew := FNewDocument;
   FFileName := Expanded;
   FNewDocument := False;
   Result := LoadFromDisk;
-  If (Not Result) And WasNew Then
+  If Not Result Then
     Begin
-      FFileName := '';
-      FNewDocument := True;
+      FFileName := PreviousName;
+      FNewDocument := WasNew;
       UpdateCaption;
       UpdateStatus;
       RefreshActionState;
