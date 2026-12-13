@@ -610,8 +610,11 @@ Begin
     If Not (Fixture Is TJSONObject) Then Exit;
     Observed := TJSONObject(Fixture).Get('observed', '');
     Check('completed schema recorded', (Pos('output_text', Observed) > 0) And (Pos('skipped', Observed) > 0));
-    Check('completed fixture has no image part type', (Pos('output_image', Observed) = 0) And
-      (Pos('data:', Lines.Text) = 0) And (Pos('b64', Lines.Text) = 0));
+    { The observation describes the excluded URI syntax. Inspect all payload fields separately. }
+    TJSONObject(Fixture).Delete('observed');
+    Body := LowerCase(Fixture.AsJSON);
+    Check('completed fixture has no image part type', (Pos('output_image', Observed) = 0) And (Pos('output_image', Body) = 0) And
+      (Pos('data:', Body) = 0) And (Pos('b64', Body) = 0) And (Pos('base64', Body) = 0));
     Events := TJSONObject(Fixture).Find('responses_events') As TJSONArray;
     Check('responses events present', Assigned(Events) And (Events.Count > 0));
     Body := '';
@@ -718,7 +721,9 @@ Begin
     Expected := TJSONObject(Fixture).Find('chat_user') As TJSONObject;
     Actual := UserContent(Request, 'messages');
     Check('chat part matches fixture', Assigned(Expected) And Assigned(Actual) And (Actual.AsJSON = Expected.AsJSON));
-    Check('tool output does not grow an image part', Pos('"role":"tool","content":"tool text"', Body) > 0);
+    Check('tool output does not grow an image part', (Request.FindPath('messages[2].role').AsString = 'tool') And
+      (Request.FindPath('messages[2].tool_call_id').AsString = 'call_1') And (Request.FindPath('messages[2].content').JSONType = jtString) And
+      (Request.FindPath('messages[2].content').AsString = 'tool text'));
     Check('assistant stays a string', Pos('"role":"assistant","content":"earlier"', Body) > 0);
   Finally
     Request.Free;

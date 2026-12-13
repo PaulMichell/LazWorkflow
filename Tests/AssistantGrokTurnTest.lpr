@@ -42,7 +42,7 @@ Type
   End;
 
 Var
-  Requests: Array[1..9] Of String;
+  Requests: Array[1..14] Of String;
   RoundCount, Waits, Workers: Integer;
   LocalTools: Array[8..9] Of Boolean;
   Coordinator: TAssistantTurnCoordinator;
@@ -97,7 +97,7 @@ Begin
         '{"type":"function_call","id":"fc_a","call_id":"first","name":"get_project_info","arguments":"{}"},' +
         '{"type":"function_call","id":"fc_b","call_id":"second","name":"list_directory","arguments":"{}"}]}}'#10#10);
     2, 6, 7: Code := 503;
-    3, 4, 8, 9:
+    3, 4, 8..14:
       Begin
         HttpsChunk('data: {"type":"response.output_text.delta","delta":"Finished."}'#10#10);
         HttpsChunk('data: {"type":"response.completed","response":{"output":[]}}'#10#10);
@@ -198,7 +198,8 @@ Begin
 End;
 
 Var
-  Root, Problem: String;
+  Root, Problem, Marker: String;
+  TestMode: TAssistantMode;
   Info: TAssistantBackendInfo;
   Turn: TConversationTurn;
   Owner: IAssistantRunGateway;
@@ -241,6 +242,14 @@ Begin
     Check((RoundCount = 7) And (Waits = 2) And (Workers = 4) And (Coordinator.LastUpdate.Snapshot.Fault = afkTurnFailed),
       'one shared retry allowance across actor and coordinator');
     CheckLocal;
+    For TestMode := Low(TAssistantMode) To High(TAssistantMode) Do
+      Begin
+        Input.Mode := TestMode;
+        Marker := 'grok-matrix-' + AssistantModeToStr(TestMode);
+        Run(Marker, Marker, False);
+        Check((Pos(Marker, Requests[RoundCount]) > 0) And (PosEx(Marker, Requests[RoundCount], Pos(Marker, Requests[RoundCount]) + 1) = 0)
+          And History.GetTurn(History.TurnCount - 1, Turn) And (Turn.Prompt = Marker) And (Turn.Response = 'Finished.'), Marker);
+      End;
   Finally
     Coordinator.Free;
     History.Free;

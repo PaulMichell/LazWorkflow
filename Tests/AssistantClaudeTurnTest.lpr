@@ -112,6 +112,7 @@ Begin
     Lines.Add(ConfigFile);
     Lines.Add(PromptFile);
     Lines.Add(Previous);
+    Lines.Add(Line);
     If (Previous <> '') And (Pos('lost-session', Line) > 0) Then
       Lines.SaveToFile('missing.txt')
     Else
@@ -120,7 +121,7 @@ Begin
     Lines.Free;
   End;
   WriteLn('{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"received"}]}}');
-  If Pos('hold-open', Line) > 0 Then
+  If (Pos('hold-open', Line) > 0) And (Pos('matrix-', Line) = 0) Then
     Begin
       Flush(Output);
       Sleep(30000);
@@ -143,7 +144,11 @@ Begin
           If PromptFile <> '' Then Halt(12);
           Answer := 'resumed';
         End;
-      If Not AskGateway(ConfigFile) Then Halt(13);
+      If Pos('matrix-chat', LowerCase(Line)) > 0 Then
+        Begin
+          If ConfigFile <> '' Then Halt(15);
+        End
+      Else If Not AskGateway(ConfigFile) Then Halt(13);
       WriteLn('{"type":"assistant","message":{"content":[{"type":"text","text":"' + Answer + '"}]}}');
       WriteLn('{"type":"result","subtype":"success","is_error":false,"result":"' + Answer + '"}');
     End;
@@ -183,6 +188,7 @@ Var
   Runtime: TClaudeRuntime;
   Settings: TClaudeTurnSettings;
   Failed: Boolean;
+  TestMode: TAssistantMode;
 
   Procedure Run(Const Id, MessageText, Answer: String; Resume, Cancel: Boolean);
   Var
@@ -216,10 +222,13 @@ Var
     Else If Id = 'unsafe' Then
       Check(ClaudeSessionMissing(Turn.ErrorText) And (Gateway.Calls = 4) And (Gateway.LastCall = 'unsafe/fixture-call/read_file'),
         'a missing session after an MCP call cannot replay')
+    Else If Value.Mode = amChat Then Check((Turn.Response = Answer) And (Turn.Prompt = MessageText), 'tool-free chat')
     Else Check((Turn.Response = Answer) And (Gateway.LastCall = Id + '/fixture-call/read_file'), Id + ' gateway and response');
     Lines := TStringList.Create;
     Try
       Lines.LoadFromFile(LogFile);
+      If Pos('matrix-', MessageText) = 1 Then
+        Check(Length(Lines[4]) - Length(StringReplace(Lines[4], MessageText, '', [rfReplaceAll])) = Length(MessageText), Id + ' prompt once');
       ProcessId := StrToInt(Lines[0]);
       Deadline := GetTickCount64 + 5000;
       While (Not Exited(ProcessId) Or FileExists(Lines[1]) Or FileExists(Lines[2])) And (GetTickCount64 < Deadline) Do
@@ -291,6 +300,11 @@ Begin
     Check((LoadClaudeSession(Connection.SessionFile, Key) <> FirstId) And (Gateway.Calls = 3), 'one replacement without duplicate tools');
     Run('unsafe', 'unsafe-recovery', '', True, False);
     Run('cancel', 'hold-open', '', False, True);
+    For TestMode := Low(TAssistantMode) To High(TAssistantMode) Do
+      Begin
+        Value.Mode := TestMode;
+        Run('claude-' + AssistantModeToStr(TestMode), 'matrix-' + AssistantModeToStr(TestMode), 'fresh', False, False);
+      End;
   Finally
     Controller.Free;
     History.Free;

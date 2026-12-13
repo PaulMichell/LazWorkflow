@@ -198,6 +198,27 @@ Begin
   Check(Captured.RetryBudget.TryRetry(True), 'adapter consumes allowance');
   Drop(True);
   Check((Starts = Before) And Coordinator.LastUpdate.Snapshot.Done, 'shared cap');
+  Old := Sink;
+  Before := History.TurnCount;
+  Count := Gateway.Terminals;
+  Options.BackendId := 'alternate-test';
+  Input.DisplayText := 'alternate prompt';
+  Input.Mode := amChat;
+  BeginRun('switch');
+  Check((Length(Captured.Tools) = 0) And Not Access.Execute('switch', '4', 'read_file', '{}', Output), 'chat has no IDE access');
+  Deliver(Old, 'switch');
+  Deliver(Sink, 'switch');
+  CheckSynchronize;
+  Check((Gateway.Terminals = Count + 1) And History.GetTurn(Before, Turn) And (Turn.Prompt = 'alternate prompt') And
+    (Turn.Response = 'answer'), 'switch isolates late output and appends one turn');
+  Options.BackendId := 'coordinator-test';
+  Input.DisplayText := 'return prompt';
+  Input.Mode := amBuild;
+  BeginRun('return');
+  Deliver(Sink, 'return');
+  CheckSynchronize;
+  Check((Gateway.Terminals = Count + 2) And (History.TurnCount = Before + 2) And History.GetTurn(Before + 1, Turn) And
+    (Turn.Prompt = 'return prompt'), 'switch back preserves transcript order');
   BeginRun('target');
   Coordinator.TargetChanged;
   Check((Gateway.Revoked = Gateway.Terminals) And (Gateway.Approvals = Gateway.Terminals) And
@@ -225,6 +246,10 @@ Begin
   Info.Support := AbsentCapabilitySet;
   RegisterAssistantBackend(Info);
   RegisterAssistantTurnFactory(Info.Id, TFake);
+  Info.Id := 'alternate-test';
+  RegisterAssistantBackend(Info);
+  RegisterAssistantTurnFactory(Info.Id, TFake);
+  Info.Id := 'coordinator-test';
   Root := ExpandFileName('Temporary/Coordinator-' + NewMonitorConversationId);
   ForceDirectories(Root);
   History := TAssistantConversationStore.Create;

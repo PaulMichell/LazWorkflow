@@ -98,7 +98,7 @@ Const
   TinyPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 
 Procedure FakeRuntime;
-Var Line, Method, Id, Prompt, SecondText, ToolHeld: String; Data: TJSONData; Obj, Params: TJSONObject;
+Var Line, Method, Id, Prompt, SecondText, ToolHeld, DynamicTools: String; Data: TJSONData; Obj, Params: TJSONObject;
   I, UsageSample, TurnStarts, ThreadStarts: Integer; AppsDisabled: Boolean;
 Begin
   AppsDisabled := False;
@@ -119,6 +119,8 @@ Begin
         Else If Method = 'thread/start' Then
           Begin
             Inc(ThreadStarts);
+            DynamicTools := '';
+            If Assigned(Obj.FindPath('params.dynamicTools')) Then DynamicTools := Obj.FindPath('params.dynamicTools').AsJSON;
             If (ThreadStarts > 1) And (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') Then Halt(8);
             Params := TJSONObject(Obj.Find('params'));
             If (Params.Get('permissions', '') <> 'lazarus_ide') Or
@@ -157,6 +159,23 @@ Begin
                 If (TJSONArray(Params.Find('input')).Items[I] Is TJSONObject) And
                   (TJSONObject(TJSONArray(Params.Find('input')).Items[I]).Get('type', '') = 'text') Then
                   Prompt := TJSONObject(TJSONArray(Params.Find('input')).Items[I]).Get('text', '');
+            If Pos('matrix-', Prompt) = 1 Then
+              Begin
+                If Length(Line) - Length(StringReplace(Line, Prompt, '', [rfReplaceAll])) <> Length(Prompt) Then Halt(21);
+                If Prompt = 'matrix-chat' Then
+                  Begin
+                    If Pos('"name"', DynamicTools) > 0 Then Halt(22);
+                  End
+                Else If Prompt = 'matrix-inspect' Then
+                  Begin
+                    If Pos('"read_file"', DynamicTools) = 0 Then Halt(23);
+                  End
+                Else If Prompt = 'matrix-build' Then
+                  Begin
+                    If Pos('"write_file"', DynamicTools) = 0 Then Halt(24);
+                  End
+                Else If Pos('"write_markdown"', DynamicTools) = 0 Then Halt(25);
+              End;
             If (TurnStarts > 0) And (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') Then
               Begin
                 If GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') = 'reject' Then
@@ -193,7 +212,7 @@ Begin
                   '"callId":"prior-tool","tool":"write_file","arguments":{"path":"PRIOR_TOOL_SECRET.pas","content":"held"}}}');
                 Continue;
               End;
-            If (GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') And (Prompt = 'FIRST_SECRET') Then
+            If ((GetEnvironmentVariable('LAZ_TEST_CODEX_CONTINUE') <> '') And (Prompt = 'FIRST_SECRET')) Or (Pos('matrix-', Prompt) = 1) Then
               Begin
                 Send('{"id":' + Id + ',"result":{"turn":{"id":"turn-1","status":"inProgress"}}}');
                 Send('{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"first"}}');
@@ -331,6 +350,8 @@ Var
   Backend: IAssistantTurnBackend;
   Binding: TCodexThreadBinding;
   Value: TAssistantTurnInput;
+  TestMode: TAssistantMode;
+  Marker: String;
 
   Procedure RunTurn(Const Id, Prompt: String; Resume, Interrupt: Boolean);
   Var
@@ -385,6 +406,24 @@ Begin
       Not Fixture.State.ReplaySafe And (Fixture.State.ErrorText <> ''));
     RunTurn('cancel-run', 'hang', False, True);
     Check('interruption stops the adapter', Fixture.State.ErrorText <> '');
+    For TestMode := Low(TAssistantMode) To High(TAssistantMode) Do
+      Begin
+        Value.Mode := TestMode;
+        Marker := 'matrix-' + AssistantModeToStr(TestMode);
+        If TestMode = amChat Then Value.Tools := Nil
+        Else
+          Begin
+            SetLength(Value.Tools, 1);
+            Case TestMode Of
+              amDocument, amPlan: Check(Marker, FindAssistantToolSpec('write_markdown', Value.Tools[0]));
+              amBuild: Check(Marker, FindAssistantToolSpec('write_file', Value.Tools[0]));
+            Else
+              Check(Marker, FindAssistantToolSpec('read_file', Value.Tools[0]));
+            End;
+          End;
+        RunTurn(Marker, Marker, False, False);
+        Check(Marker + ' reply', (Fixture.Stream = 'first') And (Fixture.State.ErrorText = ''));
+      End;
   Finally
     AssignContinueMode('');
     ConfigureChatGPT(EmptyCodexThreadBinding);
