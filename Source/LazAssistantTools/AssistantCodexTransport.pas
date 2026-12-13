@@ -256,7 +256,12 @@ Function TAssistantCodexTransport.Queue(Const JsonLine: String): Boolean;
 Begin
   CheckOwner;
   Result := False;
-  If (FError <> '') Or Not Running Then Exit;
+  If FError <> '' Then Exit;
+  If Not Running Then
+    Begin
+      If Assigned(FProcess) Then Fail(FName + ' runtime exited. Exit status ' + IntToStr(FProcess.ExitCode) + '.');
+      Exit;
+    End;
   If (Length(JsonLine) > FMaxFrameBytes) Or (Pos(#10, JsonLine) > 0) Or
     (Pos(#13, JsonLine) > 0) Or (JsonLine = '') Then
       Begin
@@ -387,7 +392,8 @@ Begin
     Begin
       If FWriteStarted = 0 Then FWriteStarted := GetTickCount64
       Else If GetTickCount64 - FWriteStarted >= FWriteTimeout Then
-        Fail(FName + ' stdin write timed out.');
+        Fail(FName + ' stdin write timed out. Elapsed ' + UIntToStr(GetTickCount64 - FWriteStarted) +
+          ' ms, limit ' + IntToStr(FWriteTimeout) + ' ms.');
       Exit;
     End;
   If N > 0 Then
@@ -402,7 +408,7 @@ Begin
         End;
     End
   Else If Closed Then
-    Fail(FName + ' stdin closed unexpectedly.');
+    Fail(Trim(FName + ' stdin closed unexpectedly. ' + PipeError));
 End;
 
 Procedure TAssistantCodexTransport.Poll;

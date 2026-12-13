@@ -406,6 +406,7 @@ Begin
     AssignContinueMode('');
     RunTurn('tool-run', 'drop-after-tool', False, False);
     Check('gateway received one correlated call', (Fixture.Calls = 1) And (Fixture.LastCall = 'tool-run/call-1'));
+    Check('replay refusal retains cause', Pos('network connection failed', Fixture.State.ErrorText) > 0);
     Check('disconnect after reply prevents replay', Not Fixture.State.ReplaySafe And (Pos('after a tool', Fixture.State.ErrorText) > 0));
     RunTurn('exit-run', 'exit-after-tool', False, False);
     Check('process exit after reply cannot repeat a tool', (Fixture.Calls = 2) And (Fixture.LastCall = 'exit-run/call-1') And
@@ -1214,6 +1215,8 @@ Begin
     Check('original call survives duplicate', Client.CompleteTool('call-1', 'result', True));
     WaitState(crsCompleted);
     Start; Client.StartTurn('disconnect'); WaitState(crsWaitingReconnect);
+    Check('interruption includes category and timing', (Pos('network connection failed', Client.Interruption) > 0) And
+      (Pos('local, running, last message ', Client.Interruption) > 0));
     Check('resume on existing thread', Client.StartTurn('finalonly'));
     WaitState(crsCompleted);
     Check('partial output survives reconnect', Client.Content = 'Partial' + LineEnding + LineEnding +

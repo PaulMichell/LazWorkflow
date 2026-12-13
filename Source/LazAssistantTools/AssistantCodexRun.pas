@@ -868,16 +868,20 @@ Begin
         Else If Client.State = crsWaitingReconnect Then
           Begin
             If ReplayUnsafe Then
-              Client.CancelConnection('Codex disconnected after a tool or steer. Review the result before continuing.')
+              Client.CancelConnection('Codex disconnected after a tool or steer. Review the result before continuing. ' +
+                Client.Interruption)
             Else If RetryAt = 0 Then
               Begin
-                If Reconnected Or (Assigned(RetryBudget) And Not RetryBudget.TryRetry(True)) Then
-                  Client.CancelConnection('Codex reconnect limit reached.')
+                If Reconnected Then
+                  Client.CancelConnection('Codex reconnect limit reached. Already retried this turn. ' + Client.Interruption)
+                Else If Assigned(RetryBudget) And Not RetryBudget.TryRetry(True) Then
+                  Client.CancelConnection('Codex reconnect limit reached. Retry budget exhausted. ' + Client.Interruption)
                 Else
                   RetryAt := Now + ReconnectDelayMs;
               End;
             If (RetryAt <> 0) And (Now >= RetryAt) And (Client.State = crsWaitingReconnect) Then
               Begin
+                NoteEvent(aekPhaseChanged, 'Codex attempting reconnect after ' + IntToStr(ReconnectDelayMs) + ' ms. ' + Client.Interruption);
                 Reconnected := True;
                 Client.StartTurn('Continue the interrupted task from the work already recorded in this thread.', FEffort);
                 RetryAt := 0;
@@ -901,8 +905,8 @@ Begin
               End;
             If Now >= Deadline Then
               Client.CancelConnection(Format(
-                'Codex turn timed out after %d s while waiting for the model or an approval result.',
-                [FTimeout Div 1000]));
+                'Codex turn timed out after %d s while waiting for the model or an approval result. Elapsed %d ms.',
+                [FTimeout Div 1000, Now - Deadline + FTimeout]));
           End;
         Client.Pump;
         If (Client.State = crsConnecting) And (Client.Authentication.State = ccsNeedsSignIn) Then

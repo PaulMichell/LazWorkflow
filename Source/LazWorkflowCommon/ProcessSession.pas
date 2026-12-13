@@ -495,6 +495,7 @@ Begin
       Written := fpWrite(cint(Handle), Buf, Count);
       Err := fpGetErrno;
       Closed := (Written < 0) And Not (Err In [ESysEAGAIN, ESysEINTR]);
+      If Closed Then ErrorText := 'Pipe write failed with errno ' + IntToStr(Err) + '.';
       Again := (Written < 0) And (Err In [ESysEAGAIN, ESysEINTR]);
       Result := True;
       Exit;
@@ -540,6 +541,7 @@ Begin
     End;
   fpSigProcMask(SIG_SETMASK, @Previous, Nil);
   Closed := (Written < 0) And Not (Err In [ESysEAGAIN, ESysEINTR]);
+  If Closed Then ErrorText := 'Pipe write failed with errno ' + IntToStr(Err) + '.';
   Again := (Written < 0) And (Err In [ESysEAGAIN, ESysEINTR]);
   Result := True;
   {$ELSE}
@@ -717,7 +719,7 @@ Begin
           Err := GetLastError;
           Slot.Pending := False;
           Closed := PipeIsClosed(Err);
-          If Not Closed Then ErrorText := 'Unable to write the Codex pipe.';
+          ErrorText := 'Pipe write failed with Windows error ' + IntToStr(Err) + '.';
           Result := Closed;
           Exit;
         End;
@@ -744,7 +746,7 @@ Begin
       Exit;
     End;
   Closed := PipeIsClosed(Err);
-  If Not Closed Then ErrorText := 'Unable to write the Codex pipe.';
+  ErrorText := 'Pipe write failed with Windows error ' + IntToStr(Err) + '.';
   Result := Closed;
 End;
 {$ELSE}

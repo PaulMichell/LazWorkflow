@@ -80,6 +80,7 @@ Begin
     Transport.Queue(StringOfChar('x', CodexMaxFrameBytes));
     Transport.Queue(StringOfChar('x', CodexMaxFrameBytes));
     PumpUntilError;
+    Check('write timeout includes duration', (Pos('Elapsed ', Transport.LastError) > 0) And (Pos('ms, limit ', Transport.LastError) > 0));
     Check('blocked stdin times out', Pos('timed out', Transport.LastError) > 0);
     {$IFDEF UNIX}
     Start('closed'); PumpUntilFrame; Transport.Queue('{"id":3}'); PumpUntilError;

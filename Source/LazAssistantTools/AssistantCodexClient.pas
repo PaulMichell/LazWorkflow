@@ -70,12 +70,14 @@ Type
     FReasoningStart, FSummaryIndex: Integer;
     FPendingId, FPendingMethod: String;
     FNextId: Int64;
-    FDeadline: QWord;
+    FDeadline, RequestStarted, LastMessage: QWord;
+    FInterruption: String;
     FRequestTimeout: Cardinal;
     FTools: Array Of TCodexToolRequest;
     FSeenCalls: TStringList;
     FToolTaken, ImageOffered: Boolean;
     Function Request(Const Method, Params: String): Boolean;
+    Function RuntimeContext: String;
     Procedure Fail(Const Reason: String);
     Procedure HandleFrame(Const Frame: String);
     Procedure FlushHandshake;
@@ -125,6 +127,7 @@ Type
 
     Property Thinking: String Read FThinking;
     Property LastError: String Read FError;
+    Property Interruption: String Read FInterruption;
     Property ModelsJson: String Read FModels;
     Property RateLimitsJson: String Read FRateLimits;
     Property ThreadId: String Read FThreadId;
@@ -422,6 +425,8 @@ Var
 Begin
   Disconnect;
   FError := '';
+  LastMessage := 0;
+  FInterruption := '';
   Result := False;
   ImageHome := '';
   If Assigned(Environment) Then ImageHome := Environment.Values['CODEX_HOME'];
@@ -459,9 +464,22 @@ Begin
       Exit;
     End;
   FState := crsConnecting;
-  FDeadline := GetTickCount64 + FRequestTimeout;
+  RequestStarted := GetTickCount64;
+  FDeadline := RequestStarted + FRequestTimeout;
   FHandshake.Start(Not AccountOnly);
   FlushHandshake;
+End;
+
+Function TAssistantCodexClient.RuntimeContext: String;
+Const
+  Phase: Array[TCodexRunState] Of String = ('disconnected', 'connecting', 'ready', 'starting thread', 'starting turn',
+    'running', 'cancelling', 'completed', 'failed', 'waiting to reconnect');
+Begin
+  Result := ' [' + FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now) + ' local, ' + Phase[FState];
+  If FPendingMethod <> '' Then Result += ', pending ' + FPendingMethod;
+  If LastMessage = 0 Then Result += ', no message received'
+  Else Result += ', last message ' + UIntToStr(GetTickCount64 - LastMessage) + ' ms ago';
+  Result += ']';
 End;
 
 Procedure TAssistantCodexClient.Fail(Const Reason: String);
@@ -470,11 +488,13 @@ Var
 Begin
   SavedContent := FContent;
   SavedThinking := FThinking;
+  FError := Reason;
+  If Not (FState In [crsDisconnected, crsFailed]) And (Reason <> 'Codex connection cancelled.') Then
+    FError += RuntimeContext;
   Disconnect;
   FContent := SavedContent;
   FThinking := SavedThinking;
   FState := crsFailed;
-  FError := Reason;
 End;
 
 Procedure TAssistantCodexClient.FlushHandshake;
@@ -496,7 +516,8 @@ Begin
   Inc(FNextId);
   FPendingId := 'laz-' + IntToStr(FNextId);
   FPendingMethod := Method;
-  FDeadline := GetTickCount64 + FRequestTimeout;
+  RequestStarted := GetTickCount64;
+  FDeadline := RequestStarted + FRequestTimeout;
   Result := FTransport.Queue('{"id":' + Quote(FPendingId) +
     ',"method":' + Quote(Method) + ',"params":' + Params + '}');
   If Not Result Then Fail(FTransport.LastError);
@@ -506,7 +527,8 @@ Procedure TAssistantCodexClient.StartLogin;
 Begin
   FHandshake.StartChatGPTLogin(FCompatibility.Support[ccLogin] <> csUnsupported,
     FCompatibility.Support[ccDeviceLogin] <> csUnsupported);
-  FDeadline := GetTickCount64 + 300000;
+  RequestStarted := GetTickCount64;
+  FDeadline := RequestStarted + 300000;
   FlushHandshake;
 End;
 
@@ -1003,9 +1025,12 @@ Begin
                     If (FState = crsRunning) And (Length(FTools) = 0) And (FPendingId = '') And
                       ((Status = 'network connection failed') Or (Status = 'request timed out')) Then
                       Begin
+                        FInterruption := Status + RuntimeContext;
                         FState := crsWaitingReconnect;
-                        FThinking := FThinking + LineEnding + 'Connection interrupted. Waiting to reconnect.';
+                        FThinking := FThinking + LineEnding + 'Connection interrupted. Waiting to reconnect. ' + FInterruption;
                       End
+                    Else If (Status = 'network connection failed') Or (Status = 'request timed out') Then
+                      Fail('Codex turn failed: ' + Status + '. Reconnect skipped due to turn state or outstanding tools/requests.')
                     Else Fail('Codex turn failed: ' + Status + '.');
                   End
                 Else Fail('Codex turn failed.');
@@ -1181,8 +1206,10 @@ Begin
     FTransport.Poll;
     While FTransport.TakeFrame(Frame) Do
       Begin
+        { Report the gap before an error frame, excluding that frame itself. }
         HandleFrame(Frame);
         If FState = crsFailed Then Exit;
+        LastMessage := GetTickCount64;
       End;
     If FTransport.LastError <> '' Then
       Begin
@@ -1203,7 +1230,9 @@ Begin
     FlushHandshake;
     If ((FPendingId <> '') Or (FState = crsCancelling) Or
       ((FState = crsConnecting) And (FHandshake.State <> ccsNeedsSignIn))) And
-      (GetTickCount64 >= FDeadline) Then Fail('Codex connection/request timed out.');
+      (GetTickCount64 >= FDeadline) Then
+      Fail('Codex connection/request timed out. Elapsed ' + UIntToStr(GetTickCount64 - RequestStarted) +
+        ' ms, limit ' + UIntToStr(FDeadline - RequestStarted) + ' ms.');
   Except
     On E: Exception Do Fail('Invalid Codex protocol response.');
   End;
