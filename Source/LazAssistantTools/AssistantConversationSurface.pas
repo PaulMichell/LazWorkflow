@@ -405,7 +405,7 @@ Begin
   ContextSummaryItem := TMenuItem.Create(PopupMenu);
   ContextSummaryItem.Caption := 'Context Summary';
   ContextSummaryItem.OnClick := @ContextSummaryClick;
-  ContextSummaryItem.Visible := False;
+  ContextSummaryItem.Enabled := False;
   PopupMenu.Items.Add(ContextSummaryItem);
   Item := TMenuItem.Create(PopupMenu);
   Item.Caption := 'Jump To Latest';
@@ -1435,7 +1435,7 @@ Begin
   SaveImageItem.Visible := MenuImageValid;
   ImageSeparator.Visible := MenuImageValid;
   MenuCardIndex := CardIndexAt(PointerPosition.X, PointerPosition.Y);
-  ContextSummaryItem.Visible := (MenuCardIndex >= 0) And (FLayout[MenuCardIndex].ContextNote <> '');
+  ContextSummaryItem.Enabled := (MenuCardIndex >= 0) And (FLayout[MenuCardIndex].ContextNote <> '');
   For I := 0 To PopupMenu.Items.Count - 1 Do
     Begin
       Item := PopupMenu.Items[I];
