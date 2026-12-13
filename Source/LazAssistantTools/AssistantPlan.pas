@@ -105,7 +105,7 @@ Procedure ResetAssistantPlanTurn;
 Function RevertUncommittedPlanCompletion(Out Note: String): Boolean;
 { Note for a user turn that asked for a commit or a completed status and did not get one.
   The generated Work-on-this prompt is ignored. }
-Function AssistantTurnSettlementNote(Const UserText: String; PlanWasWritten: Boolean): String;
+Function AssistantTurnSettlementNote(Const UserText: String; HasActivePlan, PlanWasWritten: Boolean): String;
 { True when an assistant plan puts Status under ##. A ### note is not a todo. Non-plans return False. }
 Function PlanMarkdownStructureError(Const Content: String; Out ErrorText: String): Boolean;
 Function DefaultNewPlanMarkdown(Const Title: String = ''): String;
@@ -1769,7 +1769,7 @@ Begin
   ResetAssistantPlanTurn;
 End;
 
-Function AssistantTurnSettlementNote(Const UserText: String; PlanWasWritten: Boolean): String;
+Function AssistantTurnSettlementNote(Const UserText: String; HasActivePlan, PlanWasWritten: Boolean): String;
 Var
   Low: String;
   AskedCommit, AskedStatus: Boolean;
@@ -1782,7 +1782,7 @@ Begin
     ((Pos('complete', Low) > 0) Or (Pos('done', Low) > 0));
   If AskedCommit And WorkingRootHasGitRepository(PlanProjectRoot) And (Not AssistantGitTurnCommitted) Then
     Result := 'No Git commit succeeded in this turn. The repository does not contain this reply''s work.';
-  If AskedStatus And (Not PlanWasWritten) Then
+  If HasActivePlan And AskedStatus And (Not PlanWasWritten) Then
     Begin
       If Result <> '' Then
         Result := Result + ' ';

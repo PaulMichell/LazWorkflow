@@ -569,7 +569,15 @@ Var
   Inherit: TSecurityAttributes;
   Connect: TOverlapped;
   ConnectEvent: THandle;
-  Err: DWORD;
+  Err, WaitResult: DWORD;
+
+  { Begin startup diagnostics. Capture codes before cleanup changes GetLastError. }
+  Procedure PipeFailure(Const Operation: String; Code: DWORD);
+  Begin
+    ErrorText := Operation + ' failed with Windows error ' + IntToStr(Code) + '.';
+  End;
+  { End startup diagnostics. }
+
 Begin
   Result := False;
   WriteHandle := 0;
@@ -583,8 +591,8 @@ Begin
     PIPE_TYPE_BYTE Or PIPE_READMODE_BYTE Or PIPE_WAIT, 1, BufferBytes, BufferBytes, 0, Nil);
   If WriteHandle = INVALID_HANDLE_VALUE Then
     Begin
+      PipeFailure('CreateNamedPipeW', GetLastError);
       WriteHandle := 0;
-      ErrorText := 'Unable to create the Codex input pipe.';
       Exit;
     End;
   FillChar(Inherit, SizeOf(Inherit), 0);
@@ -593,18 +601,18 @@ Begin
   ReadHandle := CreateFileW(PWideChar(PipeName), GENERIC_READ, 0, @Inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   If ReadHandle = INVALID_HANDLE_VALUE Then
     Begin
+      PipeFailure('CreateFileW', GetLastError);
       ClosePipeHandle(WriteHandle);
       ReadHandle := 0;
-      ErrorText := 'Unable to open the Codex input pipe.';
       Exit;
     End;
   { The client CreateFile already connected the pipe. ConnectNamedPipe records that on an overlapped server. }
   ConnectEvent := CreateEvent(Nil, True, False, Nil);
   If ConnectEvent = 0 Then
     Begin
+      PipeFailure('CreateEvent', GetLastError);
       ClosePipeHandle(ReadHandle);
       ClosePipeHandle(WriteHandle);
-      ErrorText := 'Unable to create the Codex input pipe.';
       Exit;
     End;
   FillChar(Connect, SizeOf(Connect), 0);
@@ -614,23 +622,27 @@ Begin
       Err := GetLastError;
       If Err = ERROR_IO_PENDING Then
         Begin
-          If WaitForSingleObject(ConnectEvent, 1000) <> WAIT_OBJECT_0 Then
+          WaitResult := WaitForSingleObject(ConnectEvent, 1000);
+          If WaitResult <> WAIT_OBJECT_0 Then
             Begin
+              If WaitResult = WAIT_TIMEOUT Then
+                ErrorText := 'Input pipe connection timed out after 1000 ms.'
+              Else
+                PipeFailure('WaitForSingleObject', GetLastError);
               CancelIo(WriteHandle);
               WaitForSingleObject(ConnectEvent, 1000);
               CloseHandle(ConnectEvent);
               ClosePipeHandle(ReadHandle);
               ClosePipeHandle(WriteHandle);
-              ErrorText := 'Unable to connect the Codex input pipe.';
               Exit;
             End;
         End
       Else If Err <> ERROR_PIPE_CONNECTED Then
         Begin
+          PipeFailure('ConnectNamedPipe', Err);
           CloseHandle(ConnectEvent);
           ClosePipeHandle(ReadHandle);
           ClosePipeHandle(WriteHandle);
-          ErrorText := 'Unable to connect the Codex input pipe.';
           Exit;
         End;
     End;

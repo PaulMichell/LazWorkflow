@@ -1,13 +1,17 @@
 Program AssistantCodexTransportTest;
 {$mode objfpc}{$H+}
-Uses cthreads, Classes, SysUtils, BaseUnix, AssistantCodexTransport;
+Uses
+  {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
+  Classes, SysUtils, AssistantCodexTransport;
 Procedure Check(Const Name: String; OK: Boolean);
 Begin
   If Not OK Then Begin WriteLn('FAIL ', Name); Halt(1); End;
   WriteLn('ok   ', Name);
 End;
 Procedure Fake;
-Var Line, Mode: String; Fd: Integer;
+Var
+  Line, Mode: String;
+  {$IFDEF UNIX}Fd: Integer;{$ENDIF}
 Begin
   Mode := ParamStr(2);
   If Mode = 'blocked' Then Begin Sleep(10000); Halt; End;
@@ -16,7 +20,9 @@ Begin
   If Mode = 'truncated' Then Begin Write('{"id":'); Flush(Output); Halt; End;
   If Mode = 'oversized' Then Begin Write(StringOfChar('x', CodexMaxFrameBytes + 1)); Flush(Output); Sleep(10000); Halt; End;
   If Mode = 'flood' Then Begin Write(StdErr, StringOfChar('e', 200000)); Flush(StdErr); End;
+  {$IFDEF UNIX}
   If Mode = 'closed' Then Begin fpClose(0); For Fd := 3 To 255 Do fpClose(Fd); WriteLn('{"closed":true}'); Flush(Output); Sleep(10000); Halt; End;
+  {$ENDIF}
   While Not EOF(Input) Do
     Begin
       ReadLn(Line);
@@ -69,15 +75,24 @@ Begin
     Check('truncated EOF detected', Pos('truncated', Transport.LastError) > 0);
     Start('oversized'); PumpUntilError;
     Check('frame limit', Pos('Oversized', Transport.LastError) > 0);
-    Start('blocked'); Transport.Queue(StringOfChar('x', CodexMaxFrameBytes)); PumpUntilError;
+    Start('blocked');
+    { The Windows input pipe buffers one complete frame. }
+    Transport.Queue(StringOfChar('x', CodexMaxFrameBytes));
+    Transport.Queue(StringOfChar('x', CodexMaxFrameBytes));
+    PumpUntilError;
     Check('blocked stdin times out', Pos('timed out', Transport.LastError) > 0);
+    {$IFDEF UNIX}
     Start('closed'); PumpUntilFrame; Transport.Queue('{"id":3}'); PumpUntilError;
     Check('closed stdin cannot kill host with SIGPIPE', Pos('stdin closed', Transport.LastError) > 0);
+    {$ENDIF}
     Start('blocked');
     For I := 1 To CodexMaxQueueFrames + 1 Do Transport.Queue('{}');
     Check('outgoing queue bounded', Pos('queue limit', Transport.LastError) > 0);
     Args.Clear;
+    Args.Add('private-argument');
     Check('missing executable fails', Not Transport.Start('/no/such/codex', GetTempDir, Args));
+    Check('launch stage reported', Pos('process launch', Transport.LastError) > 0);
+    Check('launch details private', (Pos('private-argument', Transport.LastError) = 0) And (Pos('/no/such', Transport.LastError) = 0));
   Finally Transport.Free; Args.Free; End;
   WriteLn('All Codex transport tests passed.');
 End.

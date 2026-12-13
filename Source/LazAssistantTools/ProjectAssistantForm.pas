@@ -4972,7 +4972,7 @@ Begin
       Else
         TraceNote := Settlement;
     End;
-  AskedNote := AssistantTurnSettlementNote(FLiveUser, FPlanWriteThisTurn);
+  AskedNote := AssistantTurnSettlementNote(FLiveUser, GetActivePlanRelativePath <> '', FPlanWriteThisTurn);
   If AskedNote <> '' Then
     Begin
       If TraceNote <> '' Then

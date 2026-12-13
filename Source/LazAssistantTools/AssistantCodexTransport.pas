@@ -120,6 +120,8 @@ Function TAssistantCodexTransport.Start(Const Executable, WorkingDirectory: Stri
     Args: TStrings; Environment: TStrings): Boolean;
 Var
   StartFailure, ArgumentError: String;
+  { Startup diagnostics. Stage contains only fixed labels. }
+  Stage: String;
 {$IFDEF WINDOWS}
   ReadHandle: THandle;
   PipeError: String;
@@ -144,10 +146,12 @@ Begin
   ReadHandle := 0;
   {$ENDIF}
   Try
+    Stage := 'process configuration';
     FProcess := TProcess.Create(Nil);
     FProcess.Executable := Executable;
     FProcess.CurrentDirectory := WorkingDirectory;
     { Quoted by the C runtime rules on Windows: TProcess's own quoting splits an argument that holds a quote. }
+    Stage := 'argument preparation';
     If Not AssignProcessArguments(FProcess, Args, ArgumentError) Then
       Raise Exception.Create(ArgumentError);
     If Assigned(Environment) Then FProcess.Environment.Assign(Environment);
@@ -156,15 +160,19 @@ Begin
     {$ELSE}
     FProcess.Options := [poUsePipes];
     {$ENDIF}
+    Stage := 'session setup';
     If Not StartInOwnSession(FProcess) Then
       Raise Exception.Create(StartFailure);
     {$IFDEF WINDOWS}
     { After Options and StartInOwnSession: both reset every descriptor to a pipe. }
+    Stage := 'input pipe setup';
     If Not CreateChildInputPipe(FInputHandle, ReadHandle, FMaxFrameBytes + 16, PipeError) Then
       Raise Exception.Create(StartFailure);
+    Stage := 'write event creation';
     PreparePipeWrite(FWriteSlot);
     If FWriteSlot.Event = 0 Then
-      Raise Exception.Create(StartFailure);
+      RaiseLastOSError;
+    Stage := 'pipe descriptor setup';
     FProcess.InputDescriptor.IOType := iotHandle;
     FProcess.InputDescriptor.CustomHandle := ReadHandle;
     FProcess.InputDescriptor.CustomHandleIsInheritable := True;
@@ -174,8 +182,10 @@ Begin
     { TProcess's default is 1 KB. With it the child stalls after each kilobyte until the next poll, which on Windows
       can be 15 ms away, so a large line arrived at about 100 KB/s. }
     FProcess.PipeBufferSize := TransportPipeBufferBytes;
+    Stage := 'process launch';
     FProcess.Execute;
     {$IFNDEF WINDOWS}
+    Stage := 'nonblocking pipe setup';
     If Not SetPipeNonBlocking(FProcess.Input.Handle) Then
       Raise Exception.Create('Nonblocking pipe setup failed');
     { Darwin marks the write end so a dead child returns EPIPE. Linux has no such flag; the write masks SIGPIPE. }
@@ -189,6 +199,17 @@ Begin
         {$IFDEF WINDOWS}
         ClosePipeHandle(ReadHandle);
         {$ENDIF}
+        { Begin startup diagnostics. Never copy exception messages or process data. }
+        StartFailure := StartFailure + ' Failed at ' + Stage + ' (' + E.ClassName + ').';
+        If E Is EOSError Then
+          StartFailure := StartFailure + ' OS error ' + IntToStr(EOSError(E).ErrorCode) + '.';
+        If ArgumentError <> '' Then
+          StartFailure := StartFailure + ' ' + ArgumentError;
+        {$IFDEF WINDOWS}
+        If PipeError <> '' Then
+          StartFailure := StartFailure + ' ' + PipeError;
+        {$ENDIF}
+        { End startup diagnostics. }
         Fail(StartFailure);
       End;
   End;
