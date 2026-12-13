@@ -84,6 +84,7 @@ Begin
   Finally
     Section.Free;
     DeleteFile(Path);
+    DeleteFile(Path + '.lock');
     RemoveDir(Directory);
   End;
 End.

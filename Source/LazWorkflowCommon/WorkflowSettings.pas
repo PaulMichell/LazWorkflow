@@ -29,7 +29,7 @@ Function WriteWorkflowSection(Const SectionName: String; Section: TJSONObject; O
 Implementation
 
 Uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   Classes, jsonparser, jsonscanner, LazFileUtils, DirectoryListing, SafeFileAccess;
 
@@ -174,16 +174,14 @@ Begin
   {$ENDIF}
 End;
 
-Function LoadDocument(Out Document: TJSONObject; Out ErrorText: String): TSettingsState;
+Function LoadDocument(Const Path: String; Out Document: TJSONObject; Out ErrorText: String): TSettingsState;
 Var
-  Path: String;
   Lines: TStringList;
   Parser: TJSONParser;
   Data: TJSONData;
 Begin
   Document := Nil;
   ErrorText := '';
-  Path := WorkflowSettingsPath;
   If (Path = '') Or IsRejectedSettingsFileName(Path) Then
     Begin
       ErrorText := 'Workflow settings directory is not set.';
@@ -229,24 +227,11 @@ Begin
   End;
 End;
 
-Function SaveDocument(Document: TJSONObject; Out ErrorText: String): Boolean;
+Function SaveDocument(Const Path: String; Document: TJSONObject; Out ErrorText: String): Boolean;
 Var
-  Path: String;
   Lines: TStringList;
 Begin
   Result := False;
-  ErrorText := '';
-  Path := WorkflowSettingsPath;
-  If (Path = '') Or IsRejectedSettingsFileName(Path) Or (Not Assigned(Document)) Then
-    Begin
-      ErrorText := 'Workflow settings directory is not set.';
-      Exit;
-    End;
-  If Not ForceDirectoriesUTF8(ExcludeTrailingPathDelimiter(SettingsDirectory)) Then
-    Begin
-      ErrorText := 'Could not create the workflow settings directory.';
-      Exit;
-    End;
   Lines := TStringList.Create;
   Try
     Try
@@ -270,7 +255,7 @@ Begin
   Result := Nil;
   If Trim(SectionName) = '' Then
     Exit;
-  If LoadDocument(Document, ErrorText) <> ssValid Then
+  If LoadDocument(WorkflowSettingsPath, Document, ErrorText) <> ssValid Then
     Exit;
   Try
     Node := Document.Find(SectionName);
@@ -281,9 +266,68 @@ Begin
   End;
 End;
 
+{ Keep the sibling in place. Unlinking it could split waiters across different files.
+  Each writer opens a separate handle, even within the same process. }
+Function AcquireSettingsLock(Const Path: String; Out Handle: THandle; Out ErrorText: String): Boolean;
+Const
+  WaitMilliseconds = 2000;
+Var
+  LockPath: String;
+  Started: QWord;
+  FailureCode: Integer;
+Begin
+  Result := False;
+  LockPath := Path + '.lock';
+  Started := GetTickCount64;
+  Repeat
+    {$IFDEF WINDOWS}
+    Handle := CreateFileW(PWideChar(UTF8Decode(LockPath)), GENERIC_WRITE, 0, Nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    If Handle <> INVALID_HANDLE_VALUE Then
+      Exit(True);
+    FailureCode := GetLastOSError;
+    If FailureCode <> ERROR_SHARING_VIOLATION Then
+      Break;
+    {$ELSE}
+      {$IFDEF UNIX}
+      Handle := fpOpen(PChar(LockPath), O_RDWR Or O_CREAT, &600);
+      If Handle = THandle(-1) Then
+        Begin
+          FailureCode := fpGetErrno;
+          Break;
+        End;
+      { FD_CLOEXEC keeps spawned tools from holding the lock after an IDE crash. }
+      If fpFcntl(Handle, F_SETFD, 1) = -1 Then
+        Begin
+          FailureCode := fpGetErrno;
+          FileClose(Handle);
+          Break;
+        End;
+      If fpFlock(Handle, LOCK_EX Or LOCK_NB) = 0 Then
+        Exit(True);
+      FailureCode := fpGetErrno;
+      FileClose(Handle);
+      If FailureCode <> ESysEAGAIN Then
+        Break;
+      {$ELSE}
+      ErrorText := 'Workflow settings locking is unavailable on this platform.';
+      Exit;
+      {$ENDIF}
+    {$ENDIF}
+    If GetTickCount64 - Started >= WaitMilliseconds Then
+      Begin
+        ErrorText := 'Workflow settings "' + Path + '" are busy. Wait for the other save to finish and retry.';
+        Exit;
+      End;
+    Sleep(20);
+  Until False;
+  ErrorText := 'Cannot lock workflow settings "' + Path + '". ' + SysErrorMessage(FailureCode);
+End;
+
 Function WriteWorkflowSection(Const SectionName: String; Section: TJSONObject; Out ErrorText: String): Boolean;
 Var
   Document: TJSONObject;
+  Path: String;
+  Handle: THandle;
 Begin
   Result := False;
   ErrorText := '';
@@ -292,19 +336,40 @@ Begin
       ErrorText := 'A settings section is required.';
       Exit;
     End;
-  Case LoadDocument(Document, ErrorText) Of
-    ssMissing: Document := TJSONObject.Create;
-    ssValid: ;
-  Else
+  Path := WorkflowSettingsPath;
+  If (Path = '') Or IsRejectedSettingsFileName(Path) Then
+    Begin
+      ErrorText := 'Workflow settings directory is not set.';
+      Exit;
+    End;
+  Path := ExpandFileName(Path);
+  If Not ForceDirectoriesUTF8(ExtractFileDir(Path)) Then
+    Begin
+      ErrorText := 'Could not create the workflow settings directory.';
+      Exit;
+    End;
+  If Not AcquireSettingsLock(Path, Handle, ErrorText) Then
     Exit;
-  End;
   Try
-    If Assigned(Document.Find(SectionName)) Then
-      Document.Delete(SectionName);
-    Document.Add(SectionName, TJSONObject(Section.Clone));
-    Result := SaveDocument(Document, ErrorText);
+    Case LoadDocument(Path, Document, ErrorText) Of
+      ssMissing: Document := TJSONObject.Create;
+      ssValid: ;
+    Else
+      Exit;
+    End;
+    Try
+      If Assigned(Document.Find(SectionName)) Then
+        Document.Delete(SectionName);
+      Document.Add(SectionName, TJSONObject(Section.Clone));
+      Result := SaveDocument(Path, Document, ErrorText);
+    Finally
+      Document.Free;
+    End;
   Finally
-    Document.Free;
+    {$IFDEF UNIX}
+    fpFlock(Handle, LOCK_UN);
+    {$ENDIF}
+    FileClose(Handle);
   End;
 End;
 
