@@ -677,7 +677,7 @@ End;
 
 Procedure Seam_RefreshConversationList(Form: TProjectAssistantForm);
 Var
-  I, SeqNo, KeepTurnIndex, OldCount, OldTop, Delta, Top: Integer;
+  I, SeqNo, KeepTurnIndex, OldCount, OldTop, Delta, FirstVisibleRow: Integer;
   Entry: TConversationIndexEntry;
   Line, Preview: String;
   SelectIdx: Integer;
@@ -747,12 +747,12 @@ Begin
           Else If OldCount > 0 Then
             Begin
               Delta := ConversationList.Items.Count - OldCount;
-              Top := OldTop + Delta;
-              If Top < 0 Then
-                Top := 0;
-              If Top >= ConversationList.Items.Count Then
-                Top := ConversationList.Items.Count - 1;
-              ConversationList.TopIndex := Top;
+              FirstVisibleRow := OldTop + Delta;
+              If FirstVisibleRow < 0 Then
+                FirstVisibleRow := 0;
+              If FirstVisibleRow >= ConversationList.Items.Count Then
+                FirstVisibleRow := ConversationList.Items.Count - 1;
+              ConversationList.TopIndex := FirstVisibleRow;
             End;
         Finally
           FIgnoreConversationListChange := False;
