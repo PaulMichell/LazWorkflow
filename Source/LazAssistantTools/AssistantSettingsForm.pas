@@ -455,9 +455,9 @@ Var
 Begin
   ImageOutputCheck.Visible := Assigned(Item);
   ImageModelLabel.Visible := Assigned(Item);
-  ImageModelCombo.Visible := Assigned(Item);
   If Not Assigned(Item) Then
     Begin
+      ImageModelCombo.Visible := False;
       ImageOutputCheck.Checked := False;
       ImageOutputCheck.Enabled := False;
       ImageModelCombo.Text := '';
@@ -489,6 +489,7 @@ Begin
   End;
   ImageModelCombo.Text := Item.ImageModel;
   ImageModelCombo.Enabled := CanDraw And (Item.Backend <> 'codex');
+  ImageModelCombo.Visible := ImageModelCombo.Enabled;
   If Item.Backend = 'codex' Then
     Begin
       If CanDraw Then ImageModelLabel.Caption := 'Uses the current Codex model'
