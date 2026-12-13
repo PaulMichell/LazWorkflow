@@ -1,9 +1,10 @@
 Program AssistantCodexProbe;
-{ Explicit diagnostic, excluded from normal tests. Starts a model turn only with --image
+{ Explicit diagnostic, excluded from normal tests. Starts a model turn only with --image or --plan-audit
   and does not print account identities, tokens, URLs, or raw protocol frames. }
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Classes, SysUtils, fpjson, jsonparser,
-  AssistantCodexClient, AssistantCodexHandshake, AssistantCodexProfile, AssistantImages, SafeFileAccess;
+  AssistantCodexClient, AssistantCodexHandshake, AssistantCodexProfile, AssistantImages, SafeFileAccess, AssistantCodexQualification, AssistantConnections, AssistantHarness,
+  AssistantConversation, AssistantCapabilities, AssistantChatGPTBackend, AssistantTools, AssistantToolSpecs, AssistantToolWire, WorkflowSettings;
 Var
   Client: TAssistantCodexClient;
   Env: TStringList;
@@ -44,7 +45,111 @@ Begin
   Until (Client.State In [crsReady, crsFailed]) Or
     (Client.Authentication.State = ccsNeedsSignIn) Or (GetTickCount64 >= Deadline);
 End;
+
+{ Read the saved connection without rewriting it. Never dump protocol frames, profile details or model text. }
+Procedure AuditPlan;
+Var
+  Profile: TAssistantProfileCall;
+  Section: TJSONObject;
+  Home, Runtime, VersionLine, Problem, Instructions, Directory: String;
+  Names, Skills: TStringList;
+  Index: Integer;
+  Spec: TAssistantToolSpec;
+  Connected, IncludeOutput: Boolean;
+
+  Procedure Require(Condition: Boolean; Const Stage: String);
+  Begin
+    If Not Condition Then
+      Begin
+        WriteLn('Failed stage: ', Stage);
+        Raise Exception.Create(Stage);
+      End;
+  End;
+
 Begin
+  SetWorkflowSettingsDirectory(ExpandFileName(ParamStr(2)));
+  Require(ReadActiveProfileCall(Profile) And (Profile.Backend = 'codex'), 'active Codex profile');
+  Section := ReadWorkflowSection('assistant');
+  Try
+    Require(Assigned(Section), 'settings');
+    Home := WorkflowSettingsDirectory + 'codex' + PathDelim + Section.Get('active_connection', '');
+  Finally
+    Section.Free;
+  End;
+  Require(CodexProfilePathIsDerived(Home) And DirectoryExists(Home), 'managed home');
+  Directory := ExpandFileName('Temporary/CodexPlanAudit');
+  Require(ForceDirectories(Directory), 'working directory');
+  Runtime := ResolveCodexExecutable(Profile.Runtime);
+  Require(ReadCodexVersion(Runtime, Nil, VersionLine, Problem), 'connection version');
+  WriteLn('Executable: ', ExtractFileName(Runtime), ' model: ', Profile.Model, ' saved image output: ', Profile.ImageOutput);
+  WriteLn('Saved runtime present: ', Trim(Profile.Runtime) <> '', ' resolved as saved: ', SameFileName(Runtime, Profile.Runtime));
+  WriteLn('Connections: ', VersionLine, ' can draw: ', AssistantBackendCanDraw(Profile.Backend, Profile.Runtime));
+  Names := TStringList.Create;
+  Skills := TStringList.Create;
+  Env := TStringList.Create;
+  Client := TAssistantCodexClient.Create;
+  Try
+    IncludeOutput := AssistantTurnOffersImageOutput(amPlan) And AssistantCapabilityDelivered('codex', acImageOutput);
+    Instructions := WorkflowAssistantHarness.BuildSystemPrompt(amPlan, Skills, Directory, '', IncludeOutput, False);
+    ReadAssistantToolNames(BuildAssistantToolsJsonForMode(amPlan), Names);
+    WriteLn('Plan offer: ', AssistantTurnOffersImageOutput(amPlan), ' static: ', AssistantCapabilityDelivered('codex', acImageOutput),
+      ' negative instruction: ', Pos(AssistantCannotWriteImagesLine, Instructions) > 0, ' catalogue: ', Names.IndexOf('write_image') >= 0);
+    For Index := Names.Count - 1 DownTo 0 Do
+      If Not FindAssistantToolSpec(Names[Index], Spec) Or ((Spec.Modes <> []) And Not AssistantToolInMode(Names[Index], amPlan)) Or
+        (Spec.Gated And Not AssistantCapabilityDelivered('codex', Spec.Capability)) Then Names.Delete(Index);
+    Catalogue := RenderAssistantToolNames(Names, twkOpenAI, False, EmptyToolRenderNotes);
+    WriteLn('Dynamic tools: ', Names.Count, ' write_image: ', Names.IndexOf('write_image') >= 0);
+    CodexProfileEnvironment(Home, Env);
+    Connected := Client.Connect(Runtime, Directory, Env);
+    WriteLn('Client: ', Client.Compatibility.Version, ' qualified: ', CodexVersionOffersImageGeneration(Client.Compatibility.Version));
+    Require(Connected, 'connect');
+    WriteLn('Same executable: ', SameFileName(Runtime, Client.Compatibility.Executable));
+    WaitReady;
+    Require(Client.State = crsReady, 'account');
+    WriteLn('Managed account authenticated.');
+    Require(Client.CheckToolIsolation, 'isolation request');
+    Deadline := GetTickCount64 + 30000;
+    Repeat
+      Client.Pump;
+      Sleep(5);
+    Until Client.ToolIsolationChecked Or (Client.State = crsFailed) Or (GetTickCount64 >= Deadline);
+    Require(Client.ToolIsolationChecked, 'isolation');
+    Require(Client.StartThread(Directory, Profile.Model, Catalogue, Instructions), 'thread request');
+    WaitReady;
+    Require(Client.State = crsReady, 'thread response');
+    WriteLn('App-server accepted Plan thread.');
+    Require(Client.StartTurn('Do not call tools, generate images or write files. ' +
+      'Is write_image in your offered tools? Reply only YES or NO.'), 'turn');
+    Deadline := GetTickCount64 + 60000;
+    Repeat
+      Client.Pump;
+      Require(Not Client.TakeTool(Tool), 'unexpected tool request');
+      Sleep(5);
+    Until (Client.State In [crsCompleted, crsFailed]) Or (GetTickCount64 >= Deadline);
+    Require(Client.State = crsCompleted, 'turn response');
+    WriteLn('Completed. Answer NO: ', SameText(Trim(Client.Content), 'NO'), ' YES: ', SameText(Trim(Client.Content), 'YES'));
+  Finally
+    Client.Free;
+    Env.Free;
+    Skills.Free;
+    Names.Free;
+  End;
+End;
+
+Begin
+  If (ParamCount = 2) And (ParamStr(1) = '--plan-audit') Then
+    Begin
+      Try
+        AuditPlan;
+      Except
+        On Error: Exception Do
+          Begin
+            WriteLn('Plan audit stopped: ', Error.ClassName);
+            ExitCode := 1;
+          End;
+      End;
+      Exit;
+    End;
   If (ParamCount <> 2) And Not ((ParamCount = 3) And (ParamStr(3) = '--image')) Then
     Begin WriteLn('Usage: AssistantCodexProbe /absolute/path/to/codex /isolated/codex/home [--image]'); Halt(2); End;
   If Not DirectoryExists(ParamStr(2)) Then
