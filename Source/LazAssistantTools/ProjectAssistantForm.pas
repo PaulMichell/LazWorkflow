@@ -18,7 +18,7 @@ Uses
   LCLType, Menus, ActnList, Clipbrd, WorkflowEvents, StatusFooterFrame, SpellMemo, CompOptsIntf,
   IDEExternToolIntf, AssistantConversation, AssistantImages, AssistantPlan, AssistantEvents, AssistantTrace,
   AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantChatGPTTurn, AssistantClaudeClient, AssistantClaudeInput,
-  AssistantToolBroker, AssistantMCPBridge, AssistantMCPListener,
+  AssistantToolBroker, AssistantMCPBridge, AssistantClaudeTurn,
   AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
   AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark;
 
@@ -211,19 +211,15 @@ Type
     FCodexRuntime, FCodexModel, FCodexProfile, FCodexIdentity, FCodexEffort, FCodexApproval, FCodexModelsJson: String;
     FActiveEffort, FActiveApproval: String;
     FCodexRun: TAssistantCodexRun;
-    FClaudeRun: TAssistantClaudeRun;
+    ClaudeRuntime: TClaudeRuntime;
+    Submission: TClaudeSubmission;
     FPollingTurn: Boolean;
     { Absolute events JSONL for the turn in flight. Codex and Claude reuse it on a transport retry. }
     FTurnEventsFile: String;
-    FClaudeRuntime, FClaudeModel, FClaudeDirectory, FClaudeLaunchPrompt, FClaudeConnectionId: String;
+    FClaudeRuntime, FClaudeModel, FClaudeDirectory, FClaudeConnectionId: String;
     FClaudeEffort: String;
     FClaudeLaunchReady: Boolean;
     FClaudeRetries: Integer;
-    { Claude Code's session for this conversation. The key is connection, project and first turn. }
-    FClaudeSessionId, FClaudeSessionKey, FClaudeSubmitText: String;
-    FClaudeResume, FClaudeFreshRetried: Boolean;
-    { This turn's picture refs. A relaunch of the same turn sends them again; a later turn does not. }
-    FClaudeLaunchImages: String;
     { Plan-run session for the current item. A new item does not resume the conversation session. }
     FClaudePlanItem: TClaudePlanItemSession;
     { Last rate-limit report applied to the footer, and the finished turn's usage for the usage log. }
@@ -245,13 +241,11 @@ Type
     { Shared by ChatGPT and Claude. }
     FIDEWorkspace: TAssistantIDEWorkspace;
     FToolBroker: TAssistantToolBroker;
-    { The running Claude turn's Lazarus tools: its broker run on FToolBroker and its loopback MCP server. }
-    ClaudeBridge: TMCPBrokerBridge;
-    ClaudeListener: TMCPListener;
+    Procedure ConfigureClaudeConnection;
     Procedure LoadConnectionSettings;
     Procedure RecordCompletedUsage;
     Function SubmitChatGPTMessage(Const DisplayText, ApiText: String): Boolean;
-    Function StartClaudeReply(Const DisplayText, ApiText: String): Boolean;
+    Function SubmitClaudeMessage(Const DisplayText, ApiText: String): Boolean;
     Procedure BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
     Procedure NotePolledUsage(Const Usage: TAssistantTurnUsage);
     Function BeginTurnEventsFile: String;
@@ -270,8 +264,7 @@ Type
     Function ClaudeSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray): Boolean;
     { A steer the Claude or Codex run accepted. Those runs raise no steer event, so the card is added here. }
     Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
-    Function StartClaudeTools(Scope: TAssistantWriteScope; Out ConfigFile, ErrorText: String): Boolean;
-    Procedure ReleaseClaudeTools;
+
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
     Function TryDeferDroppedTransport(Const Answer, ErrorText, Body: String): Boolean;
     Procedure ClearTransportWait;
@@ -793,9 +786,7 @@ Const
   FooterTagModel = 6;
   FooterTagEffort = 7;
   FooterTagApproval = 8;
-  { One Claude Code turn may build and run the test suite several times. A turn that reaches this limit is
-    stopped and, having run tools, is not replayed, so the limit sits well above a full build-and-test cycle. }
-  ClaudeRunTimeoutMs = 3600000;
+
   { A kept Claude Code program that has had no turn for this long is ended; the next turn resumes its session. }
   ClaudeKeepIdleMs = 900000;
 
@@ -3006,6 +2997,7 @@ Begin
         WorkflowLogger.Error('PluginBoundary', 'TProjectAssistantForm.LoadConnectionSettings: ' + E.Message);
       End;
   End;
+  ConfigureClaudeConnection;
   If FActiveBackend = 'codex' Then
     ConfigureChatGPT(CodexIdentityBinding)
   Else
@@ -3067,51 +3059,7 @@ End;
 
 Procedure TProjectAssistantForm.ReleaseClaudeProcess;
 Begin
-  If Assigned(FClaudeRun) Then
-    Begin
-      FClaudeRun.Cancel;
-      { Same off-thread join as a Codex worker. Do not WaitFor on the IDE thread. }
-      ReapCodexWorker(FClaudeRun);
-      FClaudeRun := Nil;
-    End;
-  ReleaseClaudeTools;
-End;
-
-{ The Lazarus tools for one Claude turn: a broker run in the turn's scope, served on a loopback port with a new
-  token. ConfigFile is the owner-only --mcp-config file, deleted again by ReleaseClaudeTools. }
-Function TProjectAssistantForm.StartClaudeTools(Scope: TAssistantWriteScope; Out ConfigFile, ErrorText: String): Boolean;
-Begin
-  Result := False;
-  ConfigFile := '';
-  ErrorText := '';
-  ReleaseClaudeTools;
-  If Not Assigned(FIDEWorkspace) Then FIDEWorkspace := TAssistantIDEWorkspace.Create;
-  If Not Assigned(FToolBroker) Then FToolBroker := TAssistantToolBroker.Create(FIDEWorkspace);
-  { A Codex launch sets this back to Nil; only one backend runs a turn at a time. }
-  FToolBroker.OnApproval := @ApproveClaudeTool;
-  ClaudeBridge := TMCPBrokerBridge.Create(FToolBroker);
-  { The run carries ActiveMode. Plan and Document share a Markdown scope, so the scope alone is not enough. }
-  ClaudeBridge.BeginRun(Scope, ActiveMode);
-  If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
-    UsageBenchmark.TurnTools := ClaudeBridge.ToolsJSON;
-  ClaudeListener := TMCPListener.Create(ClaudeBridge.ToolsJSON, @ClaudeBridge.Execute);
-  If Not ClaudeListener.Start(ErrorText) Then
-    Begin
-      ReleaseClaudeTools;
-      Exit;
-    End;
-  ConfigFile := ClaudeListener.ConfigFileName;
-  Result := True;
-End;
-
-{ Finish, cancel and failure all come here through ReleaseClaudeProcess. Waiting calls are released before the
-  listener stops, so Stop does not wait on a call the IDE thread will never run. }
-Procedure TProjectAssistantForm.ReleaseClaudeTools;
-Begin
-  If Assigned(ClaudeBridge) Then
-    ClaudeBridge.Cancel;
-  FreeAndNil(ClaudeListener);
-  FreeAndNil(ClaudeBridge);
+  ClaudeRuntime.Close;
 End;
 
 { The broker asks before a write, build or git command. The approval setting decides, as for the assistant's own
@@ -3196,14 +3144,14 @@ Begin
   TransportUsageHasReset := Usage.HasReset And (Usage.ConnectionId = FActiveConnectionId);
   TransportUsageResetsAt := Usage.ResetsAt;
   { The backend's own kind first: a program that never started fails the same way again, whatever its wording. }
-  If Assigned(FClaudeRun) And (FClaudeRun.TurnSnapshot.Fault In [afkStartFailed, afkCancelled]) Then
+  If Assigned(ClaudeRuntime.Worker) And (ClaudeRuntime.Snapshot.Fault In [afkStartFailed, afkCancelled]) Then
     Exit;
   Decision := ClassifyDroppedTransport(ErrorText, Body, FUserCancelled);
   If Decision.Action <> araRetryLastAction Then
     Exit;
   { Same rule for every backend: a tool already ran, so the stored prompt is not started again. }
   If (Assigned(FCodexRun) And (Not AssistantMayReplayTurn(FCodexRun.TurnSnapshot.ReplaySafe))) Or
-    (Assigned(FClaudeRun) And (Not AssistantMayReplayTurn(FClaudeRun.TurnSnapshot.ReplaySafe))) Then
+    (Assigned(ClaudeRuntime.Worker) And (Not AssistantMayReplayTurn(ClaudeRuntime.Snapshot.ReplaySafe))) Then
     Begin
       PostRecoverySentence(AssistantTurnNotReplayed);
       Exit;
@@ -3251,99 +3199,62 @@ Begin
   End;
 End;
 
+Procedure TProjectAssistantForm.ConfigureClaudeConnection;
+Var
+  Connection: TClaudeConnection;
+Begin
+  Connection := Default(TClaudeConnection);
+  If FActiveBackend = 'claude' Then
+    Begin
+      Connection.Executable := FClaudeRuntime;
+      Connection.Model := FClaudeModel;
+      Connection.Directory := ClaudeWorkDirectory;
+      Connection.ProjectRoot := ProjectAssistantRoot;
+      Connection.Target := AssistantTarget.Identity;
+      Connection.Effort := FClaudeEffort;
+      Connection.ConnectionId := FActiveConnectionId;
+      Connection.SessionFile := ClaudeSessionStoreFile;
+    End;
+  ConfigureClaude(Connection);
+End;
+
 Function TProjectAssistantForm.LaunchStoredClaudeRun: Boolean;
 Var
-  TurnSettings: TClaudeTurnSettings;
-  ConfigFile, ToolsError, LaunchText: String;
-  Images: TClaudeImageArray;
+  Settings: TClaudeTurnSettings;
 Begin
   Result := False;
-  If (Not FClaudeLaunchReady) Or (FClaudeRuntime = '') Or (FClaudeModel = '') Or (FClaudeLaunchPrompt = '') Then
-    Exit;
-  TurnSettings := Default(TClaudeTurnSettings);
-  TurnSettings.Executable := FClaudeRuntime;
-  TurnSettings.Model := FClaudeModel;
-  TurnSettings.ToolScope := ClaudeToolScopeForMode(ActiveMode);
-  TurnSettings.Effort := PlanRunTurnEffort(FPlanAgentRunning, FClaudeEffort, AssistantChatConfig.PlanRunEffort);
-  TurnSettings.WorkingDirectory := FClaudeDirectory;
-  TurnSettings.TimeoutMs := ClaudeRunTimeoutMs;
-  TurnSettings.SessionId := FClaudeSessionId;
-  TurnSettings.Resume := FClaudeResume;
-  { One program for the conversation: later turns are messages to it, not new programs (plan 5.1). }
-  TurnSettings.Session := True;
-  TurnSettings.StreamInput := True;
-  If FTurnEventsFile = '' Then
-    BeginTurnEventsFile;
-  TurnSettings.EventsFile := FTurnEventsFile;
-  LaunchText := FClaudeLaunchPrompt;
+  If Not FClaudeLaunchReady Or (FClaudeRuntime = '') Or (FClaudeModel = '') Or (Submission.Prompt = '') Then Exit;
+  Settings := Default(TClaudeTurnSettings);
+  Settings.Executable := FClaudeRuntime;
+  Settings.Model := FClaudeModel;
+  Settings.Effort := PlanRunTurnEffort(FPlanAgentRunning, FClaudeEffort, AssistantChatConfig.PlanRunEffort);
+  Settings.WorkingDirectory := FClaudeDirectory;
+  Settings.SessionId := Submission.SessionId;
+  Settings.Resume := Submission.Resume;
+  If FTurnEventsFile = '' Then BeginTurnEventsFile;
+  Settings.EventsFile := FTurnEventsFile;
   Try
-    { A picture that cannot be read fails the send before anything starts. It is not replaced by a text note. }
-    If Not ClaudeImagesFromRefs(ProjectAssistantRoot, FClaudeLaunchImages, Images, ToolsError) Then
-      Raise Exception.Create(ToolsError);
-    { Always one stream-json user message: a kept program reads its turns from standard input. }
-    LaunchText := ClaudeUserMessageLine(FClaudeLaunchPrompt, Images);
-    SetLength(Images, 0);
-    If ClaudeTurnUsesMCP(ActiveMode) And Assigned(ClaudeListener) Then
-      TurnSettings.MCPConfigFile := ClaudeListener.ConfigFileName;
-    If Assigned(FClaudeRun) And FClaudeRun.CanContinue(TurnSettings) Then
-      Begin
-        { The kept program already has its Lazarus tools and its system prompt. The broker run is this turn's. }
-        If Assigned(ClaudeBridge) And Assigned(FToolBroker) Then
-          Begin
-            FToolBroker.OnApproval := @ApproveClaudeTool;
-            ClaudeBridge.BeginRun(TurnSettings.ToolScope, ActiveMode);
-          End;
-        If FClaudeRun.BeginNextTurn(LaunchText, FTurnEventsFile) Then
-          Begin
-            SetStreamPhase(AssistantPhaseWaiting);
-            Result := True;
-            Exit;
-          End;
-      End;
-    { A kept program for other settings, a different session or an ended one is replaced. }
-    If Assigned(FClaudeRun) Then
-      ReleaseClaudeProcess;
-    TurnSettings.MCPConfigFile := '';
-    { Chat has no tools. Every other mode acts only through the Lazarus tools, so a turn without them is refused
-      rather than run with reading alone. }
     If ClaudeTurnUsesMCP(ActiveMode) Then
       Begin
-        If Not StartClaudeTools(TurnSettings.ToolScope, ConfigFile, ToolsError) Then
-          Raise Exception.Create('The Lazarus tools could not start: ' + ToolsError);
-        TurnSettings.MCPConfigFile := ConfigFile;
+        If Not Assigned(FIDEWorkspace) Then FIDEWorkspace := TAssistantIDEWorkspace.Create;
+        If Not Assigned(FToolBroker) Then FToolBroker := TAssistantToolBroker.Create(FIDEWorkspace);
+        FToolBroker.OnApproval := @ApproveClaudeTool;
       End;
-    If FClaudeResume Then
-      Begin
-        TurnSettings.SystemPrompt := '';
-        If (FClaudeSessionId <> '') And (Not ClaudeHarnessWasDelivered(FClaudeSessionId)) Then
-          Begin
-            SetCurrentSystemNote('This Claude session was started before the work policy was sent. ' +
-              'Claude Code keeps that recorded prompt, so this turn does not pick up the new one. Start a new chat to send it.');
-            NoteClaudeHarnessDelivered(FClaudeSessionId);
-          End;
-      End
-    Else
-      Begin
-        TurnSettings.SystemPrompt := ClaudeHarnessPrompt(ActiveMode);
-        If TurnSettings.MCPConfigFile <> '' Then
-          TurnSettings.SystemPrompt := TurnSettings.SystemPrompt + LineEnding + LineEnding + ClaudeReadImageNote;
-        NoteClaudeHarnessDelivered(FClaudeSessionId);
-        WorkflowLogger.Info('ProjectAssistant',
-          'Claude Code stores the system prompt on the session''s first request. A later prompt change will not reach a resumed session.');
-        WorkflowLogger.Info('ProjectAssistant', 'Claude system prompt is ' + IntToStr(Length(TurnSettings.SystemPrompt)) +
-          ' bytes, sent in a file with ' + ClaudeSystemPromptFileOption);
-      End;
-    FClaudeRun := TAssistantClaudeRun.Create(TurnSettings, LaunchText);
+    If Not Settings.Resume Then
+      Settings.SystemPrompt := ClaudeHarnessPrompt(ActiveMode)
+    Else If Not ClaudeHarnessWasDelivered(Settings.SessionId) Then
+      SetCurrentSystemNote('This Claude session was started before the work policy was sent. ' +
+        'Claude Code keeps that recorded prompt, so this turn does not pick up the new one. Start a new chat to send it.');
+    ClaudeRuntime.Launch(Settings, ActiveMode, ProjectAssistantRoot, Submission.Prompt, Submission.Images, FToolBroker, '', Nil, '');
+    If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
+      UsageBenchmark.TurnTools := ClaudeRuntime.Catalogue;
     SetStreamPhase(AssistantPhaseWaiting);
     Result := True;
   Except
     On E: Exception Do
       Begin
         ReleaseClaudeProcess;
-        If E.Message <> '' Then
-          FinishAssistantReply(E.Message)
-        Else
-          FinishAssistantReply(E.ClassName);
+        If E.Message <> '' Then FinishAssistantReply(E.Message) Else FinishAssistantReply(E.ClassName);
       End;
   End;
 End;
@@ -3533,9 +3444,9 @@ Begin
   Result := AssistantRecapPrompt(AssistantBoundedRecap(ProjectAssistantConversation, FModelName), SubmitText);
 End;
 
-Function TProjectAssistantForm.StartClaudeReply(Const DisplayText, ApiText: String): Boolean;
+Function TProjectAssistantForm.SubmitClaudeMessage(Const DisplayText, ApiText: String): Boolean;
 Var
-  Prompt, SubmitText, RefsJson, ImageError: String;
+  SubmitText, RefsJson, ImageError: String;
   WithContext: Boolean;
   Refs: TAssistantImageRefArray;
   Images: TClaudeImageArray;
@@ -3567,42 +3478,11 @@ Begin
   ShowChatSurfaceKeepMode;
   SubmitText := BuildSubmitApiText(AssistantImageModelText(ApiText, Length(Refs)), WithContext);
   FPendingTurnAttachments := RefsJson;
-  FClaudeLaunchImages := RefsJson;
-  FClaudeSubmitText := SubmitText;
-  FClaudeFreshRetried := False;
-  { After an IDE restart nothing is in memory. The session this conversation last used is resumed, and a session
-    Claude Code no longer has starts once from the recap (AssistantRecoverLostRuntime). }
-  If FClaudeSessionId = '' Then
-    Begin
-      FClaudeSessionId := LoadClaudeSession(ClaudeSessionStoreFile, ClaudeSessionKey);
-      If FClaudeSessionId <> '' Then
-        Begin
-          FClaudeSessionKey := ClaudeSessionKey;
-          { Saved sessions were all started with the harness prompt. }
-          NoteClaudeHarnessDelivered(FClaudeSessionId);
-        End;
-    End;
-  If Not ApplyClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey, FClaudeResume,
-    FPlanAgentRunning, SubmitText, Prompt) Then
-    If AssistantContinuityReusesRuntime('claude', (FClaudeSessionId <> '') And (FClaudeSessionKey = ClaudeSessionKey)) Then
-      Begin
-        FClaudeResume := True;
-        Prompt := SubmitText;
-      End
-    Else
-      Begin
-        FClaudeSessionId := NewClaudeSessionId;
-        FClaudeResume := False;
-        Prompt := ClaudeRecapPrompt(SubmitText);
-      End;
-  { A resumed session already holds earlier pictures. Recovery does not re-attach them. }
-  If Not AssistantTurnContinuity('claude').ReattachImages Then
-    FClaudeLaunchImages := RefsJson;
-  { Do not copy this turn into the HTTP client. Claude Code keeps its own session. }
-  BeginSubmittedTurn(DisplayText, Prompt, WithContext);
+  Submission.Prepare(FClaudePlanItem, FPlanAgentRunning, ClaudeSessionStoreFile, ClaudeSessionKey, SubmitText,
+    ClaudeRecapPrompt(SubmitText), RefsJson);
+  BeginSubmittedTurn(DisplayText, Submission.Prompt, WithContext);
   FClaudeDirectory := ClaudeWorkDirectory;
   FClaudeConnectionId := FActiveConnectionId;
-  FClaudeLaunchPrompt := Prompt;
   FClaudeLaunchReady := True;
   BeginTurnEventsFile;
   FClaudeRetries := 0;
@@ -3611,7 +3491,7 @@ Begin
   BeginAssistantReply;
   If FClaudePlanItem.Active And Assigned(FTrace) Then
     Begin
-      FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, FClaudeSessionId, FClaudeResume));
+      FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, Submission.SessionId, Submission.Resume));
       If FViewingLive And Assigned(FTraceView) Then
         FTraceView.Sync(FTrace, True);
       WorkflowLogger.Info('ProjectAssistant', FTrace[FTrace.Count - 1].Body);
@@ -3625,7 +3505,7 @@ Begin
   If (Not Result) And FSending And (Not FTransportWait) Then
     FinishAssistantReply('The run could not be restarted.');
   If FClaudePlanItem.Active And (Not FSending) Then
-    ReleaseClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey);
+    ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
   Result := FSending;
 End;
 
@@ -3773,7 +3653,7 @@ Begin
         Exit;
       End;
     CodexRun := FCodexRun;
-    ClaudeRun := FClaudeRun;
+    ClaudeRun := ClaudeRuntime.Worker;
     If Assigned(CodexRun) Then
       Begin
         If Not AssistantLiveTurnOwned('', '', '', '',
@@ -3893,8 +3773,8 @@ Begin
         StopStream;
         Exit;
       End;
-    Turn := ClaudeRun.TurnSnapshot;
-    If FClaudeRun <> ClaudeRun Then
+    Turn := ClaudeRuntime.Snapshot;
+    If ClaudeRuntime.Worker <> ClaudeRun Then
       Exit;
     If (Turn.Content <> '') Or (Turn.Thinking <> '') Then
       ApplyAssistantSnapshots(Turn.Content, Turn.Thinking);
@@ -3905,7 +3785,7 @@ Begin
     ApplyClaudeRateLimit(Turn.Usage.RateLimitJson);
     If Turn.Done Then
       Begin
-        If FClaudeRun <> ClaudeRun Then
+        If ClaudeRuntime.Worker <> ClaudeRun Then
           Exit;
         NoteClaudeKeySource(ClaudeRun.KeySource);
         If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
@@ -3915,22 +3795,10 @@ Begin
         FClaudeOutputTokens := Turn.Usage.OutputTokens;
         FClaudeCachedInputTokens := Turn.Usage.CachedInputTokens;
         FClaudeHasCached := Turn.Usage.HasCached;
-        If AssistantRecoverLostRuntime('claude', AssistantMayReplayTurn(Turn.ReplaySafe),
-          ClaudeSessionMissing(Turn.ErrorText), FClaudeFreshRetried) Then
+        If ClaudeSessionMissing(Turn.ErrorText) And Submission.Recover(FClaudePlanItem, Turn, ClaudeRecapPrompt(Submission.SubmitText)) Then
           Begin
-            FClaudeFreshRetried := True;
-            FClaudeSessionId := NewClaudeSessionId;
-            FClaudeResume := False;
-            If FClaudePlanItem.Active Then
-              Begin
-                FClaudePlanItem.Resume := False;
-                FClaudePlanItem.SessionId := FClaudeSessionId;
-                FClaudeLaunchPrompt := FClaudeSubmitText;
-                If Assigned(FTrace) Then
-                  FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, FClaudeSessionId, False));
-              End
-            Else
-              FClaudeLaunchPrompt := ClaudeRecapPrompt(FClaudeSubmitText);
+            If FClaudePlanItem.Active And Assigned(FTrace) Then
+              FTrace.AddNote(ClaudePlanItemSessionNote(FBuildWorkSectionTitle, Submission.SessionId, False));
             ReleaseClaudeProcess;
             If Not LaunchStoredClaudeRun Then
               FinishAssistantReply('The run could not be restarted.');
@@ -3940,28 +3808,28 @@ Begin
           TryDeferDroppedTransport(FLiveContent, Turn.ErrorText, Turn.ErrorText) Then
           Begin
             Inc(FClaudeRetries);
-            If Not FClaudeResume Then
+            If Not Submission.Resume Then
               Begin
-                FClaudeSessionId := NewClaudeSessionId;
+                Submission.SessionId := NewClaudeSessionId;
                 If FClaudePlanItem.Active Then
-                  FClaudePlanItem.SessionId := FClaudeSessionId;
+                  FClaudePlanItem.SessionId := Submission.SessionId;
               End;
             ReleaseClaudeProcess;
             Exit;
           End;
         { A clean turn keeps the program for the next one. Anything else ends it. }
-        FRetainClaudeSession := (Turn.ErrorText = '') And ClaudeRun.KeepsSession;
+        FRetainClaudeSession := (Turn.ErrorText = '') And ClaudeRuntime.CanPark;
         FinishAssistantReply(Turn.ErrorText);
         If Turn.ErrorText = '' Then
           Begin
-            FClaudeSessionKey := ClaudeSessionKey;
+            Submission.SessionKey := ClaudeSessionKey;
             { A plan item's own session is set aside; only the conversation's session is resumed later. }
             If Not FClaudePlanItem.Holding Then
-              SaveClaudeSession(ClaudeSessionStoreFile, FClaudeSessionKey, FClaudeSessionId);
+              SaveClaudeSession(ClaudeSessionStoreFile, Submission.SessionKey, Submission.SessionId);
           End
-        Else If (Not FClaudeResume) And (Not (FClaudePlanItem.Active And (Not Turn.ReplaySafe))) Then
-          FClaudeSessionId := '';
-        ReleaseClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey);
+        Else If (Not Submission.Resume) And (Not (FClaudePlanItem.Active And (Not Turn.ReplaySafe))) Then
+          Submission.SessionId := '';
+        ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
       End
     Else If FSending And (FStatusPhase = '') Then
       SetStreamPhase(AssistantPhaseWaiting);
@@ -3976,7 +3844,7 @@ Procedure TProjectAssistantForm.ElapsedTimerTimer(Sender: TObject);
 Begin
   Try
     If csDestroying In ComponentState Then Exit;
-      If FTransportWait And (Not Assigned(FCodexRun)) And (Not Assigned(FClaudeRun)) Then
+      If FTransportWait And (Not Assigned(FCodexRun)) And (Not Assigned(ClaudeRuntime.Worker)) Then
         Begin
           If FSending And (FStatusPhase <> '') Then
             StatusFooter.SetRightActivityText(FormatElapsedStatus(AssistantProgressPhase(FStatusPhase)),
@@ -3989,7 +3857,7 @@ Begin
           StatusActivityReserve(AssistantProgressPhase(FStatusPhase)));
       If AssistantIdeToolBusy Then
         Exit;
-      If Assigned(FCodexRun) Or Assigned(FClaudeRun) Then
+      If Assigned(FCodexRun) Or Assigned(ClaudeRuntime.Worker) Then
         Begin
           PollTurn;
           Exit;
@@ -5594,12 +5462,9 @@ Begin
       End
     Else
       ReleaseCodexRun;
-  If FSending And (FActiveBackend = 'claude') And (Assigned(FClaudeRun) Or FClaudeLaunchReady) Then
-    If RetainClaude And Assigned(FClaudeRun) And FClaudeRun.KeepsSession Then
+  If FSending And (FActiveBackend = 'claude') And (Assigned(ClaudeRuntime.Worker) Or FClaudeLaunchReady) Then
+    If RetainClaude And ClaudeRuntime.CanPark Then
       Begin
-        { Kept for the next turn. Waiting tool calls are released, and later ones refused until that turn starts. }
-        If Assigned(ClaudeBridge) Then
-          ClaudeBridge.Cancel;
         FClaudeIdleSince := GetTickCount64;
       End
     Else
@@ -5869,8 +5734,7 @@ Begin
     Begin
       If Assigned(FCodexRun) Then
         FCodexRun.Cancel;
-      If Assigned(FClaudeRun) Then
-        FClaudeRun.Cancel;
+      ClaudeRuntime.Cancel;
       If Assigned(FToolBroker) Then
         FToolBroker.Cancel;
       If Assigned(AssistantClient) Then
@@ -5920,7 +5784,7 @@ Begin
   RefreshConversationList;
   RefreshChatDisplay(True, True);
   PersistSession;
-  ReleaseClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey);
+  ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
   If FPlanAgentRunning Then
     StopRunPlan(preUserStop, 'stream cancelled by user');
   WorkflowLogger.Info('ProjectAssistant', 'Stream cancelled by user');
@@ -6060,7 +5924,7 @@ Begin
     End;
   If AutoSend And (FActiveBackend = 'claude') Then
     Begin
-      Result := StartClaudeReply(DisplayText, ApiText);
+      Result := SubmitClaudeMessage(DisplayText, ApiText);
       Exit;
     End;
   If AutoSend And (FActiveBackend = 'codex') Then
@@ -6121,7 +5985,7 @@ Begin
         InputMemo.Text := UserText;
       Exit;
     End;
-  If Assigned(FClaudeRun) Then
+  If Assigned(ClaudeRuntime.Worker) Then
     Begin
       If ClaudeSteer(UserText, Nil) Then SetStreamPhase(AssistantPhaseSteering)
       Else If Assigned(InputMemo) Then InputMemo.Text := UserText;
@@ -6147,13 +6011,13 @@ Var
   ImageError: String;
 Begin
   Result := False;
-  If (Not FSending) Or (Not Assigned(FClaudeRun)) Or FTransportWait Then
+  If (Not FSending) Or (Not Assigned(ClaudeRuntime.Worker)) Or FTransportWait Then
     Exit;
   SetLength(Images, 0);
   If (Length(Refs) > 0) And
     (Not ClaudeImagesFromRefs(ProjectAssistantRoot, AssistantImageRefsToJson(Refs), Images, ImageError)) Then
     Exit;
-  Result := FClaudeRun.Steer(ClaudeUserMessageLine(AssistantImageModelText(SteerText, Length(Refs)), Images));
+  Result := ClaudeRuntime.Worker.Steer(ClaudeUserMessageLine(AssistantImageModelText(SteerText, Length(Refs)), Images));
   If Result Then
     Begin
       NoteDirectSteer(SteerText, Refs);
@@ -7235,7 +7099,7 @@ Begin
     Exit;
   If (FActiveBackend = 'claude') Then
     Begin
-      StartClaudeReply(DisplayLabel, ApiText);
+      SubmitClaudeMessage(DisplayLabel, ApiText);
       Exit;
     End;
   If (FActiveBackend = 'codex') Then

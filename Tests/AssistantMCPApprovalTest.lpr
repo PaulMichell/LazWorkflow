@@ -55,7 +55,7 @@ Type
     Answer: Boolean;
     Hold: Boolean;
     Asked: Integer;
-    AskedOnMain: Boolean;
+    AskedOnMain, CancelDuringApproval: Boolean;
     ListedDuringHold: Boolean;
     ReadDuringHold: Boolean;
     HeldMs: QWord;
@@ -249,6 +249,11 @@ Var
 Begin
   Inc(Asked);
   AskedOnMain := GetCurrentThreadId = MainThreadID;
+  If CancelDuringApproval Then
+    Begin
+      Bridge.Cancel;
+      Exit(True);
+    End;
   Started := GetTickCount64;
   If Hold Then
     Begin
@@ -332,6 +337,21 @@ Begin
   Check('the approved edit reaches the buffer', (Workspace.Text = ApprovedText) And (Workspace.Replaces = 1));
 End;
 
+Procedure CheckCancelledApproval;
+Var
+  Body, Before: String;
+  Status, Replaces: Integer;
+Begin
+  Before := Workspace.Text;
+  Replaces := Workspace.Replaces;
+  Approver.CancelDuringApproval := True;
+  Approver.Asked := 0;
+  Body := Call('write_file', '{"path":"Main.pas","revision":"' + Revision + '","text":"cancelled edit"}', 10000, Status);
+  Check('cancel during approval releases the MCP request', (Approver.Asked = 1) And (Status = 200) And
+    (Pos(MCPRunCancelledText, CallText(Body)) > 0) And (Bridge.PendingCount = 0));
+  Check('a late approval cannot write', (Workspace.Text = Before) And (Workspace.Replaces = Replaces));
+End;
+
 Procedure CheckDecline;
 Var
   Body: String;
@@ -368,6 +388,7 @@ Begin
     CheckLongApproval;
     CheckDecline;
     CheckApprovalSetting;
+    CheckCancelledApproval;
     Bridge.Cancel;
     Listener.Stop;
   Finally

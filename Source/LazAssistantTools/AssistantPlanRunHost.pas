@@ -913,7 +913,7 @@ Begin
     SubmitUserText(Prompt, True);
     If Not FSending Then
       Begin
-        ReleaseClaudePlanItemSession(FClaudePlanItem, FClaudeSessionId, FClaudeSessionKey);
+        ReleaseClaudePlanItemSession(FClaudePlanItem, Submission.SessionId, Submission.SessionKey);
         UnlockModeAfterSend;
         ClearBuildWorkTracking;
       End;

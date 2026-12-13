@@ -17,7 +17,7 @@ Unit AssistantMCPBridge;
 Interface
 
 Uses
-  Classes, SysUtils, AssistantToolBroker, AssistantConversation, AssistantMCPProtocol;
+  Classes, SysUtils, AssistantToolBroker, AssistantConversation, AssistantMCPProtocol, AssistantTurnContracts;
 
 Const
   MCPRunCancelledText = 'The Claude run was stopped before this tool ran.';
@@ -26,6 +26,9 @@ Type
   TMCPBrokerBridge = Class
   Private
     FBroker: TAssistantToolBroker;
+    Channel: IAssistantTurnTools;
+    OfferedTools: String;
+    Dispatched: Boolean;
     FRunId: String;
     Lock: TRTLCriticalSection;
     Pending: TList;
@@ -40,7 +43,10 @@ Type
   Public
     { The broker is borrowed and must outlive the bridge. Create, BeginRun, Cancel and ToolsJSON run on the IDE thread. }
     Constructor Create(ToolBroker: TAssistantToolBroker);
+    /// One immutable run and catalogue for a coordinator-owned listener.
+    Constructor CreateForTurn(Const Id, Catalogue: String; Const Gateway: IAssistantTurnTools);
     Destructor Destroy; Override;
+    Property ToolRequested: Boolean Read Dispatched;
     /// Starts a broker run with this write scope, cancelling any run still open.
     Function BeginRun(Scope: TAssistantWriteScope): String; Overload;
     /// Same run, with the turn's mode so Plan and Document are not collapsed.
@@ -79,6 +85,7 @@ Type
     Done: Boolean;
   Public
     Broker: TAssistantToolBroker;
+    Channel: IAssistantTurnTools;
     RunId, Tool, Arguments, CallId: String;
     Succeeded: Boolean;
     ResultText, ErrorText: String;
@@ -245,7 +252,13 @@ Begin
     CallError := '';
     CallImages := Nil;
     Try
-      CallSucceeded := Broker.ExecuteCall(RunId, CallId, Tool, Arguments, CallResult, CallError, CallImages);
+      If Assigned(Channel) Then
+        Begin
+          CallSucceeded := Channel.Execute(RunId, CallId, Tool, Arguments, CallResult);
+          If Not CallSucceeded Then CallError := CallResult;
+        End
+      Else
+        CallSucceeded := Broker.ExecuteCall(RunId, CallId, Tool, Arguments, CallResult, CallError, CallImages);
     Except
       On E: Exception Do
         Begin
@@ -286,6 +299,16 @@ Begin
   Cancelled := True;
 End;
 
+Constructor TMCPBrokerBridge.CreateForTurn(Const Id, Catalogue: String; Const Gateway: IAssistantTurnTools);
+Begin
+  Create(Nil);
+  If (Id = '') Or Not Assigned(Gateway) Then Raise EAssistantTurnUnavailable.Create('Missing Claude run or gateway.');
+  FRunId := Id;
+  OfferedTools := Catalogue;
+  Channel := Gateway;
+  Cancelled := False;
+End;
+
 Destructor TMCPBrokerBridge.Destroy;
 Begin
   Cancel;
@@ -308,12 +331,14 @@ Function TMCPBrokerBridge.BeginRun(Scope: TAssistantWriteScope): String;
 Var
   NewRunId: String;
 Begin
+  If Not Assigned(FBroker) Then Raise EAssistantTurnUnavailable.Create('A Claude turn gateway cannot be rebound.');
   Cancel;
   { One-argument broker start. Markdown becomes Plan; a live turn passes ActiveMode instead. }
   NewRunId := FBroker.BeginRun(Scope);
   EnterCriticalSection(Lock);
   Try
     FRunId := NewRunId;
+    Dispatched := False;
     Cancelled := False;
   Finally
     LeaveCriticalSection(Lock);
@@ -325,11 +350,13 @@ Function TMCPBrokerBridge.BeginRun(Scope: TAssistantWriteScope; Mode: TAssistant
 Var
   NewRunId: String;
 Begin
+  If Not Assigned(FBroker) Then Raise EAssistantTurnUnavailable.Create('A Claude turn gateway cannot be rebound.');
   Cancel;
   NewRunId := FBroker.BeginRun(Scope, Mode);
   EnterCriticalSection(Lock);
   Try
     FRunId := NewRunId;
+    Dispatched := False;
     Cancelled := False;
   Finally
     LeaveCriticalSection(Lock);
@@ -359,7 +386,7 @@ End;
 
 Function TMCPBrokerBridge.ToolsJSON: String;
 Begin
-  Result := FBroker.ToolsJson;
+  If Assigned(Channel) Then Result := OfferedTools Else Result := FBroker.ToolsJson;
 End;
 
 Function TMCPBrokerBridge.Execute(Const Tool, Arguments, CallId: String; Out ResultText, ErrorText: String;
@@ -374,15 +401,20 @@ Begin
   EnterCriticalSection(Lock);
   Try
     CallRunId := FRunId;
-    If Cancelled Then CallRunId := '';
+    If Cancelled Then CallRunId := '' Else Dispatched := True;
   Finally
     LeaveCriticalSection(Lock);
   End;
   If CallRunId = '' Then
     ErrorText := MCPRunCancelledText
+  Else If Assigned(Channel) And (GetCurrentThreadId = MainThreadID) Then
+    Begin
+      Result := Channel.Execute(CallRunId, CallId, Tool, Arguments, ResultText);
+      If Not Result Then ErrorText := ResultText;
+    End
   Else If GetCurrentThreadId = MainThreadID Then
     Result := FBroker.ExecuteCall(CallRunId, CallId, Tool, Arguments, ResultText, ErrorText, Images)
-  Else If Tool = 'run_command' Then
+  Else If (Tool = 'run_command') And Not Assigned(Channel) Then
     Result := RunCommandToEnd(CallRunId, Arguments, CallId, ResultText, ErrorText)
   Else
     Result := QueueCall(CallRunId, Tool, Arguments, CallId, ResultText, ErrorText, Images);
@@ -459,6 +491,7 @@ Begin
         Exit;
       End;
     Call := TMCPPendingCall.Create(FBroker, FRunId, Tool, Arguments, CallId);
+    Call.Channel := Channel;
     Pending.Add(Call);
     { Queued under the lock, so Cancel either sees this call in the list or ran before it was made. }
     TThread.Queue(Nil, @Call.Run);

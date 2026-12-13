@@ -35,10 +35,10 @@ Uses
   Classes, SysUtils, Process;
 
 Const
-  CoreTestNames: Array[0..66] Of String = (
+  CoreTestNames: Array[0..67] Of String = (
     'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
     'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest', 'AssistantToolGatewayTest',
-    'AssistantGrokTurnTest',
+    'AssistantGrokTurnTest', 'AssistantClaudeTurnTest',
     'ClaudeCaptureTest', 'AssistantMCPProtocolTest',
     'AssistantMCPListenerTest',
     'AssistantMCPBridgeTest', 'AssistantMCPApprovalTest', 'AssistantApprovalIdTest', 'AssistantCodexGateTest',

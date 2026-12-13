@@ -54,7 +54,7 @@ Type
     Constructor Create(Const ToolsJSON: String; Executor: TMCPToolExecutor);
     Destructor Destroy; Override;
     /// Binds a free loopback port, makes a new token and writes the --mcp-config file. Stops an earlier run first.
-    Function Start(Out ErrorText: String): Boolean;
+    Function Start(Out ErrorText: String; Const ConfigDirectory: String = ''): Boolean;
     /// Stops accepting, closes open connections, waits for running calls and deletes the config file. Safe to repeat.
     Procedure Stop;
     Property Running: Boolean Read GetRunning;
@@ -73,6 +73,9 @@ Implementation
 Uses
   {$IFDEF UNIX}
   BaseUnix,
+  {$ENDIF}
+  {$IFDEF WINDOWS}
+  WinSock2,
   {$ENDIF}
   ssockets, sockets, fpjson, fphashutils;
 
@@ -353,7 +356,26 @@ Function TMCPConnectionThread.ReadMore(Var Buffer: String): Boolean;
 Var
   Chunk: Array[0..16383] Of Byte;
   Count, Filled: Integer;
+  {$IFDEF WINDOWS}
+  Readers: TFDSet;
+  Interval: TTimeVal;
+  Deadline: QWord;
+  {$ENDIF}
 Begin
+  {$IFDEF WINDOWS}
+  { Winsock shutdown may leave a pending receive blocked until IOTimeout.
+    Wait for data in short intervals so Stop can join an idle connection. }
+  Deadline := GetTickCount64 + ReadTimeoutMs;
+  Repeat
+    If Terminated Or (GetTickCount64 >= Deadline) Then Exit(False);
+    FD_ZERO(Readers);
+    FD_SET(Stream.Handle, Readers);
+    Interval.tv_sec := 0;
+    Interval.tv_usec := AcceptIdleMs * 1000;
+    Count := WinSock2.Select(0, @Readers, Nil, Nil, @Interval);
+    If Count < 0 Then Exit(False);
+  Until Count > 0;
+  {$ENDIF}
   Count := Stream.Read(Chunk[0], SizeOf(Chunk));
   Result := Count > 0;
   If Not Result Then
@@ -585,7 +607,7 @@ Begin
   End;
 End;
 
-Function TMCPListener.Start(Out ErrorText: String): Boolean;
+Function TMCPListener.Start(Out ErrorText: String; Const ConfigDirectory: String): Boolean;
 Var
   RunToken, FileName: String;
 Begin
@@ -617,7 +639,11 @@ Begin
       Stop;
       Exit;
     End;
-  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lazarus-mcp-' + Copy(FileName, 1, 16) + '.json';
+  FileName := 'lazarus-mcp-' + Copy(FileName, 1, 16) + '.json';
+  If ConfigDirectory = '' Then
+    FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + FileName
+  Else
+    FileName := IncludeTrailingPathDelimiter(ConfigDirectory) + FileName;
   If Not WriteOwnerOnlyFile(FileName, MCPConfigJSON(URL, FToken), ErrorText) Then
     Begin
       Stop;

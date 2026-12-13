@@ -395,7 +395,8 @@ Begin
   UsedTool := UsedTool Or TAttemptSink(Attempt).ToolCalled Or (Final.ToolCount > 0);
   Retry := (Final.Fault <> afkCancelled) And (Final.Fault <> afkStartFailed) And
     (Current.Snapshot.Content = '') And Not UsedTool And Not Steered And
-    IsTransientNetworkError(Final.ErrorText) And Input.RetryBudget.TryRetry(Final.ReplaySafe);
+    (IsTransientNetworkError(Final.ErrorText) Or AssistantRecoverLostRuntime(BackendId, Final.ReplaySafe, Final.SessionMissing, False)) And
+    Input.RetryBudget.TryRetry(Final.ReplaySafe);
   If Retry Then
     Begin
       ReleaseAttempt(False);

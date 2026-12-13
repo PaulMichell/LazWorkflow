@@ -67,6 +67,7 @@ Type
   TAssistantTurnSnapshot = Record
     Content, Thinking, Phase, ErrorText: String;
     Fault: TAssistantFaultKind;
+    SessionMissing: Boolean;
     Usage: TAssistantTurnUsage;
     Done: Boolean;
     { False once any tool has been requested. Recovery must not replay the turn. }
