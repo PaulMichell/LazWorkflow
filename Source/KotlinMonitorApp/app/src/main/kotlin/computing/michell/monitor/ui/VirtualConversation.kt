@@ -185,8 +185,8 @@ fun turnsFromDesktopOutline(existing: List<WireTurn>, live: WireTurn?, outline: 
 
 fun blockShown(block: WireBlock, showThinking: Boolean, showTools: Boolean): Boolean {
   return when (displayKind(block)) {
-    // A running thought has a title before the first token. Hiding it left the turn looking empty.
-    "thinking" -> showThinking && (block.body.isNotBlank() || block.running || block.deferred)
+    // The status bar times empty thoughts. Deferred content still needs a row to load.
+    "thinking" -> showThinking && (block.body.isNotBlank() || block.deferred)
     "tool", "subagent" -> showTools
     // A steer card is the title and state. The text can still be empty.
     "steer" -> block.title.isNotEmpty() || block.running || block.body.isNotBlank() || block.images.isNotEmpty()

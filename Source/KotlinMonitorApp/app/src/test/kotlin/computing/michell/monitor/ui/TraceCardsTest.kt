@@ -50,9 +50,14 @@ class TraceCardsTest {
   }
 
   @Test
-  fun aRunningThoughtShowsBeforeItsBody() {
+  fun aRunningThoughtWaitsForItsBody() {
     val running = WireBlock("thinking", "think-1", "Thinking…", "", "", "", true, true, 0, emptyList())
-    assertTrue(blockShown(running, true, false))
+    assertFalse(blockShown(running, true, false))
+    assertFalse(blockShown(running.copy(body = " "), true, false))
+    val first = running.copy(body = "First")
+    assertTrue(blockShown(first, true, false))
+    assertTrue(blockShown(first.copy(body = "First step"), true, false))
+    assertFalse(blockShown(first, false, true))
     assertFalse(blockShown(running, false, true))
     val idle = WireBlock("thinking", "think-1", "", "", "", "   ", false, true, 0, emptyList())
     assertFalse(blockShown(idle, true, true))
