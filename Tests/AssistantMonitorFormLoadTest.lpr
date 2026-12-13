@@ -13,7 +13,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Forms, Classes, SysUtils, FileUtil, AssistantTestIDEHost, WorkflowSettings, AssistantMonitorForm,
-  AssistantMonitorPair, AssistantMonitorPulse;
+  AssistantMonitorPair, AssistantMonitorPulse, AssistantMonitorSettings, AssistantMonitorTls, AssistantMonitorCommands;
 
 Var
   FailCount: Integer;
@@ -219,6 +219,37 @@ Begin
   End;
 End;
 
+Procedure TestFingerprintRefresh(Form: TAssistantMonitorForm);
+Var
+  InitialCaption, Expected, Fingerprint, ErrorText, KeyPath: String;
+Begin
+  InitialCaption := Form.FingerprintLabel.Caption;
+  KeyPath := MonitorKeyFile;
+  If Not MonitorHostFingerprint(Fingerprint, ErrorText) Then
+    Begin
+      Check('initial host identity available: ' + ErrorText, False);
+      Exit;
+    End;
+  Check('initial fingerprint matches certificate', InitialCaption = 'Fingerprint  ' + MonitorFingerprintText(Fingerprint));
+  Form.StatusTimerTimer(Nil);
+  Check('unchanged identity stays visible', Form.FingerprintLabel.Caption = InitialCaption);
+  Check('temporarily remove key', RenameFile(KeyPath, KeyPath + '.saved'));
+  Form.StatusTimerTimer(Nil);
+  Check('incomplete identity hides cached fingerprint', Form.FingerprintLabel.Caption <> InitialCaption);
+  Check('restore key', RenameFile(KeyPath + '.saved', KeyPath));
+  Form.StatusTimerTimer(Nil);
+  Check('retry restores fingerprint on next tick', Form.FingerprintLabel.Caption = InitialCaption);
+  { Rotate both files inside the isolated settings directory. }
+  Check('remove old identity', DeleteFile(MonitorCertificateFile) And DeleteFile(KeyPath));
+  Check('mint replacement identity', MonitorHostFingerprint(Fingerprint, ErrorText));
+  Expected := 'Fingerprint  ' + MonitorFingerprintText(Fingerprint);
+  Form.StatusTimerTimer(Nil);
+  Check('changed identity appears on first tick', (Expected <> InitialCaption) And (Form.FingerprintLabel.Caption = Expected));
+  AdvanceMonitorCommandGeneration;
+  Form.StatusTimerTimer(Nil);
+  Check('listener restart retains correct fingerprint', Form.FingerprintLabel.Caption = Expected);
+End;
+
 Procedure TestStreamedFields;
 Const
   Kept: Array[0..7] Of String = (
@@ -265,6 +296,7 @@ Begin
       (Pos('Seconds since frame', Form.StatusMemo.Text) = 0));
     Check('pairing code control is present', Form.PairCodeEdit.Text <> '');
     Check('pairing code is not required by default', Not Form.RequirePairCodeCheck.Checked);
+    TestFingerprintRefresh(Form);
     TestPairFeedback;
   Finally
     Form.Free;

@@ -37,6 +37,8 @@ Type
 Function EnsureMonitorHostCertificate(Out ErrorText: String): Boolean;
 { Lowercase hex of SHA-256 over the certificate DER. Not a PEM hash. }
 Function MonitorHostFingerprint(Out Fingerprint, ErrorText: String): Boolean;
+/// Reuse the display value only for the exact certificate that produced it.
+Function MonitorFingerprintCaption(Var PreviousDer: TBytes; Var PreviousCaption: String): String;
 { Groups of two for the options form. The stored fingerprint has no spaces. }
 Function MonitorFingerprintText(Const Fingerprint: String): String;
 { Same predicate as H2TLSVersionAdequate: TLS 1.2 or higher. }
@@ -195,11 +197,11 @@ Begin
   Result := True;
 End;
 
-Function EnsureMonitorHostCertificate(Out ErrorText: String): Boolean;
+Function ReadHostCertificate(Out CertificateDer: TBytes; Out ErrorText: String): Boolean;
 Var
   Directory, CertPath, KeyPath: String;
   Handler: TMonitorTlsHandler;
-  CertificateDer, KeyDer: TBytes;
+  KeyDer: TBytes;
 Begin
   Result := False;
   ErrorText := '';
@@ -258,21 +260,54 @@ Begin
   Result := True;
 End;
 
+Function EnsureMonitorHostCertificate(Out ErrorText: String): Boolean;
+Var
+  CertificateDer: TBytes;
+Begin
+  Result := ReadHostCertificate(CertificateDer, ErrorText);
+End;
+
 Function MonitorHostFingerprint(Out Fingerprint, ErrorText: String): Boolean;
 Var
   CertificateDer: TBytes;
 Begin
   Fingerprint := '';
-  CertificateDer := Nil;
   Result := False;
-  If Not EnsureMonitorHostCertificate(ErrorText) Then
-    Exit;
-  If Not ReadDerFile(MonitorCertificateFile, CertificateDer, ErrorText) Then
+  If Not ReadHostCertificate(CertificateDer, ErrorText) Then
     Exit;
   Fingerprint := FingerprintOf(CertificateDer);
   Result := Fingerprint <> '';
   If Not Result Then
     ErrorText := 'Could not fingerprint the monitor certificate.';
+End;
+
+Function MonitorFingerprintCaption(Var PreviousDer: TBytes; Var PreviousCaption: String): String;
+Var
+  CertificateDer: TBytes;
+  Fingerprint, ErrorText: String;
+Begin
+  { Keep the file and permission checks on every refresh. Never retain key material. }
+  Try
+    If ReadHostCertificate(CertificateDer, ErrorText) Then
+      Begin
+        If (Length(PreviousDer) = Length(CertificateDer)) And CompareMem(Pointer(PreviousDer), Pointer(CertificateDer), Length(CertificateDer)) Then
+          Exit(PreviousCaption);
+        Fingerprint := FingerprintOf(CertificateDer);
+        If Fingerprint <> '' Then
+          Begin
+            PreviousCaption := 'Fingerprint  ' + MonitorFingerprintText(Fingerprint);
+            PreviousDer := CertificateDer;
+            Exit(PreviousCaption);
+          End;
+        ErrorText := 'Could not fingerprint the monitor certificate.';
+      End;
+  Except
+    On E: EStreamError Do
+      ErrorText := E.Message;
+  End;
+  PreviousDer := Nil;
+  PreviousCaption := '';
+  Result := 'Fingerprint  ' + ErrorText;
 End;
 
 Function LoadMonitorDerFile(Const Path: String; Out Data: TBytes; Out ErrorText: String): Boolean;

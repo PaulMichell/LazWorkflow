@@ -69,7 +69,10 @@ Type
     { True while LoadFields fills the controls. Control events do not save then. }
     FieldsLoading, PairCodeRequired: Boolean;
     SettingsError, LastStatus: String;
-    PairCodeReady: Boolean;
+    PairCodeReady, FingerprintRunning: Boolean;
+    FingerprintGeneration: QWord;
+    FingerprintDer: TBytes;
+    FingerprintCaption: String;
     { The link totals at the previous timer tick. }
     LinkSample: TMonitorLinkCounters;
     Procedure LoadFields;
@@ -99,7 +102,7 @@ Implementation
 
 Uses
   AssistantMonitorSettings, AssistantMonitorApproval, AssistantMonitorMain, AssistantMonitorPair, AssistantMonitorServer,
-  AssistantMonitorTls, WorkflowLog;
+  AssistantMonitorCommands, AssistantMonitorTls, WorkflowLog;
 
 Function IsLoopback(Const Address: String): Boolean;
 Begin
@@ -275,7 +278,8 @@ End;
 
 Procedure TAssistantMonitorForm.RefreshState;
 Var
-  Status, Fingerprint, FingerprintError, NewCaption, PairText: String;
+  Status, NewCaption, PairText: String;
+  Generation: QWord;
   Running: Boolean;
 Begin
   Running := ListenerRunning;
@@ -302,12 +306,15 @@ Begin
   NewCaption := EndpointCaption;
   If EndpointLabel.Caption <> NewCaption Then
     EndpointLabel.Caption := NewCaption;
-  If MonitorHostFingerprint(Fingerprint, FingerprintError) Then
-    NewCaption := 'Fingerprint  ' + MonitorFingerprintText(Fingerprint)
-  Else If FingerprintError <> '' Then
-    NewCaption := 'Fingerprint  ' + FingerprintError
-  Else
-    NewCaption := 'Fingerprint';
+  { The command generation advances on stop, even when a restart occurs between ticks. }
+  Generation := MonitorCommandGeneration;
+  If (Generation <> FingerprintGeneration) Or (Running <> FingerprintRunning) Then
+    Begin
+      FingerprintDer := Nil;
+      FingerprintGeneration := Generation;
+      FingerprintRunning := Running;
+    End;
+  NewCaption := MonitorFingerprintCaption(FingerprintDer, FingerprintCaption);
   If FingerprintLabel.Caption <> NewCaption Then
     FingerprintLabel.Caption := NewCaption;
   If Running Then
