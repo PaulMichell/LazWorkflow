@@ -32,6 +32,10 @@ Type
     HostId: String;
   End;
 
+{ Main-thread restrictions survive closing the dialog until a successful user save. }
+Var
+  MonitorStopPending, MonitorApprovalRestricted: Boolean;
+
 Function DefaultMonitorSettings: TMonitorSettings;
 Function LoadMonitorSettings(Out Settings: TMonitorSettings; Out ErrorText: String): Boolean;
 Function MonitorSettingsRevision: LongInt;

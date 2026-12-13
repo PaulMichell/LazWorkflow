@@ -34,7 +34,7 @@ Uses
   Classes, Contnrs, Dialogs, LazFileUtils, LCLType, MenuIntf, IDECommands, LazIDEIntf, WorkflowLog, WorkflowSettings, AssistantMonitorForm,
   AssistantMonitorSettings, AssistantMonitorServer, AssistantMonitorSnapshot, AssistantSessionObserve, AssistantConversation,
   AssistantPlan, AssistantPlanDocument, AssistantTasks, ProjectAssistantForm, AssistantMonitorStore, AssistantMonitorCommandHost,
-  AssistantMonitorCodec, AssistantImages;
+  AssistantMonitorCodec, AssistantImages, AssistantMonitorApproval;
 
 Type
   TIdeSnapshotSource = Class(TMonitorSnapshotSource)
@@ -464,6 +464,7 @@ Begin
       End;
     If Not LoadMonitorSettings(Settings, ErrorText) Then
       Exit;
+    ApplyMonitorRemoteApproval(Settings.RemoteApproval And Not MonitorApprovalRestricted);
     If Not ResolveMonitorBind(Settings, Address, ErrorText) Then
       Exit;
     If (Settings.Port <= 0) Or (Settings.Port > 65535) Then
@@ -501,12 +502,18 @@ Var
 Begin
   If AssistantMonitorListenerRunning Then
     Exit;
-  If LoadMonitorSettings(Settings, ErrorText) Then
+  If Not LoadMonitorSettings(Settings, ErrorText) Then
     Begin
-      Settings.Enabled := True;
-      If Not SaveMonitorSettings(Settings, ErrorText) Then
-        WorkflowLogger.Warning('AssistantMonitor', 'listen enabled was not stored: ' + ErrorText);
+      MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
+      Exit;
     End;
+  Settings.Enabled := True;
+  If Not SaveMonitorSettings(Settings, ErrorText) Then
+    Begin
+      MessageDlg('Remote Monitor', 'Listener not started. ' + ErrorText, mtError, [mbOK], 0);
+      Exit;
+    End;
+  MonitorStopPending := False;
   If Not StartAssistantMonitorListener(ErrorText) Then
     MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
 End;
@@ -517,12 +524,14 @@ Var
   ErrorText: String;
 Begin
   StopAssistantMonitorListener;
+  MonitorStopPending := True;
   If LoadMonitorSettings(Settings, ErrorText) Then
     Begin
       Settings.Enabled := False;
-      If Not SaveMonitorSettings(Settings, ErrorText) Then
-        WorkflowLogger.Warning('AssistantMonitor', 'listen disabled was not stored: ' + ErrorText);
+      MonitorStopPending := Not SaveMonitorSettings(Settings, ErrorText);
     End;
+  If MonitorStopPending Then
+    MessageDlg('Remote Monitor', 'Listener stopped but may start again after IDE restart. ' + ErrorText, mtWarning, [mbOK], 0);
 End;
 
 Procedure RegisterRemoteMonitorMenu;

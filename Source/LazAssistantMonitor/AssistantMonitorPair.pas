@@ -24,6 +24,8 @@ Type
 
 Function IssueMonitorPairCode(Out Code: String): Boolean;
 Function MonitorPairCodeText: String;
+Function RequirePairCode: Boolean;
+Procedure RestrictMonitorPairing(Required: Boolean);
 Procedure ExpireMonitorPairCode;
 Function ServeMonitorPair(Const RequestBody: String; Out Status: Integer; Out Answer: String): Boolean;
 Function MonitorAuthorize(Const Token: String; Out Status: Integer; Out Body: String): TMonitorAuth;
@@ -45,6 +47,7 @@ Const
 
 Var
   PairLock: TRTLCriticalSection;
+  ForcePairCode: LongInt;
   PairCode: String;
   PairIssuedAt: QWord;
   PairUsed: Boolean;
@@ -150,6 +153,11 @@ Begin
     Result := '';
 End;
 
+Procedure RestrictMonitorPairing(Required: Boolean);
+Begin
+  InterlockedExchange(ForcePairCode, Ord(Required));
+End;
+
 Function RequirePairCode: Boolean;
 Var
   Settings: TMonitorSettings;
@@ -157,8 +165,10 @@ Var
 Begin
   If FixtureActive Then
     Exit(FixtureRequireCode);
+  If InterlockedCompareExchange(ForcePairCode, 0, 0) <> 0 Then
+    Exit(True);
   If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Exit(False);
+    Exit(True);
   Result := Settings.RequirePairCode;
 End;
 

@@ -66,7 +66,8 @@ Type
     Procedure PairActionExecute(Sender: TObject);
   Private
     { True while LoadFields fills the controls. Control events do not save then. }
-    FieldsLoading: Boolean;
+    FieldsLoading, PairCodeRequired: Boolean;
+    SettingsError: String;
     { The link totals at the previous timer tick. }
     LinkSample: TMonitorLinkCounters;
     Procedure LoadFields;
@@ -74,9 +75,15 @@ Type
     Function EndpointCaption: String;
     { WriteEnabled false keeps the stored enabled flag. Closing the dialog must not
       clear it merely because the listener is stopped. }
-    Procedure SaveFields(WriteEnabled, NewEnabled: Boolean);
+    Function SaveFields(WriteEnabled, NewEnabled: Boolean; Out ErrorText: String): Boolean;
+    Procedure ShowStatus(Const Status: String);
     Procedure RefreshState;
     Procedure RefreshLinkFigures;
+  Protected
+    Function ListenerRunning: Boolean; Virtual;
+    Function StartListener(Out ErrorText: String): Boolean; Virtual;
+    Procedure StopListener; Virtual;
+    Function ConfirmUnsaved(Const ErrorText: String): TModalResult; Virtual;
   Public
     Destructor Destroy; Override;
   End;
@@ -96,7 +103,17 @@ Begin
   Result := Copy(Address, 1, 4) = '127.';
 End;
 
-Function ListenerRunning: Boolean;
+Function TAssistantMonitorForm.StartListener(Out ErrorText: String): Boolean;
+Begin
+  Result := StartAssistantMonitorListener(ErrorText);
+End;
+
+Procedure TAssistantMonitorForm.StopListener;
+Begin
+  StopAssistantMonitorListener;
+End;
+
+Function TAssistantMonitorForm.ListenerRunning: Boolean;
 Begin
   Result := AssistantMonitorListenerRunning;
 End;
@@ -180,41 +197,77 @@ Begin
       Settings := DefaultMonitorSettings;
     PortEdit.Value := Settings.Port;
     BindAllCheck.Checked := Settings.BindAll;
-    RemoteApprovalCheck.Checked := Settings.RemoteApproval;
-    RequirePairCodeCheck.Checked := Settings.RequirePairCode;
+    RemoteApprovalCheck.Checked := Settings.RemoteApproval And Not MonitorApprovalRestricted;
+    PairCodeRequired := RequirePairCode;
+    RequirePairCodeCheck.Checked := PairCodeRequired;
     { A stored address that is not on an adapter is kept. One that exists only on a virtual adapter,
       such as WSL 172.29.0.1, is not reachable from the LAN and is replaced by the default-route address. }
     If (Settings.BindAddress <> '') And MonitorBindAddressReachesLan(Settings.BindAddress) Then
       AddressEdit.Text := Settings.BindAddress
     Else
       AddressEdit.Text := MonitorPreferredBindAddress;
-    If ErrorText <> '' Then
-      StatusMemo.Text := ErrorText;
+    SettingsError := ErrorText;
+    If MonitorStopPending Then
+      SettingsError := 'Listener stopped. Restart settings were not saved. The listener may start again after IDE restart.';
     FillAddressChoices;
   Finally
     FieldsLoading := False;
   End;
 End;
 
-Procedure TAssistantMonitorForm.SaveFields(WriteEnabled, NewEnabled: Boolean);
+Function TAssistantMonitorForm.SaveFields(WriteEnabled, NewEnabled: Boolean; Out ErrorText: String): Boolean;
 Var
   Settings: TMonitorSettings;
-  ErrorText: String;
 Begin
-  If Not LoadMonitorSettings(Settings, ErrorText) Then
-    Settings := DefaultMonitorSettings;
-  If WriteEnabled Then
-    Settings.Enabled := NewEnabled
-  Else If ListenerRunning Then
-    Settings.Enabled := True;
-  Settings.Port := PortEdit.Value;
-  Settings.BindAddress := Trim(AddressEdit.Text);
-  Settings.BindAll := BindAllCheck.Checked;
-  Settings.RemoteApproval := RemoteApprovalCheck.Checked;
-  Settings.RequirePairCode := RequirePairCodeCheck.Checked;
-  If Not SaveMonitorSettings(Settings, ErrorText) Then
-    StatusMemo.Text := ErrorText;
-  ApplyMonitorRemoteApproval(Settings.RemoteApproval);
+  Result := False;
+  If WriteEnabled And Not NewEnabled Then
+    MonitorStopPending := True;
+  { Revocations take effect even when the store is unavailable. }
+  If Not RemoteApprovalCheck.Checked Then
+    Begin
+      MonitorApprovalRestricted := True;
+      ApplyMonitorRemoteApproval(False);
+    End;
+  If RequirePairCodeCheck.Checked Then
+    Begin
+      PairCodeRequired := True;
+      RestrictMonitorPairing(True);
+    End;
+  If LoadMonitorSettings(Settings, ErrorText) Then
+    Begin
+      If WriteEnabled Then
+        Settings.Enabled := NewEnabled
+      Else If MonitorStopPending Then
+        Settings.Enabled := False;
+      Settings.Port := PortEdit.Value;
+      Settings.BindAddress := Trim(AddressEdit.Text);
+      Settings.BindAll := BindAllCheck.Checked;
+      Settings.RemoteApproval := RemoteApprovalCheck.Checked;
+      Settings.RequirePairCode := RequirePairCodeCheck.Checked;
+      Result := SaveMonitorSettings(Settings, ErrorText);
+    End;
+  If Result Then
+    Begin
+      MonitorStopPending := False;
+      MonitorApprovalRestricted := False;
+      SettingsError := '';
+      PairCodeRequired := Settings.RequirePairCode;
+      RestrictMonitorPairing(PairCodeRequired);
+      ApplyMonitorRemoteApproval(Settings.RemoteApproval);
+    End
+  Else
+    Begin
+      If PairCodeRequired Then
+        RestrictMonitorPairing(True);
+      SettingsError := 'Monitor settings not saved. ' + ErrorText;
+      If MonitorStopPending Then
+        SettingsError := 'Listener stopped but may start again after IDE restart. ' + SettingsError
+      Else If WriteEnabled Then
+        SettingsError := 'Listener not started. Retry Enable. ' + SettingsError
+      Else
+        SettingsError := 'New permissions are inactive. Restrictions may be lost on restart. ' + SettingsError;
+      ErrorText := SettingsError;
+    End;
 End;
 
 Procedure TAssistantMonitorForm.RefreshState;
@@ -226,7 +279,7 @@ Begin
   EnableAction.Enabled := Not Running;
   DisableAction.Enabled := Running;
   PairAction.Enabled := Running;
-  If Not RequirePairCodeCheck.Checked Then
+  If Not PairCodeRequired Then
     PairCodeEdit.Text := 'No pairing code is required. Any phone that reaches this endpoint can pair.'
   Else If Running And (MonitorPairCodeText <> '') Then
     PairCodeEdit.Text := MonitorPairCodeText
@@ -250,7 +303,15 @@ Begin
       If AssistantMonitorStartError <> '' Then
         Status := Status + LineEnding + AssistantMonitorStartError;
     End;
-  StatusMemo.Text := Status;
+  ShowStatus(Status);
+End;
+
+Procedure TAssistantMonitorForm.ShowStatus(Const Status: String);
+Begin
+  If SettingsError <> '' Then
+    StatusMemo.Text := SettingsError + LineEnding + Status
+  Else
+    StatusMemo.Text := Status;
 End;
 
 Procedure TAssistantMonitorForm.RefreshLinkFigures;
@@ -281,15 +342,34 @@ Var
 Begin
   FillAddressChoices;
   { Enabled is the user's intent. A rebuild that could not bind still retries here. }
-  If Not ListenerRunning Then
+  If (Not ListenerRunning) And (Not MonitorStopPending) Then
     If LoadMonitorSettings(Settings, ErrorText) And Settings.Enabled Then
-      StartAssistantMonitorListener(ErrorText);
+      StartListener(ErrorText);
   RefreshState;
 End;
 
-Procedure TAssistantMonitorForm.FormClose(Sender: TObject; Var CloseAction: TCloseAction);
+Function TAssistantMonitorForm.ConfirmUnsaved(Const ErrorText: String): TModalResult;
 Begin
-  SaveFields(False, False);
+  Result := MessageDlg('Remote Monitor', ErrorText + LineEnding + LineEnding +
+    'Retry saving, ignore to discard unsaved settings and close, or cancel to keep editing.',
+    mtWarning, [mbRetry, mbIgnore, mbCancel], 0, mbCancel);
+End;
+
+Procedure TAssistantMonitorForm.FormClose(Sender: TObject; Var CloseAction: TCloseAction);
+Var
+  ErrorText: String;
+Begin
+  CloseAction := caNone;
+  While Not SaveFields(False, False, ErrorText) Do
+    Begin
+      RefreshState;
+      Case ConfirmUnsaved(ErrorText) Of
+        mrRetry: Continue;
+        mrIgnore: Break;
+      Else
+        Exit;
+      End;
+    End;
   CloseAction := caHide;
 End;
 
@@ -305,8 +385,12 @@ Begin
   If ListenerRunning Then
     Exit;
   { Store enabled before start. A failed bind must still be retried after the IDE restarts. }
-  SaveFields(True, True);
-  If Not StartAssistantMonitorListener(ErrorText) Then
+  If Not SaveFields(True, True, ErrorText) Then
+    Begin
+      RefreshState;
+      Exit;
+    End;
+  If Not StartListener(ErrorText) Then
     Begin
       MessageDlg('Remote Monitor', ErrorText, mtError, [mbOK], 0);
       RefreshState;
@@ -316,6 +400,8 @@ Begin
 End;
 
 Procedure TAssistantMonitorForm.DisableActionExecute(Sender: TObject);
+Var
+  ErrorText: String;
 Begin
   { WaitFor pumps the main loop. A second click must not turn the timer back on while the listen thread is still clearing strings. }
   If Not DisableAction.Enabled Then
@@ -323,9 +409,11 @@ Begin
   DisableAction.Enabled := False;
   StatusTimer.Enabled := False;
   Try
-    StopAssistantMonitorListener;
-    SaveFields(True, False);
-    WorkflowLogger.Info('AssistantMonitor', 'listen disabled');
+    StopListener;
+    If SaveFields(True, False, ErrorText) Then
+      WorkflowLogger.Info('AssistantMonitor', 'listen disabled')
+    Else
+      WorkflowLogger.Warning('AssistantMonitor', ErrorText);
   Finally
     RefreshState;
     StatusTimer.Enabled := True;
@@ -333,21 +421,18 @@ Begin
 End;
 
 Procedure TAssistantMonitorForm.RemoteApprovalCheckClick(Sender: TObject);
+Var
+  ErrorText: String;
 Begin
-  { LoadFields setting Checked fires this. The loaded value is not a user change. }
   If FieldsLoading Then
     Exit;
-  SaveFields(False, False);
+  SaveFields(False, False, ErrorText);
   RefreshState;
 End;
 
 Procedure TAssistantMonitorForm.RequirePairCodeCheckClick(Sender: TObject);
 Begin
-  { LoadFields setting Checked fires this. The loaded value is not a user change. }
-  If FieldsLoading Then
-    Exit;
-  SaveFields(False, False);
-  RefreshState;
+  RemoteApprovalCheckClick(Sender);
 End;
 
 Procedure TAssistantMonitorForm.StatusTimerTimer(Sender: TObject);
@@ -370,17 +455,17 @@ Var
 Begin
   If Not ListenerRunning Then
     Exit;
-  If Not RequirePairCodeCheck.Checked Then
+  If Not PairCodeRequired Then
     Begin
       PairCodeEdit.Text := 'No pairing code is required. Any phone that reaches this endpoint can pair.';
       Exit;
     End;
   If Not IssueMonitorPairCode(Code) Then
     Begin
-      StatusMemo.Text := 'Could not generate a pairing code.';
+      ShowStatus('Could not generate a pairing code.');
       Exit;
     End;
   PairCodeEdit.Text := Code;
-  StatusMemo.Text := 'Pairing code ready. It expires in two minutes.';
+  ShowStatus('Pairing code ready. It expires in two minutes.');
 End;
 End.
