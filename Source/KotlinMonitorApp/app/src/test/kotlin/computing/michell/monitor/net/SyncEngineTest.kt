@@ -729,6 +729,48 @@ class SyncEngineTest {
   }
 
   @Test
+  fun planProgressArrivesWhileThePreviousDocumentIsBlocked() {
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val tag = java.util.concurrent.atomic.AtomicReference("old")
+    withEngine(scriptHost(), dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return when (request.path.orEmpty().substringBefore('?')) {
+          "/v4/plan/document" -> {
+            started.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            MockResponse().setBody("# Plan")
+          }
+          "/v4/plan" -> {
+            val revision = tag.get()
+            val status = if (revision == "new") "in progress" else "not started"
+            MockResponse().setBody("""{"etag":"$revision","rows":[{"title":"1.1","status":"$status"}]}""")
+          }
+          else -> MockResponse().setBody("[]")
+        }
+      }
+    }) { engine, _ ->
+      val dao = engine.database.monitor()
+      engine.onPulse(planPulse("old", false, ""))
+      assertTrue(engine.awaitIdle(5_000))
+      engine.setPlanScreenOpen(true)
+      try {
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        tag.set("new")
+        engine.onPulse(planPulse("new", true, "1.1"))
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (dao.plan("desk", "Documents/Plan.md")?.etag != "new" && System.nanoTime() < deadline) Thread.sleep(10)
+        val updated = dao.plan("desk", "Documents/Plan.md")
+        assertEquals("new", updated?.etag)
+        assertTrue(updated?.rowsJson.orEmpty().contains("in progress"))
+      } finally {
+        release.countDown()
+      }
+      assertTrue(engine.awaitIdle(5_000))
+    }
+  }
+
+  @Test
   fun planStartDuringAnOlderReadRefreshesRowsWithoutAnotherPulse() {
     val started = CountDownLatch(1)
     val release = CountDownLatch(1)

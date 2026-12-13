@@ -3,10 +3,11 @@ package computing.michell.monitor.net
 /* Act on a pulse. Compare it with Room and fetch what differs.
    (c) 2026 Michell Computing.
 
-   Two lanes. The pulse lane (SyncItem) accepts each pulse in order and runs
+   Three lanes. The pulse lane (SyncItem) accepts each pulse in order and runs
    the live item GETs, so a turn page cannot hold the open tail. The
    catalogue lane (SyncEngine) runs the body flush first, then outline,
-   turn, plan, list, approval and history reads. A resource key is in flight
+   turn, document, list, approval and history reads. SyncPlan fetches status
+   rows independently of large downloads. A resource key is in flight
    at most once. The pulse interval is the only cadence.
 
    A pulse writes Room only for a new epoch, conversation or title, or to
@@ -14,7 +15,7 @@ package computing.michell.monitor.net
    500 ms while it grows, and when an item or the turn closes. The live
    outline is read again only when the card shape changes. The plan document
    is fetched only while the plan screen is open, and older history only
-   when the reader scrolls to it. State that both lanes touch is read and
+   when the reader scrolls to it. State that multiple lanes touch is read and
    written under lock; the rest belongs to one lane. */
 
 import computing.michell.monitor.data.ConversationRow
@@ -221,6 +222,11 @@ class SyncEngine(
     start()
   }
 
+  private val planThread = Thread(::planLoop, "SyncPlan").apply {
+    isDaemon = true
+    start()
+  }
+
   private val itemThread = Thread(::itemLoop, "SyncItem").apply {
     isDaemon = true
     start()
@@ -288,6 +294,7 @@ class SyncEngine(
     }
     thread.join(2_000)
     itemThread.join(2_000)
+    planThread.join(2_000)
   }
 
   private fun loop() {
@@ -306,7 +313,7 @@ class SyncEngine(
         continue
       }
       if (lock.withLock { openPlan }) {
-        lock.withLock { openPlan = false }
+        lock.withLock { openPlan = false; busy = true }
         try {
           scheduleShownPlan()
         } catch (error: Exception) {
@@ -317,6 +324,7 @@ class SyncEngine(
       }
       val job = lock.withLock {
         if (closed) return
+        if (openPlan) return@withLock null
         val next = nextCatalogue()
         if (next == null) {
           if (pulses.isEmpty() && history.isEmpty() && !catalogueBusy()) {
@@ -444,9 +452,28 @@ class SyncEngine(
     want(job, respectRetry = respectRetry)
   }
 
+  private fun planLoop() {
+    while (true) {
+      val job = lock.withLock {
+        if (closed) return
+        val next = pending.values.firstOrNull { it.kind == FetchKind.Plan }
+        if (next == null) {
+          ready.await()
+          null
+        } else take(next)
+      }
+      if (job != null) finish(job)
+    }
+  }
+
   private fun nextCatalogue(): FetchJob? {
     return pending.values
-      .filter { !isItem(it) }
+      .filter { !isItem(it) && it.kind != FetchKind.Plan }
+      .filter { job ->
+        // Start the document only after its rows, so closing the tab can still cancel it.
+        job.kind != FetchKind.PlanDocument ||
+          ("plan:${job.planPath}" !in pending && "plan:${job.planPath}" !in inflight)
+      }
       .minWithOrNull(compareBy<FetchJob> { it.rank }.thenBy { it.seq })
   }
 
