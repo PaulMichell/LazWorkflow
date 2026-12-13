@@ -24,7 +24,7 @@ Uses
   cthreads,
   BaseUnix,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, base64, fpimage, fpwritejpeg, fpjson, jsonparser,
+  Interfaces, Classes, SysUtils, base64, fpimage, fpreadpng, fpwritejpeg, fpjson, jsonparser,
   AssistantCodexProfile, AssistantCodexQualification, AssistantCodexWire, AssistantToolWire, AssistantToolBroker, AssistantProtocol, AssistantConfig, AssistantConnections, AssistantConversation,
   AssistantHarness, AssistantGeneratedImage, AssistantImageAdapters, AssistantImages, AssistantTools, AssistantWorkTarget,
   WorkflowSettings;
@@ -453,10 +453,13 @@ Var
   Kept: TBytes;
   NativeImage: TAssistantGeneratedImage;
   Destination: String;
+  Decoded: TFPMemoryImage;
   PostsBefore: Integer;
   Overwrite: Boolean;
 Begin
   Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-write-image-fixture-' + IntToStr(GetProcessID);
+  If ParamStr(1) = '--project-temporary' Then
+    Root := ExpandFileName('Temporary/laz-write-image-fixture-' + IntToStr(GetProcessID));
   Project := IncludeTrailingPathDelimiter(Root) + 'project';
   Outside := IncludeTrailingPathDelimiter(Root) + 'outside.png';
   SettingsDir := IncludeTrailingPathDelimiter(Root) + 'settings';
@@ -555,10 +558,20 @@ Begin
     Check('native completion publishes the approved relative path and one attachment',
       SaveGeneratedImage(Destination, False, NativeImage, Reply, Note, LastRefs) And
       (Pos('icons/example.png', Reply) > 0) And (Length(LastRefs) = 1) And SameBytes(ReadBytes(Destination), PngBytes));
+    Decoded := TFPMemoryImage.Create(0, 0);
+    Try
+      Decoded.LoadFromFile(Destination);
+      Check('saved native PNG decodes independently', (Decoded.Width = 1) And (Decoded.Height = 1));
+    Finally
+      Decoded.Free;
+    End;
     Check('repeat without overwrite returns no receipt or attachment',
       Not SaveGeneratedImage(Destination, False, NativeImage, Reply, Note, LastRefs) And
       (Reply = '') And (Length(LastRefs) = 0) And SameBytes(ReadBytes(Destination), PngBytes));
     NativeImage.Bytes := Nil;
+    Check('missing generation produces no file, receipt or attachment',
+      Not SaveGeneratedImage(ProjectFile(Project, 'icons/missing.png'), False, NativeImage, Reply, Note, LastRefs) And
+      (Reply = '') And (Length(LastRefs) = 0) And Not FileExists(ProjectFile(Project, 'icons/missing.png')));
     Check('failed attachment preparation preserves the previous destination',
       Not SaveGeneratedImage(Destination, True, NativeImage, Reply, Note, LastRefs) And
       (Reply = '') And (Length(LastRefs) = 0) And SameBytes(ReadBytes(Destination), PngBytes));

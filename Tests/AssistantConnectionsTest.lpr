@@ -1,7 +1,7 @@
 Program AssistantConnectionsTest;
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads, {$ENDIF}Interfaces, Classes, SysUtils, AssistantConnections, AssistantCodexProfile, AssistantConfig,
-  AssistantXaiProvider,
+  AssistantXaiProvider, FileUtil, TypInfo,
   WorkflowSettings, AssistantConversation, AssistantTools, AssistantHarness, AssistantPlan{$IFDEF UNIX}, BaseUnix{$ENDIF};
 Const ModelList = '{"data":[{"model":"model-one","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]},{"model":"model-two","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]}';
 Const ClaudeModelList = '[{"value":"default","displayName":"Default","supportedEffortLevels":["low","high"]}]';
@@ -82,10 +82,51 @@ End;
 Var Root, Profile, Id, ErrorText, PolicyText, ToolsJson, Prompt: String; Guid: TGuid;
   Store: TAssistantConnections; Item: TAssistantConnection; Raised: Boolean; I: Integer; Policy, Names: TStringList;
   Call: TAssistantProfileCall;
+
+Procedure CheckCodexModes(Const Scenario: String; Supported: Boolean);
+Var
+  Mode: TAssistantMode;
+  Expected: Boolean;
+  Instructions, Catalogue, Executable: String;
+Begin
+  Executable := ExpandFileName(ParamStr(0));
+  If Scenario <> 'affected' Then
+    Begin
+      Item.Runtime := IncludeTrailingPathDelimiter(Root) + Scenario + ExtractFileExt(Executable);
+      Check('copy runtime ' + Scenario, FileUtil.CopyFile(Executable, Item.Runtime));
+      {$IFDEF UNIX}
+      Check('executable runtime ' + Scenario, fpChmod(PChar(Item.Runtime), &700) = 0);
+      {$ENDIF}
+    End;
+  Try
+    Check('save runtime ' + Scenario, Store.Save);
+    For Mode := Low(TAssistantMode) To High(TAssistantMode) Do
+      Begin
+        Expected := Supported And (Mode In [amPlan, amDocument, amBuild]);
+        Instructions := CodexDeveloperInstructions(Mode);
+        Catalogue := BuildAssistantToolsJsonForMode(Mode);
+        Check(Scenario + ' image policy in ' + GetEnumName(TypeInfo(TAssistantMode), Ord(Mode)),
+          ((Pos('<image_output>', Instructions) > 0) = Expected) And
+          ((Pos('write_image', Instructions) > 0) = Expected) And
+          ((Pos('write_image', Catalogue) > 0) = Expected) And
+          ((Pos('cannot save generated images', Instructions) > 0) <> Expected));
+      End;
+  Finally
+    If Scenario <> 'affected' Then DeleteFile(Item.Runtime);
+    Item.Runtime := Executable;
+  End;
+End;
+
 Begin
   If ParamStr(1) = '--version' Then
     Begin
-      WriteLn('codex-cli 0.177.4');
+      Case ChangeFileExt(ExtractFileName(ParamStr(0)), '') Of
+        'alpha': WriteLn('codex-cli 0.167.0-alpha.3.2');
+        'unsupported': WriteLn('codex-cli 0.177.5');
+        'missing': Halt;
+      Else
+        WriteLn('codex-cli 0.177.4');
+      End;
       Halt;
     End;
   If (ParamStr(1) = 'features') And (ParamStr(2) = 'list') Then
@@ -346,6 +387,10 @@ Begin
       (Item.ImageModel = '') And (Item.Model = 'codex-model') And (Not AssistantBackendCanDraw('codex')));
     Item.Runtime := ExpandFileName(ParamStr(0));
     Store.ActiveId := Item.Id;
+    CheckCodexModes('alpha', True);
+    CheckCodexModes('unsupported', False);
+    CheckCodexModes('missing', False);
+    CheckCodexModes('affected', True);
     Check('qualified Codex profile saved', Store.Save);
     Check('qualified parent offers PNG in writable modes', AssistantTurnOffersImageOutput(amBuild) And
       AssistantTurnOffersImageOutput(amDocument) And AssistantTurnOffersImageOutput(amPlan));
