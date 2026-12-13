@@ -224,6 +224,10 @@
         <UnitName Value="AssistantToolBroker"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantToolGateway.pas"/>
+        <UnitName Value="AssistantToolGateway"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantIDEWorkspace.pas"/>
         <UnitName Value="AssistantIDEWorkspace"/>
       </Item>

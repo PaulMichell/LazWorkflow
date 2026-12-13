@@ -421,7 +421,7 @@ Procedure TBridgeCallThread.Execute;
 Var
   Images: TMCPToolImages;
 Begin
-  Succeeded := Bridge.Execute(Tool, Arguments, ResultText, ErrorText, Images);
+  Succeeded := Bridge.Execute(Tool, Arguments, NewMonitorConversationId, ResultText, ErrorText, Images);
   Done := True;
 End;
 
@@ -928,7 +928,7 @@ Var
   Images: TMCPToolImages;
 Begin
   Check('a call on the main thread runs at once',
-    Bridge.Execute('read_file', '{"path":"Main.pas"}', ResultText, ErrorText, Images) And
+    Bridge.Execute('read_file', '{"path":"Main.pas"}', NewMonitorConversationId, ResultText, ErrorText, Images) And
     (Pos(BufferText, ResultText) > 0) And (Length(Images) = 0));
 End;
 
@@ -972,7 +972,7 @@ Begin
     Client.Free;
   End;
   Check('a main-thread call after Cancel is refused',
-    Not Bridge.Execute('read_file', '{"path":"Main.pas"}', ResultText, ErrorText, Images) And
+    Not Bridge.Execute('read_file', '{"path":"Main.pas"}', NewMonitorConversationId, ResultText, ErrorText, Images) And
     (ErrorText = MCPRunCancelledText));
 End;
 
@@ -1130,9 +1130,9 @@ Var
   Root, Outside, ResultText, ErrorText: String;
   Deletes, Renames, Adds: Integer;
 Begin
-  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-broker-paths-' + IntToStr(GetProcessID);
+  Root := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-broker-paths-' + IntToStr(GetProcessID);
   ForceDirectories(Root);
-  Outside := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-broker-outside-' + IntToStr(GetProcessID) + '.txt';
+  Outside := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-broker-outside-' + IntToStr(GetProcessID) + '.txt';
   WriteTextFile(Outside, 'outside');
   Check('select the path-tool target', AssistantTarget.SelectFolder(Root, ErrorText));
   Root := AssistantTarget.Root;
@@ -1145,21 +1145,21 @@ Begin
   Bridge.BeginRun(awsProject);
   Deletes := Workspace.DeleteCalls;
   Check('delete outside the target is refused', Not Broker.Execute(Bridge.RunId, 'delete_path',
-    '{"path":"' + Outside + '"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
+    '{"path":"' + StringToJSONString(Outside) + '"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
     (Workspace.DeleteCalls = Deletes) And FileExists(Outside));
   Check('delete inside the target works', Broker.Execute(Bridge.RunId, 'delete_path',
     '{"path":"inside.txt"}', ResultText, ErrorText) And (Workspace.DeleteCalls = Deletes + 1) And
     (Not FileExists(Root + 'inside.txt')));
   Renames := Workspace.RenameCalls;
   Check('rename outside the target is refused', Not Broker.Execute(Bridge.RunId, 'rename_path',
-    '{"path":"' + Outside + '","new_path":"stolen.txt"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
+    '{"path":"' + StringToJSONString(Outside) + '","new_path":"stolen.txt"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
     (Workspace.RenameCalls = Renames) And FileExists(Outside));
   Check('rename inside the target works', Broker.Execute(Bridge.RunId, 'rename_path',
     '{"path":"move-me.txt","new_path":"moved.txt"}', ResultText, ErrorText) And (Workspace.RenameCalls = Renames + 1) And
     (Not FileExists(Root + 'move-me.txt')) And FileExists(Root + 'moved.txt'));
   Adds := Workspace.AddUnitCalls;
   Check('add-unit outside the target is refused', Not Broker.Execute(Bridge.RunId, 'add_unit_to_project',
-    '{"path":"' + Outside + '"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
+    '{"path":"' + StringToJSONString(Outside) + '"}', ResultText, ErrorText) And (Pos('outside', ErrorText) > 0) And
     (Workspace.AddUnitCalls = Adds));
   Check('add-unit inside the target works', Broker.Execute(Bridge.RunId, 'add_unit_to_project',
     '{"path":"UnitOne.pas","add_to_uses":true}', ResultText, ErrorText) And (Workspace.AddUnitCalls = Adds + 1) And
@@ -1229,9 +1229,9 @@ Begin
   Bridge.BeginRun(awsProject);
   Check('a project run lists read_image', Pos('"read_image"', Bridge.ToolsJSON) > 0);
 
-  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-broker-image-' + IntToStr(GetProcessID);
+  Root := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-broker-image-' + IntToStr(GetProcessID);
   ForceDirectories(Root);
-  Outside := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-broker-image-outside-' + IntToStr(GetProcessID) + '.png';
+  Outside := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-broker-image-outside-' + IntToStr(GetProcessID) + '.png';
   Check('select the read_image target', AssistantTarget.SelectFolder(Root, ErrorText));
   Root := AssistantTarget.Root;
   WritePng(Root + 'dot.png', 4, 3);
@@ -1281,7 +1281,7 @@ Begin
     (Height <= AssistantImageUploadMaxSide));
   Check('the returned copy is at most 4 MiB', Length(DecodeStringBase64(Images[0].Data)) <= AssistantImageUploadMaxBytes);
 
-  Check('the bridge hands the picture back', Bridge.Execute('read_image', '{"path":"dot.png"}', ResultText,
+  Check('the bridge hands the picture back', Bridge.Execute('read_image', '{"path":"dot.png"}', NewMonitorConversationId, ResultText,
     ErrorText, Images) And (Length(Images) = 1) And (Images[0].MimeType = 'image/png'));
   Bridge.BeginRun(awsReadOnly);
   Check('a new run forgets the last run''s pictures', Broker.ReadImagesJson(ResultText) = '');
@@ -1297,7 +1297,7 @@ Var
   Root, PlanPath, ResultText, ErrorText, Section: String;
   Args: TJSONObject;
 Begin
-  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-broker-section-' + IntToStr(GetProcessID) + PathDelim;
+  Root := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-broker-section-' + IntToStr(GetProcessID) + PathDelim;
   ForceDirectories(Root + 'Documents');
   PlanPath := Root + 'Documents' + PathDelim + 'Plan.md';
   WriteTextFile(PlanPath,
@@ -1389,7 +1389,7 @@ Var
   Launches: Integer;
   Stale: Boolean;
 Begin
-  Root := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-only-' + IntToStr(GetProcessID);
+  Root := IncludeTrailingPathDelimiter(ExpandFileName('Temporary')) + 'laz-only-' + IntToStr(GetProcessID);
   ForceDirectories(IncludeTrailingPathDelimiter(Root) + 'Tests');
   WriteTextFile(IncludeTrailingPathDelimiter(Root) + 'Tests' + PathDelim + 'GoodTest.lpr', 'program GoodTest;');
   WriteTextFile(IncludeTrailingPathDelimiter(Root) + 'Tests' + PathDelim + 'OtherTest.lpr', 'program OtherTest;');
@@ -1414,7 +1414,7 @@ Begin
   Workspace.LastCommand := '';
   Workspace.LastOptions := '';
   Bridge.BeginRun(awsProject);
-  Check('valid names are passed as only pairs', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('valid names are passed as only pairs', Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['GoodTest', 'OtherTest']), ResultText, ErrorText) And (Workspace.LaunchCount = 1));
   Command := Workspace.LastCommand;
   Check('only pairs follow the configured arguments', (ArgumentCount(Command) = 9) And
@@ -1426,37 +1426,37 @@ Begin
     DirectoryExists(ArgumentAt(Command, 8)));
   Check('the project Temporary folder ignores its own contents',
     FileExists(IncludeTrailingPathDelimiter(Root) + 'Temporary' + PathDelim + '.gitignore'));
-  Check('a name with a space is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a name with a space is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['Good Test']), ResultText, ErrorText) And (Workspace.LaunchCount = 1));
-  Check('a name with a slash is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a name with a slash is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['Good/Test']), ResultText, ErrorText) And (Workspace.LaunchCount = 1));
-  Check('a name with a quote is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a name with a quote is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['Good"Test']), ResultText, ErrorText) And (Workspace.LaunchCount = 1));
-  Check('a name with no lpr file is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a name with no lpr file is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['MissingTest']), ResultText, ErrorText) And (Workspace.LaunchCount = 1));
-  Check('without only the command is unchanged', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('without only the command is unchanged', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1"}', ResultText, ErrorText) And (Workspace.LastCommand = Workspace.BaseCommand));
   Launches := Workspace.LaunchCount;
-  Check('defines are passed as --define', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('defines are passed as --define', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","defines":["DEBUG"]}', ResultText, ErrorText) And (Workspace.LaunchCount = Launches + 1));
   Command := Workspace.LastCommand;
   Check('define arguments follow the configured arguments', (ArgumentCount(Command) = 7) And
     (ArgumentAt(Command, 3) = '--define') And (ArgumentAt(Command, 4) = 'DEBUG') And (ArgumentAt(Command, 5) = '--output-dir') And
     (Pos(IncludeTrailingPathDelimiter(Root) + 'Temporary' + PathDelim, ArgumentAt(Command, 6)) = 1));
   DefineDir := ArgumentAt(Command, 6);
-  Check('heaptrc is passed with only', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('heaptrc is passed with only', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"memory_check":"heaptrc"}', ResultText, ErrorText) And
     (Workspace.LaunchCount = Launches + 2));
   Command := Workspace.LastCommand;
   Check('heaptrc follows the only pair', (ArgumentCount(Command) = 8) And (ArgumentAt(Command, 3) = '--only') And
     (ArgumentAt(Command, 4) = 'GoodTest') And (ArgumentAt(Command, 5) = '--heaptrc') And (ArgumentAt(Command, 6) = '--output-dir'));
   HeapDir := ArgumentAt(Command, 7);
-  Check('valgrind with the same only uses another output directory', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('valgrind with the same only uses another output directory', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"memory_check":"valgrind"}', ResultText, ErrorText));
   ValDir := OutputDirectory(Workspace.LastCommand);
   Check('memory-check modes do not share an output directory', (HeapDir <> ValDir) And (Pos('-heaptrc-', HeapDir) > 0) And
     (Pos('-valgrind-', ValDir) > 0) And DirectoryExists(HeapDir) And DirectoryExists(ValDir));
-  Check('gui with only is passed as --gui', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('gui with only is passed as --gui', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"gui":true}', ResultText, ErrorText) And
     (Workspace.LaunchCount = Launches + 4));
   Command := Workspace.LastCommand;
@@ -1464,70 +1464,70 @@ Begin
     (ArgumentAt(Command, 4) = 'GoodTest') And (ArgumentAt(Command, 5) = '--gui') And (ArgumentAt(Command, 6) = '--output-dir'));
   GuiOnlyDir := ArgumentAt(Command, 7);
   Check('a gui run uses its own output directory', (Pos('-gui-', GuiOnlyDir) > 0) And DirectoryExists(GuiOnlyDir));
-  Check('gui alone is passed', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('gui alone is passed', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","gui":true}', ResultText, ErrorText) And (ArgumentCount(Workspace.LastCommand) = 6) And
     (ArgumentAt(Workspace.LastCommand, 3) = '--gui'));
   GuiDir := OutputDirectory(Workspace.LastCommand);
-  Check('gui false leaves the command unchanged', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('gui false leaves the command unchanged', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","gui":false}', ResultText, ErrorText) And (Workspace.LastCommand = Workspace.BaseCommand));
   Launches := Workspace.LaunchCount;
-  Check('gui with a memory check is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('gui with a memory check is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"memory_check":"heaptrc","gui":true}', ResultText, ErrorText) And
     (Pos('gui cannot be used with memory_check heaptrc', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
-  Check('a non-boolean gui is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a non-boolean gui is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","gui":"yes"}', ResultText, ErrorText) And
     (Pos('gui must be true or false', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
-  Check('a define with only is passed', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a define with only is passed', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"defines":["DEBUG"]}', ResultText, ErrorText));
   DebugDir := OutputDirectory(Workspace.LastCommand);
-  Check('another define with the same only uses another output directory', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('another define with the same only uses another output directory', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"defines":["TRACE"]}', ResultText, ErrorText));
   TraceDir := OutputDirectory(Workspace.LastCommand);
   Check('define sets do not share an output directory', (DebugDir <> TraceDir) And (Pos('-dDEBUG-', DebugDir) > 0) And
     (Pos('-dTRACE-', TraceDir) > 0));
-  Check('the same options stay current', Broker.Execute(Bridge.RunId, 'test_status', '{"job_id":"test-job"}',
+  Check('the same options stay current', Broker.Execute(Bridge.RunId, 'run_tests', '{"job_id":"test-job"}',
     ResultText, ErrorText) And JsonBoolean(ResultText, 'stale', Stale) And Not Stale);
   Saved := Workspace.BaseCommand;
   Workspace.BaseCommand := WithExtraArgument(Saved, '--marker');
-  Check('reapplying options after a command change is stale', Broker.Execute(Bridge.RunId, 'test_status',
+  Check('reapplying options after a command change is stale', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"job_id":"test-job"}', ResultText, ErrorText) And JsonBoolean(ResultText, 'stale', Stale) And Stale);
   Workspace.BaseCommand := Saved;
   Launches := Workspace.LaunchCount;
-  Check('valgrind without only is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('valgrind without only is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","memory_check":"valgrind"}', ResultText, ErrorText) And
     (Pos('needs at least one only name', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
-  Check('a bad define name is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('a bad define name is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","defines":["bad-name"]}', ResultText, ErrorText) And
     (Pos('Define name must match', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
-  Check('more than 8 defines are refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('more than 8 defines are refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","defines":["A","B","C","D","E","F","G","H","I"]}', ResultText, ErrorText) And
     (Pos('at most 8', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
-  Check('an unknown memory check is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('an unknown memory check is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","memory_check":"asan"}', ResultText, ErrorText) And
     (Pos('memory_check must be', ErrorText) > 0) And (Workspace.LaunchCount = Launches));
   Workspace.BaseCommand := CommandWithScript(Root, 'echo');
-  Check('only on another command is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('only on another command is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     OnlyRequest(['GoodTest']), ResultText, ErrorText) And
     (Pos('applies only when the configured command is Tests/RunAssistantTests.pas', ErrorText) > 0) And
     (Workspace.LaunchCount = Launches));
-  Check('defines on another command are refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('defines on another command are refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","defines":["DEBUG"]}', ResultText, ErrorText) And
     (Pos('applies only when the configured command is Tests/RunAssistantTests.pas', ErrorText) > 0) And
     (Workspace.LaunchCount = Launches));
-  Check('heaptrc on another command is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('heaptrc on another command is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":["GoodTest"],"memory_check":"heaptrc"}', ResultText, ErrorText) And
     (Pos('applies only when the configured command is Tests/RunAssistantTests.pas', ErrorText) > 0) And
     (Workspace.LaunchCount = Launches));
-  Check('gui on another command is refused', Not Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('gui on another command is refused', Not Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","gui":true}', ResultText, ErrorText) And
     (Pos('gui applies only when the configured command is Tests/RunAssistantTests.pas', ErrorText) > 0) And
     (Workspace.LaunchCount = Launches));
   Workspace.BaseCommand := Saved;
-  Check('memory_check none leaves the command unchanged', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('memory_check none leaves the command unchanged', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","memory_check":"none"}', ResultText, ErrorText) And (Workspace.LastCommand = Workspace.BaseCommand));
-  Check('empty defines leave the command unchanged', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('empty defines leave the command unchanged', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","defines":[]}', ResultText, ErrorText) And (Workspace.LastCommand = Workspace.BaseCommand));
-  Check('an empty only list leaves the command unchanged', Broker.Execute(Bridge.RunId, 'start_tests',
+  Check('an empty only list leaves the command unchanged', Broker.Execute(Bridge.RunId, 'run_tests',
     '{"build_job_id":"job-1","only":[]}', ResultText, ErrorText) And (Workspace.LastCommand = Workspace.BaseCommand));
   RemoveDir(DefineDir);
   RemoveDir(HeapDir);
@@ -1615,12 +1615,12 @@ Begin
   Bridge.BeginRun(awsReadOnly);
   Check('a read run hides todo_write', Pos('todo_write', Bridge.ToolsJSON) = 0);
   Check('a read run refuses todo_write',
-    Not Bridge.Execute('todo_write', Two, ResultText, ErrorText, Images) And
+    Not Bridge.Execute('todo_write', Two, NewMonitorConversationId, ResultText, ErrorText, Images) And
     (ErrorText = 'todo_write requires Plan or Build mode.'));
   Bridge.BeginRun(awsMarkdown, amDocument);
   Check('a Document run hides todo_write', Pos('todo_write', Bridge.ToolsJSON) = 0);
   Check('a Document run refuses todo_write',
-    Not Bridge.Execute('todo_write', Two, ResultText, ErrorText, Images) And
+    Not Bridge.Execute('todo_write', Two, NewMonitorConversationId, ResultText, ErrorText, Images) And
     (ErrorText = 'todo_write requires Plan or Build mode.'));
   Bridge.BeginRun(awsMarkdown, amPlan);
   Check('a Plan run lists todo_write', Pos('"todo_write"', Bridge.ToolsJSON) > 0);
@@ -1629,16 +1629,16 @@ Begin
     (Pos('"todo_write"', Bridge.ToolsJSON) > 0) And
     (Pos('"enum":["pending","in_progress","completed","cancelled"]', Bridge.ToolsJSON) > 0));
   Check('todo_write returns the whole list',
-    Bridge.Execute('todo_write', Two, ResultText, ErrorText, Images) And
+    Bridge.Execute('todo_write', Two, NewMonitorConversationId, ResultText, ErrorText, Images) And
     (Pos('- [>] read: Read the unit (in_progress)', ResultText) > 0) And
     (Pos('- [ ] fix: Fix the call (pending)', ResultText) > 0));
   Check('a merge updates one item by id and keeps the other',
-    Bridge.Execute('todo_write', '{"merge":true,"todos":[{"id":"read","status":"completed"}]}',
+    Bridge.Execute('todo_write', '{"merge":true,"todos":[{"id":"read","status":"completed"}]}', NewMonitorConversationId,
     ResultText, ErrorText, Images) And
     (Pos('- [x] read: Read the unit (completed)', ResultText) > 0) And
     (Pos('- [ ] fix: Fix the call (pending)', ResultText) > 0));
   Check('todo_write without todos is refused',
-    Not Bridge.Execute('todo_write', '{}', ResultText, ErrorText, Images) And
+    Not Bridge.Execute('todo_write', '{}', NewMonitorConversationId, ResultText, ErrorText, Images) And
     (ErrorText = 'todo_write requires a todos array.'));
   Check('the list is the one Grok''s todo_write keeps', WorkflowAssistantHarness.TodoCount = 2);
   Bridge.BeginRun(awsProject);
@@ -1660,7 +1660,7 @@ Begin
     Bridge.BeginRun(awsReadOnly);
     Check('a read run hides run_command', Pos('run_command', Bridge.ToolsJSON) = 0);
     Check('a read run refuses run_command',
-      Not Bridge.Execute('run_command', Echo, ResultText, ErrorText, Images) And
+      Not Bridge.Execute('run_command', Echo, NewMonitorConversationId, ResultText, ErrorText, Images) And
       (ErrorText = 'Running a command requires Build mode.'));
     Bridge.BeginRun(awsMarkdown);
     Check('a Markdown run hides run_command', Pos('run_command', Bridge.ToolsJSON) = 0);
@@ -1675,17 +1675,17 @@ Begin
     Broker.OnApproval := @Workspace.ApproveReplace;
     Workspace.DoneAfterPolls := 3;
     Check('a main-thread run_command returns the started job',
-      Bridge.Execute('run_command', Echo, ResultText, ErrorText, Images) And
+      Bridge.Execute('run_command', Echo, NewMonitorConversationId, ResultText, ErrorText, Images) And
       (Pos('"job_id":"job-1"', ResultText) > 0));
     Check('the approval names the checked command and its ceiling',
       (Workspace.ApprovedTool = 'run_command') And (Workspace.ApprovedPath = '') And
       (Pos('"checked":', Workspace.ApprovedNew) > 0) And
       (Pos('"max":' + IntToStr(BrokerCommandMaxSeconds), Workspace.ApprovedNew) > 0));
     Check('a refused check starts nothing',
-      Not Bridge.Execute('run_command', '{"program":"refuse"}', ResultText, ErrorText, Images) And
+      Not Bridge.Execute('run_command', '{"program":"refuse"}', NewMonitorConversationId, ResultText, ErrorText, Images) And
       (ErrorText = 'Refused by the check.') And (Workspace.CommandStarts = 1));
     Check('command_status needs a job_id',
-      Not Bridge.Execute('command_status', '{}', ResultText, ErrorText, Images) And
+      Not Bridge.Execute('command_status', '{}', NewMonitorConversationId, ResultText, ErrorText, Images) And
       (ErrorText = 'job_id must be a nonempty string.'));
 
     Call := TBridgeCallThread.Create('run_command', Echo);
@@ -1748,24 +1748,24 @@ Begin
   Try
     Arguments.Add('hello');
     Arguments.Add('world');
-    Job := StartAssistantCommand('/bin/echo', GetTempDir(False), Arguments, 10000);
+    Job := StartAssistantCommand(ExpandFileName(ParamStr(0)), ExpandFileName('Temporary'), Arguments, 10000);
     Value := WaitForJob(Job);
     Status := AssistantCommandStatusJSON(Value);
     Check('a command job finishes', Value.Done And (Value.Kind = 'command'));
     Check('a command job reports it exited with code 0',
       (JsonPath(Status, 'outcome') = 'exited') And (JsonPath(Status, 'exit_code') = '0'));
     Check('a command job returns its output', Pos('hello world', JsonPath(Status, 'output')) > 0);
-    Check('a command job names the program', JsonPath(Status, 'command.executable') = '/bin/echo');
+    Check('a command job names the program', JsonPath(Status, 'command.executable') = ExpandFileName(ParamStr(0)));
 
     Arguments.Clear;
     Arguments.Add('5');
-    Job := StartAssistantCommand('/bin/sleep', GetTempDir(False), Arguments, 200);
+    Job := StartAssistantCommand(ExpandFileName(ParamStr(0)), ExpandFileName('Temporary'), Arguments, 200);
     Value := WaitForJob(Job);
     Status := AssistantCommandStatusJSON(Value);
     Check('a command past its timeout fails as timed out',
       Value.Done And (JsonPath(Status, 'outcome') = 'failed') And (JsonPath(Status, 'error') = 'The command timed out.'));
 
-    Job := StartAssistantCommand('/bin/sleep', GetTempDir(False), Arguments, 10000);
+    Job := StartAssistantCommand(ExpandFileName(ParamStr(0)), ExpandFileName('Temporary'), Arguments, 10000);
     Sleep(100);
     Job.Cancel;
     Value := WaitForJob(Job);
@@ -1779,6 +1779,17 @@ Begin
 End;
 
 Begin
+  { Reuse this executable for portable output, timeout and cancellation fixtures. }
+  If ParamStr(1) = 'hello' Then
+    Begin
+      WriteLn(ParamStr(1), ' ', ParamStr(2));
+      Exit;
+    End;
+  If ParamStr(1) = '5' Then
+    Begin
+      Sleep(5000);
+      Exit;
+    End;
   Workspace := TMemoryWorkspace.Create;
   Broker := TAssistantToolBroker.Create(Workspace);
   Bridge := TMCPBrokerBridge.Create(Broker);

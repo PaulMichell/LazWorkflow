@@ -16,7 +16,7 @@ Unit AssistantTools;
 Interface
 
 Uses
-  Classes, SysUtils, AssistantConversation, AssistantImages, AssistantGeneratedImage;
+  Classes, SysUtils, AssistantConversation, AssistantImages, AssistantGeneratedImage, AssistantToolGateway;
 
 Const
   AssistantToolMaxReadChars = 48000;
@@ -54,7 +54,7 @@ Function ExecuteAssistantToolForMode(Const ToolName, ArgumentsJson, ToolId: Stri
   Out ResultText: String; Out ErrorText: String): Boolean;
 Function ExecuteAssistantToolForMode(Const ToolName, ArgumentsJson, ToolId: String; Mode: TAssistantMode;
   Out ResultText: String; Out ErrorText: String; Out ImageRefs: TAssistantImageRefArray;
-  SkipApproval: Boolean = False): Boolean;
+  SkipApproval: Boolean = False; Const Gateway: IAssistantToolGateway = Nil): Boolean;
 /// Resolves and checks the final raster destination before approval or generation.
 Function ResolveImageDestination(Const Path: String; Overwrite: Boolean; Out Resolved, Relative, ErrorText: String): Boolean;
 Function SaveGeneratedImage(Const Destination: String; Overwrite: Boolean; Const Image: TAssistantGeneratedImage;
@@ -4402,7 +4402,7 @@ End;
 
 Function ExecuteAssistantToolForMode(Const ToolName, ArgumentsJson, ToolId: String; Mode: TAssistantMode;
   Out ResultText: String; Out ErrorText: String; Out ImageRefs: TAssistantImageRefArray;
-  SkipApproval: Boolean = False): Boolean;
+  SkipApproval: Boolean = False; Const Gateway: IAssistantToolGateway = Nil): Boolean;
 Var
   Name, TargetIdentity: String;
   OnIde: Boolean;
@@ -4416,6 +4416,11 @@ Begin
     Inc(GIdeToolDepth);
   Try
     Name := LowerCase(Trim(ToolName));
+    If Assigned(Gateway) Then
+      Begin
+        If Not Gateway.Check(Gateway.RunId, AssistantTarget.Identity, ErrorText) Then Exit;
+        Mode := Gateway.Mode;
+      End;
     GAssistantToolMode := Mode;
     If Not AssistantToolPreflight(ToolName, ArgumentsJson, Mode, ErrorText) Then Exit;
     TargetIdentity := AssistantTarget.Identity;
@@ -4426,6 +4431,16 @@ Begin
       Begin
         ErrorText := 'Assistant target changed during approval.';
         Exit;
+      End;
+    If Assigned(Gateway) Then
+      Begin
+        If Not Gateway.Check(Gateway.RunId, AssistantTarget.Identity, ErrorText) Then Exit;
+        If ToolsShouldStop Then
+          Begin
+            ErrorText := 'Cancelled.';
+            Exit;
+          End;
+        GAssistantToolMode := Gateway.Mode;
       End;
     { Repeat the package check after Ask. A switch during the dialog must not write. }
     If Not AssistantPackageTargetAllows(ToolName, ArgumentsJson, ErrorText) Then Exit;

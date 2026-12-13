@@ -208,11 +208,15 @@ Begin
 End;
 
 { A tools/call answered through the listener, with the main thread serving the queue. }
+Var
+  NextRequestId: Integer = 100;
+
 Function Call(Const Tool, Arguments: String; WaitMs: QWord; Out Status: Integer): String;
 Var
   Client: TClientThread;
 Begin
-  Client := TClientThread.Create(Listener.URL, Listener.Token, CallBody(5, Tool, Arguments));
+  Inc(NextRequestId);
+  Client := TClientThread.Create(Listener.URL, Listener.Token, CallBody(NextRequestId, Tool, Arguments));
   Try
     PumpUntilDone(Client, WaitMs);
     Status := Client.Status;
@@ -323,7 +327,8 @@ Begin
   Check('tools/list is answered while the approval is open', Approver.ListedDuringHold);
   Check('another tool call runs while the approval is open', Approver.ReadDuringHold);
   Check('the held call is still answered with 200', Status = 200);
-  Check('the held call completes', (Pos('isError: ', Error) = 0) And (Pos('bufferUpdated', Error) > 0));
+  Check('the held call completes', (Pos('isError: ', Error) = 0) And (Pos('"saved":false', Error) > 0) And
+    (Pos('"revision":"', Error) > 0));
   Check('the approved edit reaches the buffer', (Workspace.Text = ApprovedText) And (Workspace.Replaces = 1));
 End;
 

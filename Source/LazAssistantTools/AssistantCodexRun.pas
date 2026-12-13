@@ -13,7 +13,7 @@ Unit AssistantCodexRun;
 Interface
 
 Uses
-  Classes, SysUtils, AssistantCodexClient, AssistantConversation, AssistantCodexContext, AssistantEvents, AssistantGeneratedImage;
+  Classes, SysUtils, AssistantCodexClient, AssistantConversation, AssistantCodexContext, AssistantEvents, AssistantGeneratedImage, AssistantToolGateway;
 
 Type
   TCodexImageReservation = Record
@@ -41,6 +41,7 @@ Type
     FLock: TRTLCriticalSection;
     FExecutable, FCwd, FModel, FPrompt, FToolsJson, FRunId, FProfile, FEffort, FDeveloperInstructions: String;
     FProjectRoot, FAttachments, FSteerInput, FToolAttachments, FLastSteerError: String;
+    Gateway: IAssistantToolGateway;
     FMode: TAssistantMode;
     FSnapshot: TCodexRunSnapshot;
     FEvents: TAssistantEventLog;
@@ -78,7 +79,7 @@ Type
     Function IdentityMatches(Const Binding: TCodexThreadBinding): Boolean;
     { One-shot. True when this turn's output is final and the client is still parked. }
     Function TakeSettledTurn: Boolean;
-    Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String): Boolean;
+    Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String = ''): Boolean;
     { The runtime refused turn/start before a turn id existed and this turn ran no tool. }
     Function ContinuationRejectedBeforeStart: Boolean;
     Function Steer(Const Text: String): Boolean; Overload;
@@ -136,6 +137,7 @@ Begin
   FEffort := Effort;
   FDeveloperInstructions := DeveloperInstructions;
   FMode := Mode;
+  Gateway := NewToolGateway(RunId, AssistantTarget.Identity, ToolsJson, Mode, AssistantWriteScopeForMode(Mode));
   FProjectRoot := ProjectRoot;
   FAttachments := AttachmentsJson;
   FSnapshot.State := crsConnecting;
@@ -167,6 +169,7 @@ End;
 Procedure TAssistantCodexRun.Cancel;
 Begin
   InterlockedExchange(FCancelled, 1);
+  If Assigned(Gateway) Then Gateway.Revoke;
 End;
 
 Function TAssistantCodexRun.Cancelled: Boolean;
@@ -228,13 +231,17 @@ Begin
   End;
 End;
 
-Function TAssistantCodexRun.BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String): Boolean;
+Function TAssistantCodexRun.BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String = ''): Boolean;
 Begin
   EnterCriticalSection(FLock);
   Try
     Result := FKeepSession And FParked And (Not Cancelled) And (Not FSnapshot.Done) And (Not FNextTurnReady);
     If Result Then
       Begin
+        Gateway.Revoke;
+        FRunId := NextRunId;
+        If FRunId = '' Then FRunId := NewMonitorConversationId;
+        Gateway := NewToolGateway(FRunId, AssistantTarget.Identity, FToolsJson, FMode, AssistantWriteScopeForMode(FMode));
         FQueuedPrompt := Prompt;
         FQueuedAttachments := AttachmentsJson;
         FQueuedEvents := EventsFile;
@@ -692,7 +699,8 @@ Begin
       with approval skipped so the dialog is not shown twice. }
     TargetIdentity := AssistantTarget.Identity;
     ApprovalSummary := CodexToolApprovalSummary(Tool.Arguments);
-    If Not AssistantToolPreflight(Tool.Tool, Tool.Arguments, FMode, ErrorText) Then
+    If Not Gateway.Submit(FRunId, Tool.CallId, Tool.Tool, Tool.Arguments, TargetIdentity, ErrorText) Or
+      Not AssistantToolPreflight(Tool.Tool, Tool.Arguments, Gateway.Mode, ErrorText) Then
       Begin
         OK := False;
         Text := ErrorText;
@@ -706,7 +714,7 @@ Begin
         OK := False;
         Text := ErrorText;
       End
-    Else If AssistantTarget.Identity <> TargetIdentity Then
+    Else If Cancelled Or Not Gateway.Check(FRunId, AssistantTarget.Identity, ErrorText) Then
       Begin
         OK := False;
         ErrorText := 'Assistant target changed during approval.';
@@ -735,7 +743,7 @@ Begin
       End
     Else
       Begin
-        OK := ExecuteAssistantToolForMode(Tool.Tool, Tool.Arguments, Tool.CallId, FMode, Text, ErrorText, ImageRefs, True);
+        OK := ExecuteAssistantToolForMode(Tool.Tool, Tool.Arguments, Tool.CallId, Gateway.Mode, Text, ErrorText, ImageRefs, True, Gateway);
         If Not OK Then Text := ErrorText;
       End;
     Attachments := '';

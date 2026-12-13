@@ -32,11 +32,11 @@ Type
     Cancelled: Boolean;
     Function GetPendingCount: Integer;
     { Queues one broker call to the IDE thread and waits for it, or for Cancel. Not on the IDE thread. }
-    Function QueueCall(Const Tool, Arguments, CallId: String; Out ResultText, ErrorText: String;
+    Function QueueCall(Const ExpectedRun, Tool, Arguments, CallId: String; Out ResultText, ErrorText: String;
       Out Images: TMCPToolImages): Boolean;
     { run_command over MCP: starts the job on the IDE thread, then waits here, off the IDE thread, polling
       command_status until the program ends, so the call returns its output as Grok's run_command does. }
-    Function RunCommandToEnd(Const Arguments, CallId: String; Out ResultText, ErrorText: String): Boolean;
+    Function RunCommandToEnd(Const ExpectedRun, Arguments, CallId: String; Out ResultText, ErrorText: String): Boolean;
   Public
     { The broker is borrowed and must outlive the bridge. Create, BeginRun, Cancel and ToolsJSON run on the IDE thread. }
     Constructor Create(ToolBroker: TAssistantToolBroker);
@@ -245,12 +245,7 @@ Begin
     CallError := '';
     CallImages := Nil;
     Try
-      Broker.ApprovalCallId := CallId;
-      Try
-        CallSucceeded := Broker.Execute(RunId, Tool, Arguments, CallResult, CallError, CallImages);
-      Finally
-        Broker.ApprovalCallId := '';
-      End;
+      CallSucceeded := Broker.ExecuteCall(RunId, CallId, Tool, Arguments, CallResult, CallError, CallImages);
     Except
       On E: Exception Do
         Begin
@@ -376,36 +371,24 @@ Begin
   ResultText := '';
   ErrorText := '';
   Images := Nil;
-  If GetCurrentThreadId = MainThreadID Then
-    Begin
-      EnterCriticalSection(Lock);
-      Try
-        CallRunId := FRunId;
-        If Cancelled Then
-          CallRunId := '';
-      Finally
-        LeaveCriticalSection(Lock);
-      End;
-      If CallRunId = '' Then
-        ErrorText := MCPRunCancelledText
-      Else
-        Begin
-          FBroker.ApprovalCallId := CallId;
-          Try
-            Result := FBroker.Execute(CallRunId, Tool, Arguments, ResultText, ErrorText, Images);
-          Finally
-            FBroker.ApprovalCallId := '';
-          End;
-        End;
-      Exit;
-    End;
-  If Tool = 'run_command' Then
-    Result := RunCommandToEnd(Arguments, CallId, ResultText, ErrorText)
+  EnterCriticalSection(Lock);
+  Try
+    CallRunId := FRunId;
+    If Cancelled Then CallRunId := '';
+  Finally
+    LeaveCriticalSection(Lock);
+  End;
+  If CallRunId = '' Then
+    ErrorText := MCPRunCancelledText
+  Else If GetCurrentThreadId = MainThreadID Then
+    Result := FBroker.ExecuteCall(CallRunId, CallId, Tool, Arguments, ResultText, ErrorText, Images)
+  Else If Tool = 'run_command' Then
+    Result := RunCommandToEnd(CallRunId, Arguments, CallId, ResultText, ErrorText)
   Else
-    Result := QueueCall(Tool, Arguments, CallId, ResultText, ErrorText, Images);
+    Result := QueueCall(CallRunId, Tool, Arguments, CallId, ResultText, ErrorText, Images);
 End;
 
-Function TMCPBrokerBridge.RunCommandToEnd(Const Arguments, CallId: String; Out ResultText, ErrorText: String): Boolean;
+Function TMCPBrokerBridge.RunCommandToEnd(Const ExpectedRun, Arguments, CallId: String; Out ResultText, ErrorText: String): Boolean;
 Const
   PollMs = 250;
 Var
@@ -414,7 +397,7 @@ Var
   Data: TJSONData;
   Done: Boolean;
 Begin
-  Result := QueueCall('run_command', Arguments, CallId, Started, ErrorText, Images);
+  Result := QueueCall(ExpectedRun, 'run_command', Arguments, CallId, Started, ErrorText, Images);
   ResultText := Started;
   If Not Result Then
     Exit;
@@ -437,7 +420,7 @@ Begin
   Repeat
     Sleep(PollMs);
     { Cancel ends the run: this call then fails with MCPRunCancelledText, and the broker has stopped the program. }
-    If Not QueueCall('command_status', StatusArguments, CallId, Status, ErrorText, Images) Then
+    If Not QueueCall(ExpectedRun, 'command_status', StatusArguments, NewMonitorConversationId, Status, ErrorText, Images) Then
       Begin
         ResultText := '';
         Result := False;
@@ -459,7 +442,7 @@ Begin
   Result := True;
 End;
 
-Function TMCPBrokerBridge.QueueCall(Const Tool, Arguments, CallId: String; Out ResultText, ErrorText: String;
+Function TMCPBrokerBridge.QueueCall(Const ExpectedRun, Tool, Arguments, CallId: String; Out ResultText, ErrorText: String;
   Out Images: TMCPToolImages): Boolean;
 Var
   Call: TMCPPendingCall;
@@ -470,7 +453,7 @@ Begin
   Images := Nil;
   EnterCriticalSection(Lock);
   Try
-    If Cancelled Then
+    If Cancelled Or (ExpectedRun <> FRunId) Then
       Begin
         ErrorText := MCPRunCancelledText;
         Exit;

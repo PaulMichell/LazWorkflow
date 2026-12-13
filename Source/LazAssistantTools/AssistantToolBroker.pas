@@ -17,7 +17,7 @@ Unit AssistantToolBroker;
 Interface
 
 Uses
-  Classes, SysUtils, fpjson, Contnrs, AssistantChangeSets, AssistantConversation, AssistantImages, AssistantMCPProtocol;
+  Classes, SysUtils, fpjson, Contnrs, AssistantChangeSets, AssistantConversation, AssistantImages, AssistantMCPProtocol, AssistantToolGateway;
 
 Const
   { The longest run_command allowed through the broker. Claude Code waits at most ClaudeMCPToolTimeoutMs (30 minutes)
@@ -105,6 +105,7 @@ Type
   Private
     FAdapter: TAssistantWorkspaceAdapter; { borrowed; broker must be destroyed first }
     FOwner: TThreadID;
+    Gateway: IAssistantToolGateway;
     FRunId, FIdentity: String;
     FCancelled: Boolean;
     FWriteScope: TAssistantWriteScope;
@@ -148,6 +149,7 @@ Type
     /// Stores this run's write scope and conversation mode together. WriteMarkdown and RunGit receive that mode.
     Function BeginRun(WriteScope: TAssistantWriteScope; Mode: TAssistantMode): String; Overload;
     Procedure Cancel;
+    Function ExecuteCall(Const Id, CallId, Tool, Arguments: String; Out Reply, Problem: String; Out Images: TMCPToolImages): Boolean;
     Function Execute(Const RunId, Tool, Arguments: String;
       Out ResultText, ErrorText: String): Boolean; Overload;
     /// Same call, with the pictures a successful read_image returns for the MCP result.
@@ -161,7 +163,7 @@ Type
     Function ToolsJsonForScope(Scope: TAssistantWriteScope): String;
     Property OnApproval: TAssistantToolApproval Read FOnApproval Write FOnApproval;
     { MCP request id for the call currently being approved. Empty outside that call. }
-    Property ApprovalCallId: String Read FApprovalCallId Write FApprovalCallId;
+    Property ApprovalCallId: String Read FApprovalCallId;
     Property RunId: String Read FRunId;
   End;
 
@@ -650,11 +652,13 @@ Begin
   FAdapter.CancelBuild;
   FAdapter.CancelRunCommand;
   FCompileOpen := False;
+  If Assigned(Gateway) Then Gateway.Revoke;
   FRunId := GUIDToString(Id);
   FIdentity := FAdapter.Identity;
   FCancelled := False;
   FWriteScope := WriteScope;
   FMode := Mode;
+  Gateway := NewToolGateway(FRunId, FIdentity, ToolsJson, Mode, WriteScope);
   FRevision := 0;
   SetLength(FSnapshots, 0);
   SetLength(FImages, 0);
@@ -675,6 +679,7 @@ Procedure TAssistantToolBroker.Cancel;
 Begin
   If GetCurrentThreadID <> FOwner Then Raise Exception.Create('Broker requires IDE thread');
   FCancelled := True;
+  If Assigned(Gateway) Then Gateway.Revoke;
   FAdapter.CancelBuild;
   FAdapter.CancelRunCommand;
   SetLength(FSnapshots, 0);
@@ -730,6 +735,11 @@ End;
 Function TAssistantToolBroker.Approve(Const RunId, Tool, Path, OldText, NewText: String; Out ErrorText: String): Boolean;
 Begin
   Result := False;
+  If Not Assigned(FOnApproval) And FAdapter.UsesSharedDispatcher Then
+    Begin
+      ErrorText := 'The IDE tool approval handler is unavailable.';
+      Exit;
+    End;
   If Assigned(FOnApproval) And Not FOnApproval(Tool, Path, OldText, NewText) Then
     Begin
       ErrorText := 'User declined this tool operation.';
@@ -737,7 +747,7 @@ Begin
     End;
   { A modal approval can dispatch IDE events. Revalidate the run before any
     effect; adapters also compare the approved buffer text at mutation time. }
-  If FCancelled Or (FRunId <> RunId) Or (FAdapter.Identity <> FIdentity) Then
+  If FCancelled Or Not Gateway.Check(RunId, FAdapter.Identity, ErrorText) Then
     Begin
       ErrorText := 'Workspace/run changed or was cancelled during approval.';
       Exit;
@@ -1321,6 +1331,28 @@ Begin
         Invalidate;
         ErrorText := 'Editor commit failed; inspect and reread the buffer before retrying: ' + E.Message;
       End;
+  End;
+End;
+
+Function TAssistantToolBroker.ExecuteCall(Const Id, CallId, Tool, Arguments: String; Out Reply, Problem: String; Out Images: TMCPToolImages): Boolean;
+Var
+  Previous: String;
+Begin
+  Reply := '';
+  Images := Nil;
+  Result := False;
+  If (GetCurrentThreadID <> FOwner) Or Not Assigned(Gateway) Then
+    Begin
+      Problem := 'No live IDE tool run on this thread.';
+      Exit;
+    End;
+  If Not Gateway.Submit(Id, CallId, Tool, Arguments, FAdapter.Identity, Problem) Then Exit;
+  Previous := FApprovalCallId;
+  FApprovalCallId := CallId;
+  Try
+    Result := Execute(Id, Tool, Arguments, Reply, Problem, Images);
+  Finally
+    FApprovalCallId := Previous;
   End;
 End;
 

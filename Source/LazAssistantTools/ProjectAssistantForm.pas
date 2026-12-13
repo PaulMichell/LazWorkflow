@@ -3250,9 +3250,9 @@ Begin
       FToolBroker.BeginRun(AssistantWriteScopeForMode(ActiveMode), ActiveMode);
       { A live thread already has earlier pictures. The stored wire is for a replacement thread. }
       If FCodexThreadPrompt <> '' Then
-        Result := FCodexRun.BeginNextTurn(Prompt, '', FTurnEventsFile)
+        Result := FCodexRun.BeginNextTurn(Prompt, '', FTurnEventsFile, FToolBroker.RunId)
       Else
-        Result := FCodexRun.BeginNextTurn(Prompt, FCodexLaunchWire, FTurnEventsFile);
+        Result := FCodexRun.BeginNextTurn(Prompt, FCodexLaunchWire, FTurnEventsFile, FToolBroker.RunId);
       If Result Then
         SetStreamPhase(AssistantPhaseWaiting)
       Else
@@ -3533,7 +3533,7 @@ Begin
         End;
       BeginTurnEventsFile;
       FCodexThreadPrompt := SubmitText;
-      Continued := FCodexRun.BeginNextTurn(SubmitText, CurrentWire, FTurnEventsFile);
+      Continued := FCodexRun.BeginNextTurn(SubmitText, CurrentWire, FTurnEventsFile, FToolBroker.RunId);
       If Not Continued Then
         ReleaseCodexProcess;
     End

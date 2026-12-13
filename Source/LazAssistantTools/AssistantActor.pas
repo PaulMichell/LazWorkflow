@@ -13,11 +13,12 @@ Interface
 
 Uses
   Classes, SysUtils, AssistantProtocol, AssistantSampler, AssistantEvents, AssistantService,
-  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery, AssistantTurnFinish;
+  AssistantConversation, AssistantHttps, AssistantImages, AssistantRecovery, AssistantTurnFinish, AssistantToolGateway;
 
 Type
   TAssistantActor = Class(TThread)
   Private
+    Gateway: IAssistantToolGateway;
     FService: TAssistantService;
     FApiBase: String;
     FAccessToken: String;
@@ -150,7 +151,7 @@ Type
 Implementation
 
 Uses
-  AssistantTools, AssistantSubagents, AssistantAccountUsage,
+  AssistantTools, AssistantSubagents, AssistantAccountUsage, AssistantWorkTarget,
   WorkflowLog, AssistantSessionObserve, StrUtils, fpjson, jsonparser;
 
 Const
@@ -206,6 +207,9 @@ Begin
   InitCriticalSection(FHttpLock);
   InitCriticalSection(FTraceLock);
   FService := Service;
+  If Assigned(Service) Then
+    Gateway := NewToolGateway(NewMonitorConversationId, AssistantTarget.Identity, ToolsJson, Service.ActiveMode,
+      AssistantWriteScopeForMode(Service.ActiveMode));
   FApiBase := ApiBase;
   FAccessToken := AccessToken;
   FModel := Model;
@@ -267,6 +271,7 @@ End;
 
 Procedure TAssistantActor.Cancel;
 Begin
+  If Assigned(Gateway) Then Gateway.Revoke;
   Terminate;
   StoreAssistantApprovalDecision(aadStopped);
   SignalAssistantApprovalWait;
@@ -312,6 +317,7 @@ Begin
   Try
     FOnToken := Nil;
     FOnTrace := Nil;
+    If Assigned(Gateway) Then Gateway.Revoke;
     FService := Nil;
     FServiceDetached := True;
   Finally
@@ -1174,6 +1180,7 @@ Type
     FName: String;
     FArgs: String;
     FToolId: String;
+    Gateway: IAssistantToolGateway;
     FSkipApproval: Boolean;
     FMode: TAssistantMode;
     FOk: Boolean;
@@ -1365,7 +1372,7 @@ Begin
           Try
             Try
               ToolOk := ExecuteAssistantToolForMode(FName, FArgs, FToolId, FMode, ToolResult, ToolError, ImageRefs,
-                FSkipApproval);
+                FSkipApproval, Gateway);
             Except
               On E: Exception Do
                 Begin
@@ -1541,7 +1548,7 @@ Begin
   Svc := LockedService;
   If Not Assigned(Svc) Or (Call.Name = '') Then
     Exit;
-  Mode := Svc.ActiveMode;
+  Mode := Gateway.Mode;
   SubagentSession := Svc.IsSubagentSession;
   { Do not keep Svc across Queue/Sleep — Detach may free the service. }
   Svc := Nil;
@@ -1570,7 +1577,9 @@ Begin
       ErrorText := '';
       ImageRefs := Nil;
       Try
-        If SubagentSession And SameText(Call.Name, 'write_image') Then
+        If Not Gateway.Submit(Gateway.RunId, Call.Id, Call.Name, Call.Arguments, AssistantTarget.Identity, ErrorText) Then
+          Ok := False
+        Else If SubagentSession And SameText(Call.Name, 'write_image') Then
           Begin
             Ok := False;
             ErrorText := 'Unknown tool: write_image';
@@ -1599,6 +1608,7 @@ Begin
               Begin
                 ToolDispatch := TIdeToolDispatch.Create(Call.Name, Call.Arguments, Call.Id, Mode, Self,
                   Handled And RemoteAllowed);
+                ToolDispatch.Gateway := Gateway;
                 { Queue, not Synchronize: Terminate cannot unblock a stuck Synchronize.
                   Handled false leaves this dispatch in place. SkipApproval avoids a second ask. }
                 TThread.Queue(Nil, @ToolDispatch.ExecuteOnMain);
@@ -1631,7 +1641,7 @@ Begin
           End
         Else
           Ok := ExecuteAssistantToolForMode(Call.Name, Call.Arguments, Call.Id, Mode,
-            ResultText, ErrorText, ImageRefs);
+            ResultText, ErrorText, ImageRefs, False, Gateway);
       Except
         On E: Exception Do
           Begin
@@ -1738,7 +1748,7 @@ Var
   Call: TSamplerToolCall;
   Request: TSubagentRequest;
   RunIds, KindNames: Array Of String;
-  Handled: Array Of Boolean;
+  Handled, Admitted: Array Of Boolean;
   StartTicks: Array Of QWord;
   StartTick: QWord;
   ResultText, ErrorText, ParseErr: String;
@@ -1752,10 +1762,12 @@ Begin
   RunIds := Nil;
   KindNames := Nil;
   Handled := Nil;
+  Admitted := Nil;
   StartTicks := Nil;
   SetLength(RunIds, ToIndex - FromIndex + 1);
   SetLength(KindNames, ToIndex - FromIndex + 1);
   SetLength(Handled, ToIndex - FromIndex + 1);
+  SetLength(Admitted, Length(Handled));
   SetLength(StartTicks, ToIndex - FromIndex + 1);
   Remaining := 0;
   For I := FromIndex To ToIndex Do
@@ -1811,7 +1823,12 @@ Begin
           EmitSnapshot(False, AssistantPhaseRunning, True);
           StartTick := GetTickCount64;
           StartTicks[Slot] := StartTick;
-          If Not ParseSpawnSubagentArguments(Call.Arguments, Request, ParseErr) Then
+          { A full slot pool can defer the same accepted call without starting a child. }
+          If Admitted[Slot] Then
+            Admitted[Slot] := Gateway.Check(Gateway.RunId, AssistantTarget.Identity, ParseErr)
+          Else
+            Admitted[Slot] := Gateway.Submit(Gateway.RunId, Call.Id, Call.Name, Call.Arguments, AssistantTarget.Identity, ParseErr);
+          If Not Admitted[Slot] Or Not ParseSpawnSubagentArguments(Call.Arguments, Request, ParseErr) Then
             Begin
               LogEvent(aekSubagentStarted, ParseErr, 'spawn_subagent', Call.Id, False);
               Svc.AddToolResult(Call.Id, 'Error: ' + ParseErr);

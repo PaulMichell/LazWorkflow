@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, SysUtils, AssistantTools, AssistantConfig, AssistantMCPBridge, AssistantCodexClient, AssistantCodexRun,
+  Interfaces, SysUtils, AssistantTools, AssistantToolWire, AssistantConfig, AssistantMCPBridge, AssistantCodexClient, AssistantCodexRun,
   AssistantConversation;
 
 Var
@@ -77,7 +77,8 @@ Begin
   ResetSeen;
   Arguments := '{"path":"Main.pas","old_text":"old line","new_text":"new line"}';
   Summary := MCPApprovalSummary('Main.pas', 'old line', 'new line');
-  Run := TAssistantCodexRun.Create('codex', '', 'model', 'prompt', '[]', 'run', 1000, '', '', '', amBuild);
+  Run := TAssistantCodexRun.Create('codex', '', 'model', 'prompt',
+    OpenAIToolsToCodex(BuildAssistantToolsJsonForMode(amBuild)), 'run', 1000, '', '', '', amBuild);
   Try
     Run.QueueToolForTest('replace_in_file', Arguments);
     Check('codex tool is serviced', Run.ServiceOneTool(Tool, Text, OK));

@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, SysUtils, AssistantTools, AssistantConfig, AssistantCodexClient, AssistantCodexRun, AssistantConversation;
+  Interfaces, SysUtils, AssistantTools, AssistantToolWire, AssistantConfig, AssistantCodexClient, AssistantCodexRun, AssistantConversation;
 
 Const
   MarkdownRefusal =
@@ -59,7 +59,8 @@ Var
   Tool: TCodexToolRequest;
 Begin
   ResetSeen;
-  Run := TAssistantCodexRun.Create('codex', '', 'model', 'prompt', '[]', 'run', 1000, '', '', '', Mode);
+  Run := TAssistantCodexRun.Create('codex', '', 'model', 'prompt',
+    OpenAIToolsToCodex(BuildAssistantToolsJsonForMode(Mode)), 'run', 1000, '', '', '', Mode);
   Try
     Run.QueueToolForTest(ToolName, Arguments);
     Result := Run.ServiceOneTool(Tool, Text, OK);

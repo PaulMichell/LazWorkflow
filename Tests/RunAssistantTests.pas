@@ -35,9 +35,9 @@ Uses
   Classes, SysUtils, Process;
 
 Const
-  CoreTestNames: Array[0..64] Of String = (
+  CoreTestNames: Array[0..65] Of String = (
     'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
-    'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest',
+    'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest', 'AssistantToolGatewayTest',
     'ClaudeCaptureTest', 'AssistantMCPProtocolTest',
     'AssistantMCPListenerTest',
     'AssistantMCPBridgeTest', 'AssistantMCPApprovalTest', 'AssistantApprovalIdTest', 'AssistantCodexGateTest',
@@ -912,9 +912,7 @@ Begin
     Result := 'stops at the Codex check "missing saved executable recovered without changing connection identity", ' +
       'and also fails "a new profile does not inherit image output"'
   Else If TestName = 'AssistantEditorEditsTest' Then
-    Result := 'fails "Plan Markdown edit still needs approval"'
-  Else If TestName = 'AssistantMCPApprovalTest' Then
-    Result := 'fails "the held call completes": still looks for bufferUpdated, which was removed';
+    Result := 'fails "Plan Markdown edit still needs approval"';
 End;
 
 Procedure RunTest(Const TestName: String; TimeoutSec: Integer);

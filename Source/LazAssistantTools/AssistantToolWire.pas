@@ -22,6 +22,8 @@ Function RenderAssistantTool(Const Spec: TAssistantToolSpec; Kind: TAssistantToo
 /// Names in order. Missing names are skipped. Empty is [].
 Function RenderAssistantToolNames(Names: TStrings; Kind: TAssistantToolWireKind; ForBroker: Boolean;
   Const Notes: TAssistantToolRenderNotes): String;
+/// Read the names from a trusted launch catalogue in any supported wire format.
+Procedure ReadAssistantToolNames(Const Catalogue: String; Names: TStrings);
 /// OpenAI function array to Codex dynamicTools. A thin shape change for a caller that already holds that JSON.
 Function OpenAIToolsToCodex(Const CatalogueJson: String): String;
 /// OpenAI function array to Responses tools. Items that are already flat are kept.
@@ -31,6 +33,28 @@ Implementation
 
 Uses
   fpjson, jsonparser, AssistantProtocol;
+
+Procedure ReadAssistantToolNames(Const Catalogue: String; Names: TStrings);
+Var
+  Data, Item: TJSONData;
+  Index: Integer;
+Begin
+  Names.Clear;
+  If Trim(Catalogue) = '' Then Exit;
+  Data := GetJSON(Catalogue);
+  Try
+    If Not (Data Is TJSONArray) Then Exit;
+    For Index := 0 To Data.Count - 1 Do
+      Begin
+        Item := Data.Items[Index];
+        If Not (Item Is TJSONObject) Then Continue;
+        If Assigned(TJSONObject(Item).Find('function')) Then Item := TJSONObject(Item).Find('function');
+        If Item Is TJSONObject Then Names.Add(TJSONObject(Item).Get('name', ''));
+      End;
+  Finally
+    Data.Free;
+  End;
+End;
 
 Function ApplyNotes(Const Text: String; Const Notes: TAssistantToolRenderNotes): String;
 Begin
@@ -66,6 +90,8 @@ Begin
   Name := QuoteJson(Spec.Name);
   Description := QuoteJson(ToolDescription(Spec, ForBroker, Notes));
   Schema := Spec.Schema;
+  If ForBroker And (Spec.Name = 'run_command') And (Notes.CommandMaxSeconds > 0) Then
+    Schema := StringReplace(Schema, '"maximum":3600', '"maximum":' + IntToStr(Notes.CommandMaxSeconds), []);
   If Trim(Schema) = '' Then
     Schema := '{"type":"object","properties":{}}';
   Case Kind Of

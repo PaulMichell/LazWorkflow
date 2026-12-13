@@ -278,7 +278,8 @@ Begin
         Spec.Schema := '{"type":"object","properties":{' +
           '"merge":{"type":"boolean","description":"If true, upsert by id; if false, replace the list (default false)"},' +
           '"todos":{"type":"array","description":"Todo items","items":{"type":"object","properties":{' +
-          '"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}}}}},"required":["todos"]}';
+          '"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string",' +
+    '"enum":["pending","in_progress","completed","cancelled"]}}}}},"required":["todos"]}';
         Spec.Modes := [amPlan, amBuild];
         Spec.Role := brTodo;
   AddBuiltTool(Spec);
@@ -478,7 +479,7 @@ Begin
           '"program":{"type":"string","description":"Program name on PATH, or a path. Example: instantfpc."},' +
           '"arguments":{"type":"array","items":{"type":"string"},"description":"Arguments passed directly, not through a shell."},' +
           '"working_directory":{"type":"string","description":"Optional. Defaults to the project directory and must stay inside it."},' +
-          '"timeout_seconds":{"type":"integer","description":"1 to 3600. Default 600."}},"required":["program"]}';
+          '"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"default":600}},"required":["program"]}';
         Spec.Modes := [amBuild];
         Spec.Role := brCommand;
   AddBuiltTool(Spec);
