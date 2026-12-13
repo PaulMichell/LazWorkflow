@@ -42,7 +42,7 @@ Type
     FExitCode: Integer;
     FWriteSlot: TPipeWriteSlot;
     FName: String;
-    FMaxFrameBytes, FMaxQueueBytes: Integer;
+    FMaxFrameBytes, FMaxQueueBytes, FIncomingAllowance: Integer;
     {$IFDEF WINDOWS}
     FInputHandle: THandle;
     {$ENDIF}
@@ -65,6 +65,8 @@ Type
     Procedure Cancel(Const Reason: String = '');
     Procedure Stop;
     Function Running: Boolean;
+    { Extra space for one encoded image in a response and its receive queue. }
+    Property IncomingAllowance: Integer Read FIncomingAllowance Write FIncomingAllowance;
     Property LastError: String Read FError;
     Property ExitCode: Integer Read FExitCode;
     { The last 4 KB of standard error, for classification. Never shown as it is. }
@@ -266,7 +268,7 @@ Begin
       While (RunEnd <= Length(Bytes)) And (Bytes[RunEnd] <> #10) Do
         Inc(RunEnd);
       Count := RunEnd - RunStart;
-      If FBufferUsed + Count > FMaxFrameBytes Then
+      If FBufferUsed + Count > FMaxFrameBytes + FIncomingAllowance Then
         Begin
           Fail('Oversized incoming ' + FName + ' frame.');
           Exit;
@@ -293,7 +295,7 @@ Begin
       If FBufferUsed > 0 Then
         Begin
           If (FIncoming.Count >= CodexMaxQueueFrames) Or
-            (FBufferUsed > FMaxQueueBytes - FReadBytes) Then
+            (FBufferUsed > FMaxQueueBytes + FIncomingAllowance - FReadBytes) Then
               Begin
                 Fail(FName + ' incoming queue limit exceeded.');
                 Exit;

@@ -139,6 +139,9 @@ Uses
   fpjson, jsonparser, AssistantProtocol, AssistantCodexProfile, AssistantCodexWire, AssistantCodexDiagnostics,
   AssistantToolWire, Base64, LazFileUtils, SafeFileAccess;
 
+Const
+  MaxEncodedImageBytes = 4*((AssistantImageMaxFileBytes+2) Div 3);
+
 Procedure TAssistantCodexClient.CollectImage(Const ItemId, Encoded, SavedPath: String);
 Var
   Raw: RawByteString;
@@ -148,7 +151,7 @@ Begin
   If Encoded <> '' Then
     Begin
       FImageError := 'Invalid or oversized encoded image.';
-      If Length(Encoded) > 4*((AssistantImageMaxFileBytes+2) Div 3) Then Exit;
+      If Length(Encoded) > MaxEncodedImageBytes Then Exit;
       Try
         Raw := DecodeStringBase64(Encoded, True);
       Except
@@ -378,6 +381,7 @@ End;
 Procedure TAssistantCodexClient.Disconnect;
 Begin
   FTransport.Stop;
+  FTransport.IncomingAllowance := 0;
   FHandshake.Close;
   FState := crsDisconnected;
   FThreadId := '';
@@ -567,6 +571,10 @@ Begin
       Begin
         FContextUsage := EmptyCodexContextUsage;
         FThreadId := '';
+        If ImageOffered Then
+          FTransport.IncomingAllowance := MaxEncodedImageBytes
+        Else
+          FTransport.IncomingAllowance := 0;
         FState := crsStartingThread;
       End;
   Finally

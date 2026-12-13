@@ -271,7 +271,13 @@ Begin
             Else If Prompt = 'image-escape' Then ImageEvent('item/completed', '', GetEnvironmentVariable('CODEX_HOME') + PathDelim + 'tiny.png')
             Else If Prompt = 'image-file' Then ImageEvent('item/completed', '', GetEnvironmentVariable('CODEX_HOME') +
               PathDelim + 'generated_images' + PathDelim + 'thread-1' + PathDelim + 'tiny.png')
-            Else If Prompt = 'image-oversize' Then ImageEvent('item/completed', StringOfChar('A', 5*1024*1024), '')
+            Else If Prompt = 'image-large' Then
+              Begin
+                { JSON whitespace takes a valid PNG response beyond both ordinary receive limits. }
+                Write(StringOfChar(' ', 5*1024*1024));
+                ImageEvent('item/completed', TinyPNG, '');
+              End
+            Else If Prompt = 'image-oversize' Then ImageEvent('item/completed', StringOfChar('A', 12*1024*1024), '')
             Else If Prompt = 'image-cancel' Then Continue
             Else ImageEvent('item/completed', TinyPNG, '');
             If Prompt = 'image-duplicate' Then ImageEvent('item/completed', '!!!!', '');
@@ -996,7 +1002,7 @@ Begin
   Deadline := GetTickCount64 + 10000;
   Repeat Client.Pump; Sleep(1);
   Until (Client.State In [crsCompleted, crsFailed, crsWaitingReconnect]) Or (GetTickCount64 >= Deadline);
-  If (CaseName = 'image-duplicate') Or (CaseName = 'image-file') Then
+  If (CaseName = 'image-large') Or (CaseName = 'image-duplicate') Or (CaseName = 'image-file') Then
     Check(CaseName + ' accepts the expected PNG', (Client.State = crsCompleted) And (Client.CompletedImageCall = 'reserve') And
       (Client.GeneratedImage.Mime = 'image/png') And (Client.GeneratedImage.Width = 1) And (Client.GeneratedImageError = ''))
   Else
@@ -1122,6 +1128,7 @@ Begin
     TestImageEvent('image-escape');
     TestImageEvent('image-cancel');
     TestImageEvent('image-declined');
+    TestImageEvent('image-large');
     TestImageEvent('image-oversize');
     VersionEnv := TStringList.Create;
     Try
