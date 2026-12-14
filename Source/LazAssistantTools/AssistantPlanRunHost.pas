@@ -228,7 +228,7 @@ Procedure Seam_BuildTodoListDrawItem(Form: TProjectAssistantForm; Control: TWinC
       pssIncomplete:
         Begin
           Fill := RGBToColor(255, 249, 179);
-          Ink := RGBToColor(81, 70, 0);
+          Ink := RGBToColor(121, 85, 0);
           Border := RGBToColor(184, 165, 0);
         End;
       pssInProgress:
