@@ -159,9 +159,9 @@ Documents/   Plans, the Pascal style guide, and screenshots
 
 ## Status
 
-LazWorkflow is under active development and the packages are at version 0.1. Expect changes to settings and to the
-monitor protocol between versions. The assistant has been used to develop much of this repository, and its plans are
-in the Git history.
+LazWorkflow is under active development and the packages are at minor version 2. LazStyledText remains major 1
+(1.2.0.0) while the others are 0.2.0.0. Expect changes to settings and to the monitor protocol between versions.
+The assistant has been used to develop much of this repository, and its plans are in the Git history.
 
 ## Licence
 
