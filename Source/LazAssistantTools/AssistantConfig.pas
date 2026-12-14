@@ -822,6 +822,7 @@ Begin
   Result := TJSONObject.Create;
   Result.Add('id', Item.Id);
   Result.Add('name', Item.Name);
+  Result.Add('automatic_name', Item.AutomaticName);
   Result.Add('backend', Item.Backend);
   Result.Add('model', Item.Model);
   Result.Add('thinking', Item.ReasoningEffort);
@@ -872,7 +873,10 @@ Var
   Cache: TJSONData;
 Begin
   Item.Id := Obj.Get('id', Item.Id);
-  Item.Name := Obj.Get('name', Item.Name);
+  If Obj.Get('automatic_name', False) Then
+    Item.Name := ''
+  Else
+    Item.Name := Obj.Get('name', '');
   Item.Backend := Obj.Get('backend', Item.Backend);
   Item.Model := Obj.Get('model', '');
   Item.ReasoningEffort := Obj.Get('thinking', '');

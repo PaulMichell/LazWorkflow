@@ -243,7 +243,7 @@ Type
     Function ClaudeEffort: String;
     Procedure FillPlanRunEffort(Const Stored: String);
     Function PlanRunEffortFromCombo: String;
-    Procedure AddKind(Const Backend, DisplayName: String);
+    Procedure AddKind(Const Backend: String);
     Procedure RefreshGrokReasoningChoices(Const PreferredEffort: String);
     Procedure RefreshCompatibleModels;
   Public
@@ -768,7 +768,7 @@ Begin
   If (Not Assigned(Connections)) Or (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then
     Exit;
   Item := Connections[SelectedConnection];
-  If Trim(ConnectionNameEdit.Text) <> '' Then
+  If ConnectionNameEdit.Modified And (Trim(ConnectionNameEdit.Text) <> '') Then
     Item.Name := Trim(ConnectionNameEdit.Text);
   { Capability only. The selected chat model is stored by the kind-specific block below. }
   If Item.Backend = 'codex' Then
@@ -1106,6 +1106,7 @@ Begin
     FLoading := True;
     Try
       ConnectionNameEdit.Text := Item.Name;
+      ConnectionNameEdit.Modified := False;
       ShowConnectionKind(Item.Backend);
       Page := FindAssistantSettingsPage(Item.Backend);
       If Assigned(Page) Then
@@ -1120,7 +1121,7 @@ Begin
   End;
 End;
 
-Procedure TAssistantSettingsForm.AddKind(Const Backend, DisplayName: String);
+Procedure TAssistantSettingsForm.AddKind(Const Backend: String);
 Var
   Item: TAssistantConnection;
   Id: String;
@@ -1139,7 +1140,7 @@ Begin
           MessageDlg('Cannot create a connection identifier.', mtError, [mbOK], 0);
           Exit;
         End;
-      Item := Connections.AddStored(Id, DisplayName, Backend);
+      Item := Connections.AddStored(Id, '', Backend);
       If Not Assigned(Item) Then
         Exit;
       Item.ApprovalMode := 'ask';
@@ -1170,22 +1171,22 @@ End;
 
 Procedure TAssistantSettingsForm.AddGrokAccountClick(Sender: TObject);
 Begin
-  AddKind('grok', 'Grok');
+  AddKind('grok');
 End;
 
 Procedure TAssistantSettingsForm.AddChatGptAccountClick(Sender: TObject);
 Begin
-  AddKind('codex', 'ChatGPT');
+  AddKind('codex');
 End;
 
 Procedure TAssistantSettingsForm.AddCompatibleAccountClick(Sender: TObject);
 Begin
-  AddKind('openai-compatible', 'OpenAI-compatible');
+  AddKind('openai-compatible');
 End;
 
 Procedure TAssistantSettingsForm.AddClaudeAccountClick(Sender: TObject);
 Begin
-  AddKind('claude', 'Claude');
+  AddKind('claude');
 End;
 
 Procedure TAssistantSettingsForm.RemoveConnectionClick(Sender: TObject);

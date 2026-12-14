@@ -31,7 +31,13 @@ Type
   { Common identity plus the fields callers already read. Backend-specific values are owned by
     BackendConfig. Load migrates a flat file into that object. }
   TAssistantConnection = Class
-    Id, Name, Backend, Model, ReasoningEffort, ApprovalMode: String;
+  Private
+    FName: String;
+    Function GetName: String;
+    Procedure SetName(Const NewName: String);
+    Function GetAutomaticName: Boolean;
+  Public
+    Id, Backend, Model, ReasoningEffort, ApprovalMode: String;
     Runtime, SearchMode, AnswerVerbosity, Preset, ApiBase: String;
     KeySource, KeyEnv, KeyValue, WireApi: String;
     CachedModelsJson: String;
@@ -47,6 +53,8 @@ Type
     Destructor Destroy; Override;
     /// True when the registry delivers context compaction. OpenAI-compatible is false: it has no history to compact.
     Function CanCompactContext: Boolean;
+    Property Name: String Read GetName Write SetName;
+    Property AutomaticName: Boolean Read GetAutomaticName;
   End;
 
   TConnectionConfigProc = Procedure(Item: TAssistantConnection; Config: TJSONObject);
@@ -110,7 +118,7 @@ Function CloneConnectionConfig(Item: TAssistantConnection): TJSONObject;
 Implementation
 
 Uses
-  AssistantConfig, WorkflowSettings, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
+  JsonParser, AssistantConfig, WorkflowSettings, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
   AssistantClaudeBackend, AssistantCompatibleBackend, AssistantCodexQualification, AssistantCodexProfile;
 
 Type
@@ -316,6 +324,63 @@ Begin
     Result := TJSONObject(Item.BackendConfig.Clone)
   Else
     Result := TJSONObject.Create;
+End;
+
+Function TAssistantConnection.GetAutomaticName: Boolean;
+Begin
+  Result := FName = '';
+End;
+
+Procedure TAssistantConnection.SetName(Const NewName: String);
+Begin
+  If Trim(NewName) = '' Then
+    FName := ''
+  Else
+    FName := NewName;
+End;
+
+Function TAssistantConnection.GetName: String;
+Var
+  Root, Models: TJSONData;
+  Entry: TJSONObject;
+  Index: Integer;
+  ModelId, DisplayName: String;
+Begin
+  If Not AutomaticName Then
+    Exit(FName);
+  { Selection and the provider catalogue may arrive in either order. }
+  Result := Trim(Model);
+  If (Result = '') Or (CachedModelsJson = '') Then
+    Exit;
+  Try
+    Root := GetJSON(CachedModelsJson);
+  Except
+    On Error: EJSONParser Do Exit;
+  End;
+  Try
+    Models := Root;
+    If Root Is TJSONObject Then
+      Models := TJSONObject(Root).Find('data');
+    If Not (Models Is TJSONArray) Then
+      Exit;
+    For Index := 0 To Models.Count - 1 Do
+      Begin
+        If Not (Models.Items[Index] Is TJSONObject) Then
+          Continue;
+        Entry := TJSONObject(Models.Items[Index]);
+        If Backend = 'claude' Then
+          ModelId := Entry.Get('value', '')
+        Else
+          ModelId := Entry.Get('model', Entry.Get('id', ''));
+        If Trim(ModelId) <> Result Then
+          Continue;
+        DisplayName := Trim(Entry.Get('displayName', Entry.Get('display_name', '')));
+        If DisplayName <> '' Then
+          Exit(DisplayName);
+      End;
+  Finally
+    Root.Free;
+  End;
 End;
 
 Constructor TAssistantConnection.Create;
@@ -530,8 +595,6 @@ Begin
   Result := TAssistantConnection.Create;
   Result.Id := Id;
   Result.Name := Name;
-  If Result.Name = '' Then
-    Result.Name := Id;
   Result.Backend := Backend;
   FItems.Add(Result);
 End;
@@ -572,7 +635,6 @@ Begin
   If CreateGUID(Id) <> 0 Then Raise Exception.Create('Cannot create connection identifier');
   Result := TAssistantConnection.Create;
   Result.Id := Copy(GUIDToString(Id), 2, 36);
-  Result.Name := 'ChatGPT ' + IntToStr(Count);
   Result.Backend := 'codex';
   FItems.Add(Result);
 End;
