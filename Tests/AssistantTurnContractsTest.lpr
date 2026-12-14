@@ -23,7 +23,7 @@ Type
 
   TFakeBackend = Class(TAssistantTurnBackend)
   Protected
-    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray); Override;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Override;
     Procedure DoResume(Const Request: TAssistantTurnRequest); Override;
   Public
     Procedure Start(Const Request: TAssistantTurnRequest); Override;
@@ -39,7 +39,7 @@ End;
 
 Procedure TRecorder.Publish(Const RunId: String; Const Event: TAssistantEvent);
 Begin
-  If Event.Kind = aekSteerQueued Then
+  If (Event.Kind = aekSteerQueued) And (Event.PromptOrigin = poManual) And (Event.Text = 'more') Then
     PublishedRun := RunId;
 End;
 
@@ -62,6 +62,7 @@ Var
   Output: String;
 Begin
   Value := Request.Snapshot;
+  Check(Value.PromptOrigin = poHarness, 'harness origin survives the request snapshot');
   Check((Value.Attachments[0].Id = 'image') And (Value.ModelInput = 'input'), 'attachment and text snapshot');
   Check(Tools.Execute(Value.RunId, 'call', Value.Tools[0].Name, '{}', Output) And (Output = 'answer'), 'tool snapshot and gateway');
 End;
@@ -76,12 +77,13 @@ Begin
   Events.Finish(RunId, Snapshot);
 End;
 
-Procedure TFakeBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TFakeBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Var
   Event: TAssistantEvent;
 Begin
   Event := Default(TAssistantEvent);
   Event.Kind := aekSteerQueued;
+  Event.PromptOrigin := Origin;
   Event.Text := MessageText;
   Events.Publish(RunId, Event);
 End;
@@ -152,6 +154,7 @@ Begin
   Value := Default(TAssistantTurnInput);
   Value.RunId := 'first';
   Value.ModelInput := 'input';
+  Value.PromptOrigin := poHarness;
   SetLength(Value.Attachments, 1);
   Value.Attachments[0].Id := 'image';
   SetLength(Value.Tools, 1);
@@ -167,7 +170,7 @@ Begin
   Check(Recorder.ToolRun = 'first', 'start routes run identity');
   Rejected := False;
   Try
-    Backend.Steer('first', 'more', Nil);
+    Backend.Steer('first', 'more', Nil, poManual);
   Except
     On E: EAssistantTurnUnavailable Do Rejected := True;
   End;
@@ -186,7 +189,7 @@ Begin
   Value := Request.Snapshot;
   Value.RunId := 'second';
   Backend.Resume(TAssistantTurnRequest.Create(Value));
-  Backend.Steer('second', 'more', Nil);
+  Backend.Steer('second', 'more', Nil, poManual);
   Check((Recorder.ToolRun = 'second') And (Recorder.PublishedRun = 'second'), 'resume and steering delivered');
   Backend.Cancel('second');
 End;

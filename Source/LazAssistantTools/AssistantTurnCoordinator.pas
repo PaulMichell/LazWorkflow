@@ -53,6 +53,7 @@ Type
     BackendId, PlanFile, StartedAt: String;
     StartedTick: QWord;
     Active, Closed, Settling, UsedTool, Steered, HostRecordsTurn: Boolean;
+    AttemptPromptIndex: Integer;
     Current: TAssistantTurnUpdate;
     Notify: TAssistantTurnNotify;
     ContinueTurn: TContinuationQuery;
@@ -67,7 +68,7 @@ Type
     Destructor Destroy; Override;
     /// False means rejected before acceptance. Start failures settle accepted runs.
     Function Start(Const Value: TAssistantTurnInput; Const Options: TAssistantTurnOptions): Boolean;
-    Procedure Steer(Const MessageText: String; Const Attachments: TAssistantImageRefArray);
+    Procedure Steer(Const MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
     Procedure Stop;
     /// Invoke before rebinding the conversation or tool target.
     Procedure TargetChanged;
@@ -306,6 +307,8 @@ Begin
   StartedTick := GetTickCount64;
   Current := Default(TAssistantTurnUpdate);
   Current.RunId := Input.RunId;
+  AttemptPromptIndex := 0;
+  Current.Snapshot.PromptOrigins := [Input.PromptOrigin];
   UsedTool := False;
   Steered := False;
   Active := True;
@@ -412,6 +415,11 @@ Begin
     End;
   Previous := Current.Snapshot;
   Current.Snapshot := Final;
+  { A worker can issue its own continuation. Replace only this attempt's entries. }
+  If Length(Final.PromptOrigins) > 0 Then
+    Current.Snapshot.PromptOrigins := Concat(Copy(Previous.PromptOrigins, 0, AttemptPromptIndex), Final.PromptOrigins)
+  Else
+    Current.Snapshot.PromptOrigins := Previous.PromptOrigins;
   If Previous.Usage.Requests > 0 Then
     Begin
       AccumulateAssistantRequestUsage(Previous.Usage, Final.Usage);
@@ -437,6 +445,7 @@ Begin
       ReleaseAttempt(False);
       Previous := Current.Snapshot;
       Current.Snapshot := Default(TAssistantTurnSnapshot);
+      Current.Snapshot.PromptOrigins := Previous.PromptOrigins;
       Current.Snapshot.Usage := Previous.Usage;
       If Current.Snapshot.Usage.Requests = 0 Then Current.Snapshot.Usage.Requests := 1;
       Current.Event := Default(TAssistantEvent);
@@ -447,6 +456,10 @@ Begin
         If ContinueRequested Then
           Begin
             Input.ModelInput := AssistantContinuationInstruction;
+            AttemptPromptIndex := Length(Current.Snapshot.PromptOrigins);
+            Input.PromptOrigin := poHarness;
+            Current.Event.PromptOrigin := poHarness;
+            Current.Snapshot.PromptOrigins := Concat(Current.Snapshot.PromptOrigins, [poHarness]);
             Input.Attachments := Nil;
             Current.Event.Kind := aekLoopStarted;
             Current.Event.Text := 'continuation';
@@ -554,10 +567,11 @@ Begin
   Changed;
 End;
 
-Procedure TAssistantTurnCoordinator.Steer(Const MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TAssistantTurnCoordinator.Steer(Const MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Begin
   If Not Active Or Not Assigned(Backend) Then Raise EAssistantTurnUnavailable.Create('No active turn.');
-  Backend.Steer(Input.RunId, MessageText, Attachments);
+  Backend.Steer(Input.RunId, MessageText, Attachments, Origin);
+  Current.Snapshot.PromptOrigins := Concat(Current.Snapshot.PromptOrigins, [Origin]);
   Steered := True;
 End;
 

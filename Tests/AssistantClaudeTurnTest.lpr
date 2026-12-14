@@ -14,7 +14,7 @@ Uses
   {$IFDEF WINDOWS}
   Windows,
   {$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, FileUtil, fpjson, jsonparser, fphttpclient,
+  Interfaces, Forms, Classes, SysUtils, FileUtil, fpjson, jsonparser, fphttpclient, AssistantEvents,
   AssistantClaudeTurn, AssistantClaudeClient, AssistantConversation, AssistantTurnCoordinator, AssistantTurnContracts;
 
 Type
@@ -292,10 +292,16 @@ Begin
     Finally
       Runtime.Close;
     End;
+    Value.PromptOrigin := poHarness;
     Run('first', 'hello', 'fresh', False, False);
+    Check((Length(Controller.LastUpdate.Snapshot.PromptOrigins) = 1) And
+      (Controller.LastUpdate.Snapshot.PromptOrigins[0] = poHarness), 'generated Claude prompt');
+    Value.PromptOrigin := poManual;
     FirstId := LoadClaudeSession(Connection.SessionFile, Key);
     Check(FirstId <> '', 'saved session');
     Run('second', 'follow-up', 'resumed', True, False);
+    Check((Length(Controller.LastUpdate.Snapshot.PromptOrigins) = 1) And
+      (Controller.LastUpdate.Snapshot.PromptOrigins[0] = poManual), 'resumed Claude prompt is manual');
     Run('recover', 'lost-session', 'fresh', True, False);
     Check((LoadClaudeSession(Connection.SessionFile, Key) <> FirstId) And (Gateway.Calls = 3), 'one replacement without duplicate tools');
     Run('unsafe', 'unsafe-recovery', '', True, False);

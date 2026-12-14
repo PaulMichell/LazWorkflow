@@ -428,9 +428,13 @@ Begin
   ReleaseChatGPTConnection(Nil);
   AssignContinueMode('ok');
   Try
+    Value.PromptOrigin := poHarness;
     RunTurn('first-run', 'FIRST_SECRET', False, False);
+    Check('generated Codex prompt', (Length(Fixture.State.PromptOrigins) = 1) And (Fixture.State.PromptOrigins[0] = poHarness));
+    Value.PromptOrigin := poManual;
     Check('adapter streams first turn', Fixture.Stream = 'first');
     RunTurn('next-run', 'second-only', True, False);
+    Check('reused Codex thread accepts manual origin', (Length(Fixture.State.PromptOrigins) = 1) And (Fixture.State.PromptOrigins[0] = poManual));
     Check('adapter reuses live thread without stale output', (Fixture.State.Content = 'continued') And (Fixture.Stream = 'continued'));
     Value.Target := 'second-folder';
     ExpectUnavailable('target does not match the active connection');

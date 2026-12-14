@@ -11,22 +11,24 @@ Unit AssistantChatGPTTurn;
 Interface
 
 Uses
-  AssistantCodexRun, AssistantTurnContracts, AssistantConversation, AssistantImages;
+  AssistantCodexRun, AssistantTurnContracts, AssistantConversation, AssistantImages, AssistantEvents;
 
 /// The IDE supplies the trusted connection and target independently of model input.
 Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding; Host: TObject = Nil);
 /// Only the window that supplied the current binding may clear it.
 Procedure ReleaseChatGPTConnection(Host: TObject);
 Procedure ReleaseChatGPTWorker(Var Worker: TAssistantCodexRun);
-Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String): Boolean;
+Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String;
+  Origin: TAssistantPromptOrigin): Boolean;
 Function StartChatGPT(Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String;
-  Const Channel: IAssistantTurnTools = Nil; Const Budget: IAssistantRetryBudget = Nil): TAssistantCodexRun;
+  Const Channel: IAssistantTurnTools = Nil; Const Budget: IAssistantRetryBudget = Nil;
+  Origin: TAssistantPromptOrigin = poManual): TAssistantCodexRun;
 
 Implementation
 
 Uses
   SysUtils, ExtCtrls, AssistantChatGPTBackend, AssistantCodexClient, AssistantWorkerReaper, AssistantRecap,
-  AssistantCapabilities, AssistantToolWire, AssistantToolSpecs, AssistantEvents;
+  AssistantCapabilities, AssistantToolWire, AssistantToolSpecs;
 
 Type
   TChatGPTTurn = Class(TAssistantTurnBackend)
@@ -39,7 +41,7 @@ Type
     Procedure DoPoll(Sender: TObject);
   Protected
     Procedure DoResume(Const Request: TAssistantTurnRequest); Override;
-    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray); Override;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Override;
   Public
     Destructor Destroy; Override;
     Procedure Start(Const Request: TAssistantTurnRequest); Override;
@@ -73,16 +75,17 @@ Begin
   If ConnectionHost = Host Then ConfigureChatGPT(EmptyCodexThreadBinding);
 End;
 
-Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String): Boolean;
+Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String;
+  Origin: TAssistantPromptOrigin): Boolean;
 Begin
-  Result := Assigned(Worker) And Worker.CanContinue(Binding) And Worker.BeginNextTurn(Prompt, Wire, LogFile, RunId);
+  Result := Assigned(Worker) And Worker.CanContinue(Binding) And Worker.BeginNextTurn(Prompt, Wire, LogFile, RunId, Origin);
 End;
 
 Function StartChatGPT(Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String;
-  Const Channel: IAssistantTurnTools; Const Budget: IAssistantRetryBudget): TAssistantCodexRun;
+  Const Channel: IAssistantTurnTools; Const Budget: IAssistantRetryBudget; Origin: TAssistantPromptOrigin): TAssistantCodexRun;
 Begin
   Result := TAssistantCodexRun.Create(Binding.Runtime, Binding.WorkingDirectory, Binding.Model, Prompt, Binding.ToolsJson,
-    RunId, 600000, Binding.Profile, Binding.Effort, Binding.Instructions, Binding.Mode, Binding.ProjectRoot, Wire, LogFile);
+    RunId, 600000, Binding.Profile, Binding.Effort, Binding.Instructions, Binding.Mode, Binding.ProjectRoot, Wire, LogFile, Origin);
   Try
     Result.BindForReuse(Binding);
     Result.SetTurnChannels(Channel, Budget);
@@ -152,7 +155,7 @@ Begin
       If Not Assigned(Parked) Or Not Parked.CanContinue(Binding) Then
         Raise EAssistantTurnUnavailable.Create('No compatible ChatGPT thread.');
       Parked.SetTurnChannels(Tools, Value.RetryBudget);
-      If Not ContinueChatGPT(Parked, Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId) Then
+      If Not ContinueChatGPT(Parked, Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId, Value.PromptOrigin) Then
         Begin
           ReleaseChatGPTWorker(Parked);
           Raise EAssistantTurnUnavailable.Create('ChatGPT thread closed.');
@@ -163,7 +166,7 @@ Begin
   Else
     Begin
       ReleaseChatGPTWorker(Parked);
-      Worker := StartChatGPT(Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId, Tools, Value.RetryBudget);
+      Worker := StartChatGPT(Binding, Value.ModelInput, Wire, Value.EventsFile, Value.RunId, Tools, Value.RetryBudget, Value.PromptOrigin);
     End;
   ContentLength := 0;
   ThoughtLength := 0;
@@ -181,10 +184,11 @@ Begin
   Launch(Request, True);
 End;
 
-Procedure TChatGPTTurn.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TChatGPTTurn.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Begin
   If (RunId <> ActiveId) Or Not Assigned(Worker) Then Raise EAssistantTurnUnavailable.Create('Inactive ChatGPT turn.');
-  If Not Worker.Steer(AssistantImageModelText(MessageText, Length(Attachments)), AssistantImageRefsToJson(Attachments)) Then Raise EAssistantTurnUnavailable.Create(Worker.LastSteerError);
+  If Not Worker.Steer(AssistantImageModelText(MessageText, Length(Attachments)), AssistantImageRefsToJson(Attachments),
+    Origin) Then Raise EAssistantTurnUnavailable.Create(Worker.LastSteerError);
 End;
 
 Procedure TChatGPTTurn.Cancel(Const RunId: String);

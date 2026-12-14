@@ -36,6 +36,7 @@ Type
   End;
 
   TClaudeTurnSettings = Record
+    PromptOrigin: TAssistantPromptOrigin;
     Executable: String;
     Model: String;
     { What the turn may write. AssistantWriteScopeForMode maps the conversation mode. The broker unit is not
@@ -109,6 +110,7 @@ Type
       whether the program has ended. }
     PendingLine, PendingEventsFile: String;
     SteerLines: TStringList;
+    PromptOrigins: TAssistantPromptOrigins;
     Ended: Boolean;
     Function IsCancelled: Boolean;
     Procedure PublishTurnEnd(Const ErrorText: String);
@@ -137,9 +139,9 @@ Type
     Function CanContinue(Const TurnSettings: TClaudeTurnSettings): Boolean;
     /// Starts the next turn of a kept program with one stream-json user message line. False when the program has
     /// ended or a turn is still running.
-    Function BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+    Function BeginNextTurn(Const MessageLine, EventsFile: String; Origin: TAssistantPromptOrigin = poManual): Boolean;
     /// Adds a stream-json user message to the running turn. Claude Code reads it before its next model call.
-    Function Steer(Const MessageLine: String): Boolean;
+    Function Steer(Const MessageLine: String; Origin: TAssistantPromptOrigin = poManual): Boolean;
   End;
 
 Const
@@ -1415,6 +1417,8 @@ Begin
   Event := MakeAssistantEvent(Kind, apWaiting, Text, ToolName, ToolId, Ok, 0, AttachmentsJson);
   If Kind In [aekToolStarted, aekToolCompleted] Then
     Event.Phase := apTools;
+  If Kind = aekTurnStarted Then
+    Event.PromptOrigin := Settings.PromptOrigin;
   Events.Append(Event);
 End;
 
@@ -1490,6 +1494,7 @@ Begin
   If Settings.TimeoutMs < 1 Then
     Settings.TimeoutMs := ClaudeTurnTimeoutMs;
   Prompt := TurnPrompt;
+  PromptOrigins := [Settings.PromptOrigin];
   ClearClaudeStream(Stream);
   Latest := Default(TClaudeRunSnapshot);
   Latest.UsageState := ClaudeUsageUnavailable;
@@ -1572,6 +1577,7 @@ Begin
       Result.Fault := afkStartFailed
     Else
       Result.Fault := afkTurnFailed;
+    Result.PromptOrigins := Copy(PromptOrigins);
     Result.Done := Latest.Done;
     Result.ToolCount := Latest.ToolCalls;
     Result.ReplaySafe := Latest.ToolCalls = 0;
@@ -1938,7 +1944,7 @@ Begin
     (TurnSettings.SessionId <> '');
 End;
 
-Function TAssistantClaudeRun.BeginNextTurn(Const MessageLine, EventsFile: String): Boolean;
+Function TAssistantClaudeRun.BeginNextTurn(Const MessageLine, EventsFile: String; Origin: TAssistantPromptOrigin): Boolean;
 Begin
   Result := False;
   If MessageLine = '' Then
@@ -1948,6 +1954,8 @@ Begin
     If (Not Settings.Session) Or Ended Or IsCancelled Or (Not Latest.Done) Or (PendingLine <> '') Then
       Exit;
     PendingLine := MessageLine;
+    Settings.PromptOrigin := Origin;
+    PromptOrigins := [Origin];
     PendingEventsFile := EventsFile;
     { The new turn is visible at once, so a poll before the worker takes it does not see the last turn's end. }
     Latest.Content := '';
@@ -1969,7 +1977,7 @@ Begin
   End;
 End;
 
-Function TAssistantClaudeRun.Steer(Const MessageLine: String): Boolean;
+Function TAssistantClaudeRun.Steer(Const MessageLine: String; Origin: TAssistantPromptOrigin): Boolean;
 Begin
   Result := False;
   If MessageLine = '' Then
@@ -1979,6 +1987,7 @@ Begin
     If (Not Settings.Session) Or Ended Or IsCancelled Or Latest.Done Then
       Exit;
     SteerLines.Add(MessageLine);
+    PromptOrigins := Concat(PromptOrigins, [Origin]);
     Result := True;
   Finally
     LeaveCriticalSection(Lock);

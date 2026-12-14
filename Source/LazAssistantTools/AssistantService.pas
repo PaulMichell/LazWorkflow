@@ -22,6 +22,8 @@ Type
   TAssistantMessageRole = (amrSystem, amrUser, amrAssistant, amrTool);
 
   TAssistantMessage = Record
+    { A merged steer keeps one entry per source message, including pictures without text. }
+    PromptOrigins: TAssistantPromptOrigins;
     Role: TAssistantMessageRole;
     Content: String;
     ToolCallId: String;
@@ -141,7 +143,8 @@ Type
     Procedure ClearHistory;
     Procedure AddMessage(Role: TAssistantMessageRole; Const Content: String);
     { User turn entry. Image refs are not accepted on tool results or subagent prompts. }
-    Procedure AddUserMessage(Const Content: String; Const ImageRefs: TAssistantImageRefArray);
+    Procedure AddUserMessage(Const Content: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin = poManual);
+    Procedure AddPromptBatch(Const Content: String; Const ImageRefs: TAssistantImageRefArray; Const Origins: TAssistantPromptOrigins);
     { Drop image refs on the latest user message so a rejected upload is not resent. }
     Procedure DropLastUserImageRefs;
     { False only when the last model list has an explicit input-modality list without images. }
@@ -157,6 +160,8 @@ Type
       Const ResponsesOutputJson: String = '');
     Procedure AddToolResult(Const ToolCallId, Content: String);
     Function MessageCount: Integer;
+    /// Origin of the prompt queued for the stream worker.
+    Function PendingPromptOrigin: TAssistantPromptOrigin;
     Function IsBusy: Boolean;
     Function IsSignedIn: Boolean;
     { Rough prompt size (messages + system + tools) for UI / guards. }
@@ -189,7 +194,7 @@ Type
     { Mid-turn steer. Does not change mode or tool permissions. No-op if no actor is running.
       Image refs are injected at the next gap as user-message parts. A subagent session drops them. }
     Procedure EnqueueSteer(Const Text: String); Overload;
-    Function EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray): Boolean; Overload;
+    Function EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin = poManual): Boolean; Overload;
     { Depth-1 children. Parent only; Start fails if live count is already MaxLiveSubagents. }
     Function IsSubagentSession: Boolean;
     Function StartSubagent(Const ArgumentsJson: String; Out RunId: String; Out ErrorText: String): Boolean;
@@ -633,7 +638,7 @@ Begin
   FChild.SetActiveMode(SubagentModeForKind(Request.Kind, ParentMode));
   FChild.ConfigureAsSubagent(SubagentKindName(Request.Kind));
   UserPrompt := BuildSubagentUserPrompt(Request, CompileLog);
-  FChild.AddMessage(amrUser, UserPrompt);
+  FChild.AddUserMessage(UserPrompt, Nil, poHarness);
   FChild.OnTrace := @HandleChildTrace;
   If Not FChild.StartStream(@HandleToken) Then
     Begin
@@ -1484,6 +1489,7 @@ Begin
           For I := High(FMessages) DownTo 1 Do
             FMessages[I] := FMessages[I - 1];
           FMessages[0].Role := amrUser;
+          FMessages[0].PromptOrigins := [poHarness];
           FMessages[0].Content := Notice;
           { The prefix is local context. Keep the export cursor on the same first unsaved message. }
           Inc(FStoredMessageCount);
@@ -1500,7 +1506,12 @@ Begin
     End;
 End;
 
-Procedure TAssistantService.AddUserMessage(Const Content: String; Const ImageRefs: TAssistantImageRefArray);
+Procedure TAssistantService.AddUserMessage(Const Content: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
+Begin
+  AddPromptBatch(Content, ImageRefs, [Origin]);
+End;
+
+Procedure TAssistantService.AddPromptBatch(Const Content: String; Const ImageRefs: TAssistantImageRefArray; Const Origins: TAssistantPromptOrigins);
 Var
   Refs: TAssistantImageRefArray;
 Begin
@@ -1508,6 +1519,7 @@ Begin
   AddMessage(amrUser, AssistantImageModelText(Content, Length(Refs)));
   If Length(FMessages) < 1 Then Exit;
   FMessages[High(FMessages)].ImageRefs := Refs;
+  FMessages[High(FMessages)].PromptOrigins := Copy(Origins);
 End;
 
 Procedure TAssistantService.DropLastUserImageRefs;
@@ -1833,15 +1845,15 @@ Var
 Begin
   Refs := Nil;
   SetLength(Refs, 0);
-  EnqueueSteer(Text, Refs);
+  EnqueueSteer(Text, Refs, poManual);
 End;
 
-Function TAssistantService.EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray): Boolean;
+Function TAssistantService.EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin): Boolean;
 Begin
   Result := False;
   { Mode and tool permissions stay as they were when the turn started. }
   If Assigned(FStreamThread) And (FStreamThread Is TAssistantActor) Then
-    Result := TAssistantActor(FStreamThread).EnqueueSteer(Text, ImageRefs);
+    Result := TAssistantActor(FStreamThread).EnqueueSteer(Text, ImageRefs, Origin);
 End;
 
 Function TAssistantService.IsSubagentSession: Boolean;
@@ -2227,13 +2239,20 @@ Begin
           End;
       End;
   NoteMessagesStored;
-  AddUserMessage(Value.ModelInput, Value.Attachments);
+  AddUserMessage(Value.ModelInput, Value.Attachments, Value.PromptOrigin);
   Result := StartStream(Nil, Value.RunId);
 End;
 
 Function TAssistantService.AcquireStreamToken(Out AccessToken: String): Boolean;
 Begin
   Result := RequireSubscriptionProvider(FProvider, FLastError) And FProvider.GetAccessToken(Not FIsSubagent, AccessToken, FLastError);
+End;
+
+Function TAssistantService.PendingPromptOrigin: TAssistantPromptOrigin;
+Begin
+  Result := poManual;
+  If (Length(FMessages) > 0) And (Length(FMessages[High(FMessages)].PromptOrigins) > 0) Then
+    Result := FMessages[High(FMessages)].PromptOrigins[0];
 End;
 
 Function TAssistantService.CreateStreamWorker(Const AccessToken, ToolsJson, EventsFile: String; OnToken: TAssistantStreamEvent): TThread;

@@ -59,7 +59,7 @@ Type
     Procedure DoPoll(Sender: TObject);
   Protected
     Procedure DoResume(Const Request: TAssistantTurnRequest); Override;
-    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray); Override;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Override;
   Public
     Destructor Destroy; Override;
     Procedure Start(Const Request: TAssistantTurnRequest); Override;
@@ -129,7 +129,8 @@ Begin
   Settings.MCPConfigFile := '';
   If Not ClaudeImagesFromRefs(Root, Refs, Pictures, Failure) Then Raise EAssistantTurnUnavailable.Create(Failure);
   MessageLine := ClaudeUserMessageLine(Prompt, Pictures);
-  If Settings.Resume And CanPark And Worker.CanContinue(Settings) And Worker.BeginNextTurn(MessageLine, Settings.EventsFile) Then Exit;
+  If Settings.Resume And CanPark And Worker.CanContinue(Settings) And
+    Worker.BeginNextTurn(MessageLine, Settings.EventsFile, Settings.PromptOrigin) Then Exit;
   Close;
   Try
     If ClaudeTurnUsesMCP(Mode) Then
@@ -209,6 +210,7 @@ Begin
   Settings.Effort := Connection.Effort;
   If Value.Effort <> '' Then Settings.Effort := Value.Effort;
   Settings.EventsFile := Value.EventsFile;
+  Settings.PromptOrigin := Value.PromptOrigin;
   Settings.SessionId := SessionId;
   Settings.Resume := ContinueSession;
   Settings.SystemPrompt := Value.Instructions;
@@ -235,7 +237,7 @@ Begin
   PollTimer.Enabled := True;
 End;
 
-Procedure TClaudeTurn.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TClaudeTurn.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Var
   Pictures: TClaudeImageArray;
   Failure: String;
@@ -243,7 +245,7 @@ Begin
   If (RunId <> ActiveId) Or Not Assigned(Runtime.Worker) Then Raise EAssistantTurnUnavailable.Create('Inactive Claude turn.');
   If Not ClaudeImagesFromRefs(Connection.ProjectRoot, AssistantImageRefsToJson(Attachments), Pictures, Failure) Then
     Raise EAssistantTurnUnavailable.Create(Failure);
-  If Not Runtime.Worker.Steer(ClaudeUserMessageLine(AssistantImageModelText(MessageText, Length(Attachments)), Pictures)) Then
+  If Not Runtime.Worker.Steer(ClaudeUserMessageLine(AssistantImageModelText(MessageText, Length(Attachments)), Pictures), Origin) Then
     Raise EAssistantTurnUnavailable.Create('Claude could not queue the message.');
 End;
 

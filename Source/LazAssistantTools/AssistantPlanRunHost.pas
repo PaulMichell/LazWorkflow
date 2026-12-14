@@ -68,7 +68,7 @@ Implementation
 Uses
   SysUtils, DateUtils, Contnrs, ComCtrls, Dialogs, Forms, LCLIntf, LazFileUtils,
   WorkflowLog, CanvasUtils, IDEMsgIntf, IDEExternToolIntf, SrcEditorIntf, AssistantPlan, AssistantPlanDocument,
-  AssistantConversation, AssistantTools, AssistantService, AssistantConfig, AssistantSessionObserve,
+  AssistantConversation, AssistantEvents, AssistantTools, AssistantService, AssistantConfig, AssistantSessionObserve,
   AssistantTrace, AssistantTurnFinish, AssistantRecovery, AssistantIDEWorkspace, AssistantToolBroker,
   AssistantMarkdownForm, AssistantCapabilities, AssistantWorkTarget, AssistantAcceptance, AssistantBuildJob,
   AssistantGit;
@@ -920,7 +920,7 @@ Begin
     SetBuildStatusFeedback('Working on: ' + Title);
     If FPlanAgentRunning And (AssistantBackendContinuity(FActiveBackend) = acoRuntimeSession) And
       ((Not ContinueSame) Or (PlanSessionKey = '')) Then PlanSessionKey := NewMonitorConversationId;
-    SubmitUserText(Prompt, True);
+    SubmitUserText(Prompt, True, poHarness);
     If Not FSending Then
       Begin
         UnlockModeAfterSend;

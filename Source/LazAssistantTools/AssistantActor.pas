@@ -42,6 +42,8 @@ Type
     FHttpControl: TObject;
     FHttpLock: TRTLCriticalSection;
     FSnapLock: TRTLCriticalSection;
+    OpeningOrigin: TAssistantPromptOrigin;
+    PromptOrigins: TAssistantPromptOrigins;
     FContent: String;
     FThinking: String;
     FThinkingBeforeRound: String;
@@ -104,7 +106,7 @@ Type
     Procedure SealUnansweredTools(Const ErrorClass, ErrorText: String);
     Procedure LogEvent(Kind: TAssistantEventKind; Const Text: String = '';
       Const ToolName: String = ''; Const ToolId: String = ''; Ok: Boolean = True;
-      DurationMs: Integer = 0; Const AttachmentsJson: String = '');
+      DurationMs: Integer = 0; Const AttachmentsJson: String = ''; Origin: TAssistantPromptOrigin = poManual);
     Procedure RecordAttemptUsage;
     Procedure RecordRequestBytes(Const Items: TSamplerInputItemArray; Const ToolsJson, RequestJson: String);
     Procedure QueueTrace(Const Event: TAssistantEvent);
@@ -151,7 +153,7 @@ Type
     Procedure BindTurn(Const Id, Target: String; Events: IAssistantTurnEvents; Tools: IAssistantTurnTools; Budget: IAssistantRetryBudget);
     Procedure Cancel;
     Function TurnSnapshot: TAssistantTurnSnapshot;
-    Function EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray): Boolean;
+    Function EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin): Boolean;
     Procedure Detach;
     Procedure DetachCallbacks;
     Property OnTrace: TAssistantTraceNotify Read FOnTrace Write FOnTrace;
@@ -226,6 +228,8 @@ Begin
   FToolsJson := ToolsJson;
   FEventsFile := EventsFile;
   FOnToken := OnToken;
+  If Assigned(Service) Then OpeningOrigin := Service.PendingPromptOrigin;
+  PromptOrigins := [OpeningOrigin];
   FSteer := TAssistantSteerBuffer.Create;
   FParser := TAssistantSseParser.Create;
   FHttpControl := Nil;
@@ -295,7 +299,7 @@ Begin
   AbortHttp;
 End;
 
-Function TAssistantActor.EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray): Boolean;
+Function TAssistantActor.EnqueueSteer(Const Text: String; Const ImageRefs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin): Boolean;
 Var
   Note, Attachments: String;
   Refs: TAssistantImageRefArray;
@@ -310,8 +314,14 @@ Begin
   Attachments := AssistantImageRefsToJson(Refs);
   Result := (Note <> '') Or (Attachments <> '');
   If Not Result Then Exit;
-  FSteer.Enqueue(Note, Attachments);
-  LogEvent(aekSteerQueued, Note, '', '', True, 0, Attachments);
+  EnterCriticalSection(FSnapLock);
+  Try
+    FSteer.Enqueue(Note, Attachments, Origin);
+    PromptOrigins := Concat(PromptOrigins, [Origin]);
+  Finally
+    LeaveCriticalSection(FSnapLock);
+  End;
+  LogEvent(aekSteerQueued, Note, '', '', True, 0, Attachments, Origin);
 End;
 
 Procedure TAssistantActor.DetachCallbacks;
@@ -647,12 +657,13 @@ End;
 
 Procedure TAssistantActor.LogEvent(Kind: TAssistantEventKind; Const Text: String;
   Const ToolName: String; Const ToolId: String; Ok: Boolean; DurationMs: Integer;
-  Const AttachmentsJson: String);
+  Const AttachmentsJson: String; Origin: TAssistantPromptOrigin);
 Var
   Event: TAssistantEvent;
 Begin
   Event := Default(TAssistantEvent);
   Event.Kind := Kind;
+  Event.PromptOrigin := Origin;
   Event.Phase := FPhase;
   Event.Text := Text;
   Event.ToolName := ToolName;
@@ -684,6 +695,7 @@ Begin
   Try
     Result.Content := FContent;
     Result.Thinking := FThinking;
+    Result.PromptOrigins := Copy(PromptOrigins);
     Result.EventsFile := FEventsFile;
     Result.ReplaySafe := Not FToolRan;
     Result.Usage := TurnUsageTotals;
@@ -839,7 +851,13 @@ Begin
   { A no-tool reply is not in history yet. Tool rounds already stored their text. }
   If (Not FToolCallsCommitted) And (Trim(FContent) <> '') Then
     Svc.AddMessage(amrAssistant, FContent);
-  Svc.AddMessage(amrUser, AssistantContinuationInstruction);
+  Svc.AddUserMessage(AssistantContinuationInstruction, Nil, poHarness);
+  EnterCriticalSection(FSnapLock);
+  Try
+    PromptOrigins := Concat(PromptOrigins, [poHarness]);
+  Finally
+    LeaveCriticalSection(FSnapLock);
+  End;
 End;
 
 Function TAssistantActor.FinishOrContinue(Truncated, ToolRoundCap: Boolean): Boolean;
@@ -851,7 +869,7 @@ Begin
   If Not RequestContinuation(Truncated, ToolRoundCap) Then
     Exit;
   InjectContinuation;
-  LogEvent(aekLoopStarted, 'continuation');
+  LogEvent(aekLoopStarted, 'continuation', '', '', True, 0, '', poHarness);
   EmitSnapshot(False, AssistantPhaseWaiting, True);
   Result := False;
 End;
@@ -1957,7 +1975,7 @@ Var
     If Length(FPendingImageRefs) = 0 Then Exit;
     Svc := LockedService;
     If Assigned(Svc) And (Not Svc.IsSubagentSession) Then
-      Svc.AddUserMessage('', FPendingImageRefs);
+      Svc.AddUserMessage('', FPendingImageRefs, poHarness);
     SetLength(FPendingImageRefs, 0);
   End;
   Procedure RefuseInspection(Const Refused: TSamplerToolCall; Const Text: String; StopTurn: Boolean);
@@ -2070,13 +2088,14 @@ End;
 Function TAssistantActor.InjectPendingSteer(Svc: TAssistantService; Out VisibleNote: String): Boolean;
 Var
   Note, AttachmentsJson, ModelNote, Wrapped: String;
+  Origins: TAssistantPromptOrigins;
   Refs: TAssistantImageRefArray;
 Begin
   Result := False;
   VisibleNote := '';
   SetLength(Refs, 0);
   If Not Assigned(Svc) Then Exit;
-  If Not FSteer.Drain(Note, AttachmentsJson) Then Exit;
+  If Not FSteer.Drain(Note, AttachmentsJson, Origins) Then Exit;
   { Image parts stay on this session. They are not copied onto a subagent prompt. }
   If Not Svc.IsSubagentSession Then
     Begin
@@ -2088,10 +2107,7 @@ Begin
   ModelNote := Note;
   If (Trim(ModelNote) = '') And (Length(Refs) > 0) Then ModelNote := AssistantImageLookText;
   Wrapped := FormatSteerEnvelope(ModelNote);
-  If Length(Refs) = 0 Then
-    Svc.AddMessage(amrUser, Wrapped)
-  Else
-    Svc.AddUserMessage(Wrapped, Refs);
+  Svc.AddPromptBatch(Wrapped, Refs, Origins);
   Result := True;
 End;
 
@@ -2389,7 +2405,7 @@ Begin
   FHadToolRound := False;
   RoundTruncated := False;
   FLocalContinuationCount := 0;
-  LogEvent(aekTurnStarted, FModel);
+  LogEvent(aekTurnStarted, FModel, '', '', True, 0, '', OpeningOrigin);
   SetPhase(apWaiting);
   EmitSnapshot(False, AssistantPhaseWaiting, True);
   Try

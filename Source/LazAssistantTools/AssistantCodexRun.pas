@@ -53,6 +53,7 @@ Type
     FTool: TCodexToolRequest;
     FToolPending, FToolServicing, FToolReady, FToolSuccess: Boolean;
     FToolResult, FSteer: String;
+    PromptOrigins: TAssistantPromptOrigins;
     ReplayUnsafe, ImageReady: Boolean;
     ImageFailure: String;
     FTimeout, ReconnectDelayMs: Cardinal;
@@ -72,7 +73,8 @@ Type
     Constructor Create(Const Executable, Cwd, Model, Prompt, ToolsJson, RunId: String;
       TimeoutMs: Cardinal = 600000; Const ProfileDir: String = ''; Const Effort: String = '';
       Const DeveloperInstructions: String = ''; Mode: TAssistantMode = amInspect;
-      Const ProjectRoot: String = ''; Const AttachmentsJson: String = ''; Const EventsFile: String = '');
+      Const ProjectRoot: String = ''; Const AttachmentsJson: String = ''; Const EventsFile: String = '';
+      Origin: TAssistantPromptOrigin = poManual);
     Destructor Destroy; Override;
     Procedure Cancel;
     { The conversation may keep this client after a healthy turn. Call before Start. }
@@ -85,12 +87,13 @@ Type
     Function IdentityMatches(Const Binding: TCodexThreadBinding): Boolean;
     { One-shot. True when this turn's output is final and the client is still parked. }
     Function TakeSettledTurn: Boolean;
-    Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String = ''): Boolean;
+    Function BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String = '';
+      Origin: TAssistantPromptOrigin = poManual): Boolean;
     { The runtime refused turn/start before a turn id existed and this turn ran no tool. }
     Function ContinuationRejectedBeforeStart: Boolean;
     Function Steer(Const Text: String): Boolean; Overload;
     { Same stored refs as a Grok steer. Unresolved pictures are not queued and are not described in text. }
-    Function Steer(Const Text, AttachmentsJson: String): Boolean; Overload;
+    Function Steer(Const Text, AttachmentsJson: String; Origin: TAssistantPromptOrigin = poManual): Boolean; Overload;
     Property LastSteerError: String Read FLastSteerError;
     Function Snapshot: TCodexRunSnapshot;
     Function TurnSnapshot: TAssistantTurnSnapshot;
@@ -123,7 +126,7 @@ Uses
 Constructor TAssistantCodexRun.Create(Const Executable, Cwd, Model, Prompt,
     ToolsJson, RunId: String; TimeoutMs: Cardinal; Const ProfileDir: String; Const Effort: String;
     Const DeveloperInstructions: String; Mode: TAssistantMode; Const ProjectRoot: String;
-    Const AttachmentsJson: String; Const EventsFile: String);
+    Const AttachmentsJson: String; Const EventsFile: String; Origin: TAssistantPromptOrigin);
 Begin
   Inherited Create(True);
   FreeOnTerminate := False;
@@ -133,6 +136,7 @@ Begin
   FCwd := Cwd;
   FModel := Model;
   FPrompt := Prompt;
+  PromptOrigins := [Origin];
   FToolsJson := ToolsJson;
   FRunId := RunId;
   FTimeout := TimeoutMs;
@@ -244,7 +248,8 @@ Begin
   End;
 End;
 
-Function TAssistantCodexRun.BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String = ''): Boolean;
+Function TAssistantCodexRun.BeginNextTurn(Const Prompt, AttachmentsJson, EventsFile: String; Const NextRunId: String;
+  Origin: TAssistantPromptOrigin): Boolean;
 Begin
   EnterCriticalSection(FLock);
   Try
@@ -256,6 +261,7 @@ Begin
         If FRunId = '' Then FRunId := NewMonitorConversationId;
         Gateway := NewToolGateway(FRunId, AssistantTarget.Identity, FToolsJson, FMode, AssistantWriteScopeForMode(FMode));
         FQueuedPrompt := Prompt;
+        PromptOrigins := [Origin];
         FQueuedAttachments := AttachmentsJson;
         FQueuedEvents := EventsFile;
         FNextTurnReady := True;
@@ -379,7 +385,7 @@ Begin
   Result := Steer(Text, '');
 End;
 
-Function TAssistantCodexRun.Steer(Const Text, AttachmentsJson: String): Boolean;
+Function TAssistantCodexRun.Steer(Const Text, AttachmentsJson: String; Origin: TAssistantPromptOrigin): Boolean;
 Var
   InputJson, ErrorText: String;
   HasPictures: Boolean;
@@ -402,6 +408,7 @@ Begin
         ReplayUnsafe := True;
         FSteer := Text;
         FSteerInput := InputJson;
+        PromptOrigins := Concat(PromptOrigins, [Origin]);
       End
     Else If FSteerInput <> '' Then
       FLastSteerError := 'A steer is already queued.'
@@ -432,6 +439,15 @@ Begin
   Event := MakeAssistantEvent(Kind, apWaiting, Text, ToolName, ToolId, Ok, 0, AttachmentsJson);
   If Kind In [aekToolStarted, aekToolCompleted] Then
     Event.Phase := apTools;
+  If Kind = aekTurnStarted Then
+    Begin
+      EnterCriticalSection(FLock);
+      Try
+        Event.PromptOrigin := PromptOrigins[0];
+      Finally
+        LeaveCriticalSection(FLock);
+      End;
+    End;
   FEvents.Append(Event);
 End;
 
@@ -462,6 +478,7 @@ Begin
   Try
     { A queued continuation still has the preceding snapshot until the worker takes it. }
     If FNextTurnReady And Not FSnapshot.Done Then Exit;
+    Result.PromptOrigins := Copy(PromptOrigins);
     Result.Content := FSnapshot.Content;
     Result.Thinking := FSnapshot.Thinking;
     Result.ErrorText := FSnapshot.ErrorText;
@@ -883,7 +900,15 @@ Begin
               Begin
                 NoteEvent(aekPhaseChanged, 'Codex attempting reconnect after ' + IntToStr(ReconnectDelayMs) + ' ms. ' + Client.Interruption);
                 Reconnected := True;
-                Client.StartTurn('Continue the interrupted task from the work already recorded in this thread.', FEffort);
+                If Client.StartTurn('Continue the interrupted task from the work already recorded in this thread.', FEffort) Then
+                  Begin
+                    EnterCriticalSection(FLock);
+                    Try
+                      PromptOrigins := Concat(PromptOrigins, [poHarness]);
+                    Finally
+                      LeaveCriticalSection(FLock);
+                    End;
+                  End;
                 RetryAt := 0;
                 Deadline := Now + FTimeout;
               End;

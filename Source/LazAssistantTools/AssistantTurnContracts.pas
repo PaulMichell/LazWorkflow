@@ -24,6 +24,7 @@ Type
   End;
 
   TAssistantTurnInput = Record
+    PromptOrigin: TAssistantPromptOrigin;
     RetryBudget: IAssistantRetryBudget;
     History: Array Of TConversationTurn;
     RunId, ConversationId, Target, Model: String;
@@ -72,7 +73,7 @@ Type
   IAssistantTurnBackend = Interface
     Procedure Start(Const Request: TAssistantTurnRequest);
     Procedure Cancel(Const RunId: String);
-    Procedure Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+    Procedure Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
     Procedure Resume(Const Request: TAssistantTurnRequest);
   End;
 
@@ -84,14 +85,14 @@ Type
   Protected
     Events: IAssistantTurnEvents;
     Tools: IAssistantTurnTools;
-    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray); Virtual;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Virtual;
     Procedure DoResume(Const Request: TAssistantTurnRequest); Virtual;
   Public
     /// Bind the session to the coordinator's event sink and tool gateway.
     Constructor Create(Const Id: String; Const EventSink: IAssistantTurnEvents; Const Gateway: IAssistantTurnTools); Virtual;
     Procedure Start(Const Request: TAssistantTurnRequest); Virtual; Abstract;
     Procedure Cancel(Const RunId: String); Virtual; Abstract;
-    Procedure Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+    Procedure Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
     Procedure Resume(Const Request: TAssistantTurnRequest);
   End;
   TAssistantTurnFactory = Class Of TAssistantTurnBackend;
@@ -158,11 +159,11 @@ Begin
   Tools := Gateway;
 End;
 
-Procedure TAssistantTurnBackend.Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TAssistantTurnBackend.Steer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Begin
   If Not AssistantCanSteer(BackendId) Then
     Raise EAssistantTurnUnavailable.Create(AssistantCapabilitySentence(BackendId, acSteer));
-  DoSteer(RunId, MessageText, Attachments);
+  DoSteer(RunId, MessageText, Attachments, Origin);
 End;
 
 Procedure TAssistantTurnBackend.Resume(Const Request: TAssistantTurnRequest);
@@ -173,7 +174,7 @@ Begin
 End;
 
 {$PUSH}{$HINTS OFF}
-Procedure TAssistantTurnBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TAssistantTurnBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Begin
   Raise EAssistantTurnUnavailable.Create(BackendId + ' cannot steer this turn.');
 End;

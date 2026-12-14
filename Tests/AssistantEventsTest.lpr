@@ -31,6 +31,7 @@ Procedure TestSteerBuffer;
 Var
   Buf: TAssistantSteerBuffer;
   Combined, Attachments: String;
+  Origins: TAssistantPromptOrigins;
 Begin
   Buf := TAssistantSteerBuffer.Create;
   Try
@@ -43,10 +44,11 @@ Begin
     Check('steer first note', Pos('use replace_in_file', Combined) > 0);
     Check('steer second note', Pos('skip the probe unit', Combined) > 0);
     Check('steer concat sep', Pos(LineEnding + LineEnding, Combined) > 0);
-    Buf.Enqueue('look here', '[{"id":"img1","name":"shot.png"}]');
-    Buf.Enqueue('', '[{"id":"img2","name":"other.png"}]');
+    Buf.Enqueue('look here', '[{"id":"img1","name":"shot.png"}]', poHarness);
+    Buf.Enqueue('', '[{"id":"img2","name":"other.png"}]', poManual);
     Check('image steer pending', Buf.HasPending);
-    Check('image steer drain', Buf.Drain(Combined, Attachments));
+    Check('image steer drain', Buf.Drain(Combined, Attachments, Origins));
+    Check('steers preserve separate origins even without text', (Length(Origins) = 2) And (Origins[0] = poHarness) And (Origins[1] = poManual));
     Check('image steer keeps words', Combined = 'look here');
     Check('image steer refs merged', (Pos('img1', Attachments) > 0) And (Pos('img2', Attachments) > 0));
     Check('image steer cleared', Not Buf.HasPending);

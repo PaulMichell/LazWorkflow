@@ -13,6 +13,10 @@ Uses
   Classes, SysUtils, SyncObjs, AssistantProtocol;
 
 Type
+  { Local prompt metadata. It never changes the provider's user role. }
+  TAssistantPromptOrigin = (poManual, poHarness);
+  TAssistantPromptOrigins = Array Of TAssistantPromptOrigin;
+
   TAssistantEventKind = (
     aekTurnStarted,
     aekPhaseChanged,
@@ -34,6 +38,7 @@ Type
   TAssistantPhase = (apWaiting, apThinking, apStreaming, apTools);
 
   TAssistantEvent = Record
+    PromptOrigin: TAssistantPromptOrigin;
     Kind: TAssistantEventKind;
     Phase: TAssistantPhase;
     Text: String;
@@ -65,6 +70,7 @@ Type
   TAssistantFaultKind = (afkNone, afkStartFailed, afkCancelled, afkTurnFailed);
 
   TAssistantTurnSnapshot = Record
+    PromptOrigins: TAssistantPromptOrigins;
     Content, Thinking, Phase, ErrorText: String;
     Fault: TAssistantFaultKind;
     SessionMissing: Boolean;
@@ -107,16 +113,18 @@ Type
     FLock: TRTLCriticalSection;
     FItems: TStringList;
     FAttachments: TStringList;
+    Origins: TAssistantPromptOrigins;
   Public
     Constructor Create;
     Destructor Destroy; Override;
     Procedure Enqueue(Const Text: String); Overload;
-    Procedure Enqueue(Const Text, AttachmentsJson: String); Overload;
+    Procedure Enqueue(Const Text, AttachmentsJson: String; Origin: TAssistantPromptOrigin = poManual); Overload;
     Function HasPending: Boolean;
     { Concatenate and clear in arrival order. Empty string if none. }
     Function DrainConcat: String;
     { Text notes in order, plus one JSON array of every attachment ref. Clears the queue. }
-    Function Drain(Out Text, AttachmentsJson: String): Boolean;
+    Function Drain(Out Text, AttachmentsJson: String): Boolean; Overload;
+    Function Drain(Out Text, AttachmentsJson: String; Out PromptOrigins: TAssistantPromptOrigins): Boolean; Overload;
   End;
 
 Function AssistantEventKindName(Kind: TAssistantEventKind): String;
@@ -558,7 +566,7 @@ Begin
   Enqueue(Text, '');
 End;
 
-Procedure TAssistantSteerBuffer.Enqueue(Const Text, AttachmentsJson: String);
+Procedure TAssistantSteerBuffer.Enqueue(Const Text, AttachmentsJson: String; Origin: TAssistantPromptOrigin);
 Var
   Body, RefsJson: String;
 Begin
@@ -567,6 +575,8 @@ Begin
   If (Body = '') And (RefsJson = '') Then Exit;
   EnterCriticalSection(FLock);
   Try
+    SetLength(Origins, FItems.Count + 1);
+    Origins[FItems.Count] := Origin;
     FItems.Add(Body);
     FAttachments.Add(RefsJson);
   Finally
@@ -586,6 +596,13 @@ End;
 
 Function TAssistantSteerBuffer.Drain(Out Text, AttachmentsJson: String): Boolean;
 Var
+  PromptOrigins: TAssistantPromptOrigins;
+Begin
+  Result := Drain(Text, AttachmentsJson, PromptOrigins);
+End;
+
+Function TAssistantSteerBuffer.Drain(Out Text, AttachmentsJson: String; Out PromptOrigins: TAssistantPromptOrigins): Boolean;
+Var
   I: Integer;
   Texts, Parts: TStringList;
 Begin
@@ -598,6 +615,8 @@ Begin
     Try
       Result := FItems.Count > 0;
       If Not Result Then Exit;
+      PromptOrigins := Origins;
+      Origins := Nil;
       Texts.Assign(FItems);
       Parts.Assign(FAttachments);
       FItems.Clear;

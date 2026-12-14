@@ -10,7 +10,7 @@ Unit AssistantGrokTurn;
 Interface
 
 Uses
-  AssistantTurnContracts, AssistantImages, AssistantService;
+  AssistantTurnContracts, AssistantImages, AssistantEvents, AssistantService;
 
 Type
   TGrokTurnBackend = Class(TAssistantTurnBackend)
@@ -19,7 +19,7 @@ Type
     ActiveId: String;
   Protected
     Function CreateService: TAssistantService; Virtual;
-    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray); Override;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Override;
   Public
     Destructor Destroy; Override;
     /// Keep the form's live history and callbacks while binding its actual turn ID to the actor.
@@ -70,9 +70,9 @@ Begin
   If Assigned(Service) And (RunId = ActiveId) Then Service.RequestCancel;
 End;
 
-Procedure TGrokTurnBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray);
+Procedure TGrokTurnBackend.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Begin
-  If Not Assigned(Service) Or (RunId <> ActiveId) Or Not Service.EnqueueSteer(MessageText, Attachments) Then
+  If Not Assigned(Service) Or (RunId <> ActiveId) Or Not Service.EnqueueSteer(MessageText, Attachments, Origin) Then
     Raise EAssistantTurnUnavailable.Create('Grok turn cannot accept steering.');
 End;
 

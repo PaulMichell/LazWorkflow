@@ -9,7 +9,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Classes, SysUtils, AssistantConversation, AssistantEvents, AssistantCapabilities,
+  Interfaces, Classes, SysUtils, AssistantConversation, AssistantEvents, AssistantImages, AssistantCapabilities,
   AssistantTurnContracts, AssistantTurnCoordinator;
 
 Type
@@ -20,11 +20,13 @@ Type
     Procedure CancelApprovals(Const RunId: String);
     Function Execute(Const RunId, CallId, ToolName, ArgumentsJSON: String; Out Output: String): Boolean;
     Procedure Observe(Const Update: TAssistantTurnUpdate);
+    Function ContinueOnce(Truncated, ToolRoundCap, HadToolRound: Boolean; Const AssistantText: String): Boolean;
   End;
 
   TFake = Class(TAssistantTurnBackend)
   Public
     Procedure Start(Const Request: TAssistantTurnRequest); Override;
+    Procedure DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin); Override;
     Procedure Cancel(Const RunId: String); Override;
   End;
 
@@ -86,6 +88,16 @@ Begin
   If Captured.RunId = 'failure' Then Raise Exception.Create('launch refused');
 End;
 
+Function TGateway.ContinueOnce(Truncated, ToolRoundCap, HadToolRound: Boolean; Const AssistantText: String): Boolean;
+Begin
+  Result := Truncated;
+End;
+
+Procedure TFake.DoSteer(Const RunId, MessageText: String; Const Attachments: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
+Begin
+  Check((Origin = poManual) And (MessageText = Input.DisplayText), 'identical text can be a manual steer');
+End;
+
 Procedure TFake.Cancel(Const RunId: String);
 Begin
   Inc(Cancels);
@@ -140,6 +152,8 @@ Var
   Before, Count, Index: Integer;
   Turn: TConversationTurn;
   Output, Prompt: String;
+  Final: TAssistantTurnSnapshot;
+  Origins: TAssistantPromptOrigins;
 Begin
   BeginRun('failure');
   Check((Coordinator.LastUpdate.Snapshot.Fault = afkStartFailed) And (Gateway.Terminals = 1), 'start failure settles once');
@@ -223,6 +237,22 @@ Begin
   Coordinator.TargetChanged;
   Check((Gateway.Revoked = Gateway.Terminals) And (Gateway.Approvals = Gateway.Terminals) And
     Not Access.Execute('target', '3', 'read_file', '{}', Output), 'target change revokes and cancels approvals');
+  Input.PromptOrigin := poHarness;
+  Options.ContinueTurn := @Gateway.ContinueOnce;
+  BeginRun('mixed');
+  Check(Captured.PromptOrigin = poHarness, 'generated opening prompt');
+  Coordinator.Steer(Input.DisplayText, Nil, poManual);
+  Final := Default(TAssistantTurnSnapshot);
+  Final.Truncated := True;
+  Sink.Finish('mixed', Final);
+  CheckSynchronize;
+  Check((Captured.PromptOrigin = poHarness) And (Captured.ModelInput <> Input.ModelInput), 'generated continuation');
+  Deliver(Sink, 'mixed');
+  CheckSynchronize;
+  Origins := Coordinator.LastUpdate.Snapshot.PromptOrigins;
+  Check((Length(Origins) = 3) And (Origins[0] = poHarness) And (Origins[1] = poManual) And (Origins[2] = poHarness), 'mixed prompt order');
+  Options.ContinueTurn := Nil;
+  Input.PromptOrigin := poManual;
   BeginRun('close');
   Count := Gateway.Updates;
   Before := History.TurnCount;
@@ -244,6 +274,7 @@ Begin
   Info.DisplayName := 'Fake';
   Info.ReadyKind := erSignedIn;
   Info.Support := AbsentCapabilitySet;
+  Info.Support[acSteer] := asNative;
   RegisterAssistantBackend(Info);
   RegisterAssistantTurnFactory(Info.Id, TFake);
   Info.Id := 'alternate-test';

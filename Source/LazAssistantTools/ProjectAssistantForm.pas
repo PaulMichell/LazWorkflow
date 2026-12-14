@@ -224,8 +224,9 @@ Type
     Procedure LoadConnectionSettings;
     Procedure RefreshChatGPTBinding;
     Procedure RecordCompletedUsage;
-    Function StartInteractiveTurn(Const DisplayText, ModelInput: String; WithContext, Review: Boolean; Const Refs: TAssistantImageRefArray): Boolean;
-    Function SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Out Failure: String): Boolean;
+    Function StartInteractiveTurn(Const DisplayText, ModelInput: String; Origin: TAssistantPromptOrigin; WithContext, Review: Boolean;
+      Const Refs: TAssistantImageRefArray): Boolean;
+    Function SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin; Out Failure: String): Boolean;
     Procedure TurnUpdated(Const Change: TAssistantTurnUpdate);
     Procedure ReleaseTurn;
     Procedure BeginSubmittedTurn(Const DisplayText, SubmitText: String; WithContext: Boolean);
@@ -234,7 +235,7 @@ Type
     Procedure ApplyTurnEvents(Const Events: TAssistantEventArray);
     Procedure ApplyClaudeRateLimit(Const RateLimitJson: String);
     Function CodexIdentityBinding: TCodexThreadBinding;
-    Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
+    Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
     Procedure AdoptRecoverySentence(Const Sentence: String);
@@ -487,7 +488,7 @@ Type
     Procedure SetBusyCursor(IsBusy: Boolean);
     Procedure SetOpenBusy(IsBusy: Boolean);
     Procedure AppendMessage(Const Role, Content: String);
-    Procedure BeginAssistantReply;
+    Procedure BeginAssistantReply(Origin: TAssistantPromptOrigin = poManual);
     Procedure RevealSubmittedPrompt;
     Procedure ApplyAssistantSnapshots(Const ContentSnapshot, ThinkingSnapshot: String);
     Procedure EnsureFinalAssistantSummary;
@@ -514,12 +515,12 @@ Type
     Procedure BeginRemoteTurn(SaveFirst: Boolean);
     { Ends BeginRemoteTurn. When the turn did not start for unsaved work, ErrorText becomes that reason. }
     Procedure EndRemoteTurn(Var ErrorText: String);
-    Function RemoteSubmitText(Const MessageText: String; Out ErrorText: String): Boolean;
+    Function RemoteSubmitText(Const MessageText: String; Origin: TAssistantPromptOrigin; Out ErrorText: String): Boolean;
     Function StartRemoteRunPlan(Out ErrorText: String): Boolean;
     Function StartRemoteTask(Const TaskId, Note: String; Out ErrorText: String): Boolean;
-    Function SubmitUserText(Const UserText: String; AutoSend: Boolean): Boolean;
+    Function SubmitUserText(Const UserText: String; AutoSend: Boolean; Origin: TAssistantPromptOrigin): Boolean;
     { DisplayText is shown/stored; ApiText is what the model receives (may include extra directives). }
-    Function SubmitUserTextEx(Const DisplayText, ApiText: String; AutoSend: Boolean): Boolean;
+    Function SubmitUserTextEx(Const DisplayText, ApiText: String; AutoSend: Boolean; Origin: TAssistantPromptOrigin): Boolean;
     { Plan or Document directive, then the user text, then the IDE context block. Chat is the user text only. }
     Function BuildSubmitApiText(Const ModelText: String; Out WithContext: Boolean): String;
     Procedure SteerQueuedText(Const UserText: String);
@@ -601,7 +602,7 @@ Type
     { SaveFirst is the phone's Yes to the save question. Without it, unsaved work that the turn could edit refuses
       the prompt with AssistantUnsavedEditsRefusal, and nothing is saved or started. }
     Function RemoteSubmit(Const MessageText: String; SaveFirst: Boolean; Out ErrorText: String;
-      Const ClientCommandId: String = ''): Boolean;
+      Const ClientCommandId: String = ''; Origin: TAssistantPromptOrigin = poManual): Boolean;
     Function RemoteSteer(Const MessageText: String; Out ErrorText: String): Boolean;
     Function RemoteStop(Out ErrorText: String): Boolean;
     Procedure ToggleUsageBenchmark;
@@ -3197,8 +3198,8 @@ Begin
   AssistantSessionObserve.TouchAssistantMirror;
 End;
 
-Function TProjectAssistantForm.StartInteractiveTurn(Const DisplayText, ModelInput: String; WithContext, Review: Boolean;
-  Const Refs: TAssistantImageRefArray): Boolean;
+Function TProjectAssistantForm.StartInteractiveTurn(Const DisplayText, ModelInput: String; Origin: TAssistantPromptOrigin;
+  WithContext, Review: Boolean; Const Refs: TAssistantImageRefArray): Boolean;
 Var
   Value: TAssistantTurnInput;
   Options: TAssistantTurnOptions;
@@ -3225,7 +3226,7 @@ Begin
   TurnConnection := FActiveConnectionId;
   TurnTarget := AssistantTarget.Identity;
   SetSending(True);
-  BeginAssistantReply;
+  BeginAssistantReply(Origin);
   RevealSubmittedPrompt;
   Skills := TStringList.Create;
   Try
@@ -3238,6 +3239,7 @@ Begin
       Value.Mode := ActiveMode;
       Value.ModelInput := ModelInput;
       Value.DisplayText := DisplayText;
+      Value.PromptOrigin := Origin;
       Value.Attachments := Refs;
       Value.EventsFile := BeginTurnEventsFile;
       Value.PreferResume := AssistantTurnContinuity(FActiveBackend).KeepRuntime;
@@ -3345,7 +3347,8 @@ Begin
   FinishAssistantReply(TurnResult.ErrorText);
 End;
 
-Function TProjectAssistantForm.SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Out Failure: String): Boolean;
+Function TProjectAssistantForm.SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin;
+  Out Failure: String): Boolean;
 Begin
   Result := False;
   Failure := 'No active turn.';
@@ -3356,7 +3359,7 @@ Begin
       Exit;
     End;
   Try
-    Coordinator.Steer(MessageText, Refs);
+    Coordinator.Steer(MessageText, Refs, Origin);
   Except
     On Error: EAssistantTurnUnavailable Do
       Begin
@@ -3364,7 +3367,7 @@ Begin
         Exit;
       End;
   End;
-  NoteDirectSteer(MessageText, Refs);
+  NoteDirectSteer(MessageText, Refs, Origin);
   SetStreamPhase(AssistantPhaseSteering);
   Failure := '';
   Result := True;
@@ -4583,10 +4586,10 @@ Begin
       End;
     aekSteerQueued:
       Begin
-        FTrace.AddSteer(Event.Text);
+        FTrace.AddSteer(Event.Text).PromptOrigin := Event.PromptOrigin;
         { Pictures travel as a user block, not as a sentence that names the file. }
         If Event.AttachmentsJson <> '' Then
-          FTrace.AppendUserImages(Event.AttachmentsJson);
+          FTrace.AppendUserImages(Event.AttachmentsJson, Event.PromptOrigin);
       End;
     aekInterjected:
       Begin
@@ -4674,7 +4677,7 @@ Begin
     RefreshChatDisplay(True);
 End;
 
-Procedure TProjectAssistantForm.BeginAssistantReply;
+Procedure TProjectAssistantForm.BeginAssistantReply(Origin: TAssistantPromptOrigin);
 Begin
   FLiveContent := '';
   FLiveThinking := '';
@@ -4700,7 +4703,7 @@ Begin
   If Assigned(FTrace) Then
     Begin
       FTrace.Clear;
-      FTrace.EnsureUser(FDisplayUser);
+      FTrace.AddUser(FDisplayUser).PromptOrigin := Origin;
       ApplyTurnAttachmentsToTrace(FTrace, FComposerImagesJson);
       FTrace.StartThinking(0);
     End;
@@ -5210,12 +5213,12 @@ Begin
   RemoteRefusal := '';
 End;
 
-Function TProjectAssistantForm.SubmitUserText(Const UserText: String; AutoSend: Boolean): Boolean;
+Function TProjectAssistantForm.SubmitUserText(Const UserText: String; AutoSend: Boolean; Origin: TAssistantPromptOrigin): Boolean;
 Begin
-  Result := SubmitUserTextEx(UserText, UserText, AutoSend);
+  Result := SubmitUserTextEx(UserText, UserText, AutoSend, Origin);
 End;
 
-Function TProjectAssistantForm.SubmitUserTextEx(Const DisplayText, ApiText: String; AutoSend: Boolean): Boolean;
+Function TProjectAssistantForm.SubmitUserTextEx(Const DisplayText, ApiText: String; AutoSend: Boolean; Origin: TAssistantPromptOrigin): Boolean;
 Var
   FinalApi, ModelText, BlockReason: String;
   WithContext: Boolean;
@@ -5255,7 +5258,7 @@ Begin
   MaybeWarnHighContextUsage;
   ModelText := AssistantImageModelText(ApiText, Length(Refs));
   FinalApi := BuildSubmitApiText(ModelText, WithContext);
-  Result := StartInteractiveTurn(DisplayText, FinalApi, WithContext, False, Refs);
+  Result := StartInteractiveTurn(DisplayText, FinalApi, Origin, WithContext, False, Refs);
 End;
 
 Procedure TProjectAssistantForm.SteerQueuedText(Const UserText: String);
@@ -5263,14 +5266,14 @@ Var
   Failure: String;
 Begin
   If Trim(UserText) = '' Then Exit;
-  If Not SteerTurn(UserText, Nil, Failure) Then
+  If Not SteerTurn(UserText, Nil, poManual, Failure) Then
     Begin
       InputMemo.Text := UserText;
       SetCurrentSystemNote(Failure);
     End;
 End;
 
-Procedure TProjectAssistantForm.NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray);
+Procedure TProjectAssistantForm.NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
 Var
   Block: TTraceBlock;
 Begin
@@ -5279,9 +5282,10 @@ Begin
   If (Not Assigned(FTrace)) Or (Not FSending) Then
     Exit;
   Block := FTrace.AddSteer(Trim(SteerText));
+  Block.PromptOrigin := Origin;
   Block.Running := False;
   If Length(Refs) > 0 Then
-    FTrace.AppendUserImages(AssistantImageRefsToJson(Refs));
+    FTrace.AppendUserImages(AssistantImageRefsToJson(Refs), Origin);
   If FViewingLive And Assigned(FTraceView) Then
     FTraceView.Sync(FTrace, True);
   AssistantSessionObserve.TouchAssistantMirror;
@@ -6110,7 +6114,7 @@ Begin
         Begin
           ParseAssistantImageRefs(FComposerImagesJson, Refs);
           Refs := LimitAssistantImageRefs(Refs);
-          If Not SteerTurn(UserText, Refs, Reason) Then
+          If Not SteerTurn(UserText, Refs, poManual, Reason) Then
             Begin
               SetCurrentSystemNote(Reason);
               PicturesStay;
@@ -6139,7 +6143,7 @@ Begin
     End;
   If Not TurnEngineReady Then
     Exit;
-  If Not SubmitUserText(UserText, True) Then Exit;
+  If Not SubmitUserText(UserText, True, poManual) Then Exit;
   InputMemo.Clear;
   StashComposerImages;
 End;
@@ -6307,7 +6311,7 @@ End;
 Procedure TProjectAssistantForm.SubmitReviewRequest(Const DisplayLabel, ApiText: String);
 Begin
   If (Trim(ApiText) = '') Or FSending Or Not TurnEngineReady Then Exit;
-  StartInteractiveTurn(DisplayLabel, ApiText, False, True, Nil);
+  StartInteractiveTurn(DisplayLabel, ApiText, poHarness, False, True, Nil);
 End;
 
 Procedure TProjectAssistantForm.ReviewProject(Reason: TCompileReason; Const KindLabel: String);
@@ -6961,7 +6965,7 @@ Begin
   SubmitUserTextEx(
     'Fix Error: ' + FormatMessageLine(Line),
     Prompt,
-    True);
+    True, poHarness);
   If Not FSending Then
     UnlockModeAfterSend;
 End;
@@ -7212,7 +7216,7 @@ Begin
   Form.ClearBuildWorkTracking;
   Form.ForceModeAndLock(TaskMode);
   Form.ShowChatSurfaceKeepMode;
-  Started := Form.SubmitUserTextEx(Request.DisplayLabel, Request.ApiText, True);
+  Started := Form.SubmitUserTextEx(Request.DisplayLabel, Request.ApiText, True, poHarness);
   If Not Started Then
     Form.UnlockModeAfterSend;
 End;
@@ -8204,7 +8208,7 @@ Begin
       Run.TurnCompacted := False;
       Run.TurnStarted := GetTickCount64;
       Run.Waiting := True;
-      If Not RemoteSubmit(Prompt, False, Problem, Run.CommandId) Then Raise Exception.Create(Problem);
+      If Not RemoteSubmit(Prompt, False, Problem, Run.CommandId, poHarness) Then Raise Exception.Create(Problem);
     Except
       On E: Exception Do StopUsageBenchmark(E.Message);
     End;
@@ -8214,12 +8218,12 @@ Begin
 End;
 
 Function TProjectAssistantForm.RemoteSubmit(Const MessageText: String; SaveFirst: Boolean; Out ErrorText: String;
-  Const ClientCommandId: String): Boolean;
+  Const ClientCommandId: String; Origin: TAssistantPromptOrigin): Boolean;
 Begin
   BeginRemoteTurn(SaveFirst);
   LiveClientCommandId := ClientCommandId;
   Try
-    Result := RemoteSubmitText(MessageText, ErrorText);
+    Result := RemoteSubmitText(MessageText, Origin, ErrorText);
   Finally
     EndRemoteTurn(ErrorText);
     If Not Result Then
@@ -8227,7 +8231,7 @@ Begin
   End;
 End;
 
-Function TProjectAssistantForm.RemoteSubmitText(Const MessageText: String; Out ErrorText: String): Boolean;
+Function TProjectAssistantForm.RemoteSubmitText(Const MessageText: String; Origin: TAssistantPromptOrigin; Out ErrorText: String): Boolean;
 Begin
   Result := False;
   ErrorText := '';
@@ -8243,7 +8247,7 @@ Begin
       ErrorText := AssistantTurnUnavailableSentence(FActiveBackend);
       Exit;
     End;
-  If Not SubmitUserTextEx(Trim(MessageText), Trim(MessageText), True) Then
+  If Not SubmitUserTextEx(Trim(MessageText), Trim(MessageText), True, Origin) Then
     Begin
       If Assigned(AssistantClient) And (AssistantClient.LastError <> '') Then
         ErrorText := AssistantClient.LastError
@@ -8271,7 +8275,7 @@ Begin
       ErrorText := 'Nothing is running to steer.';
       Exit;
     End;
-  If Not SteerTurn(Trim(MessageText), Refs, ErrorText) Then Exit;
+  If Not SteerTurn(Trim(MessageText), Refs, poManual, ErrorText) Then Exit;
   SetStreamPhase(AssistantPhaseSteering);
   WorkflowLogger.Info('ProjectAssistant', 'Steer queued (' + IntToStr(Length(Trim(MessageText))) + ' chars)');
   Result := True;
@@ -8465,7 +8469,7 @@ Begin
   ForceModeAndLock(amBuild);
   ShowChatSurfaceKeepMode;
   SetBuildStatusFeedback('Working on: ' + Title);
-  If Not SubmitUserText(Prompt, True) Then
+  If Not SubmitUserText(Prompt, True, poHarness) Then
     Begin
       UnlockModeAfterSend;
       ClearBuildWorkTracking;

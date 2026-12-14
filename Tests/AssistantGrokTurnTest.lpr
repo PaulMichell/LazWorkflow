@@ -225,13 +225,19 @@ Begin
     Options.BackendId := Info.Id;
     Options.Offer.InspectFiles := True;
     Options.RetryLimit := 1;
+    Input.PromptOrigin := poHarness;
     Run('multi', 'unique-opening', False);
+    Check((Length(Coordinator.LastUpdate.Snapshot.PromptOrigins) = 1) And
+      (Coordinator.LastUpdate.Snapshot.PromptOrigins[0] = poHarness), 'actor retry keeps one generated prompt');
+    Input.PromptOrigin := poManual;
     Check((RoundCount = 3) And (Waits = 1) And (Workers = 1) And (Gateway.Calls = 2), 'retry only the interrupted round');
     Check((Requests[2] = Requests[3]) And (Pos('fixture-first', Requests[3]) > 0) And (Pos('fixture-second', Requests[3]) > 0),
       'both tool results survive retry');
     Check(History.GetTurn(0, Turn) And (Turn.Response = 'Finished.') And (Turn.MessagesJson <> '') And
       (Coordinator.LastUpdate.Snapshot.ToolCount = 2), 'store completed tool exchange');
     Run('follow', 'unique-followup', False);
+    Check((Length(Coordinator.LastUpdate.Snapshot.PromptOrigins) = 1) And
+      (Coordinator.LastUpdate.Snapshot.PromptOrigins[0] = poManual), 'next message starts with manual origin');
     Check((Pos('unique-opening', Requests[4]) > 0) And (PosEx('unique-opening', Requests[4], Pos('unique-opening', Requests[4]) + 1) = 0) And
       (Pos('fixture-first', Requests[4]) > 0) And (Pos('unique-followup', Requests[4]) > 0), 'restore local history once');
     Check(History.GetTurn(1, Turn) And (Pos('unique-opening', Turn.MessagesJson) = 0), 'save only new messages');

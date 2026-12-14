@@ -38,6 +38,7 @@ Type
   Public
     ID: String;
     Kind: TTraceBlockKind;
+    PromptOrigin: TAssistantPromptOrigin;
     Title: String;
     ToolName: String;
     ToolId: String;
@@ -73,7 +74,7 @@ Type
     Procedure SetUserImages(Const Ids, Names: Array Of String);
     Procedure SetUserImageRefs(Const Refs: TTraceImageRefArray);
     { A picture the user attached to a steer. Not a model image. }
-    Procedure AppendUserImages(Const ImagesJson: String);
+    Procedure AppendUserImages(Const ImagesJson: String; Origin: TAssistantPromptOrigin = poManual);
     { Model pictures stay on the tool that returned them. They are not a user prompt. }
     Procedure AttachBlockImages(Block: TTraceBlock; Const ImagesJson: String);
     { Saved traces used to store those pictures as empty user cards. Fold them back. }
@@ -453,7 +454,7 @@ Begin
     Block.ImageRefs[Base + I] := Refs[I];
 End;
 
-Procedure TAssistantTrace.AppendUserImages(Const ImagesJson: String);
+Procedure TAssistantTrace.AppendUserImages(Const ImagesJson: String; Origin: TAssistantPromptOrigin);
 Var
   Block: TTraceBlock;
   Refs: TTraceImageRefArray;
@@ -461,7 +462,11 @@ Begin
   Refs := ImageRefsFromJsonText(ImagesJson);
   If Length(Refs) = 0 Then Exit;
   Block := AddUser('');
-  If Assigned(Block) Then Block.ImageRefs := Refs;
+  If Assigned(Block) Then
+    Begin
+      Block.PromptOrigin := Origin;
+      Block.ImageRefs := Refs;
+    End;
 End;
 
 Procedure TAssistantTrace.AttachBlockImages(Block: TTraceBlock; Const ImagesJson: String);

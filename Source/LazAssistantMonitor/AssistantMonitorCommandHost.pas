@@ -18,7 +18,7 @@ Procedure UnregisterMonitorFormCommands;
 Implementation
 
 Uses
-  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantSaveBeforeTurn, AssistantMonitorStore;
+  SysUtils, ProjectAssistantForm, AssistantConversation, AssistantEvents, AssistantSaveBeforeTurn, AssistantMonitorStore;
 
 Type
   TFormCommandHost = Class(TMonitorCommandHost)
@@ -83,7 +83,7 @@ Begin
   Form := OpenProjectAssistantForm;
   If Not Assigned(Form) Then
     Exit(MapFormAnswer(False, 'The assistant window is closed.', ''));
-  Result := MapFormAnswer(Form.RemoteSubmit(Text, SaveFirst, ErrorText, CommandId), ErrorText, '');
+  Result := MapFormAnswer(Form.RemoteSubmit(Text, SaveFirst, ErrorText, CommandId, poManual), ErrorText, '');
   If Result.Ok Then
     ClaimExistingTurn(CommandId, Result.TurnId);
 End;
