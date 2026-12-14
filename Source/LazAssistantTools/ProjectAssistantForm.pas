@@ -4746,7 +4746,7 @@ Begin
     Exit;
   Try
     If Not FStreamingActive Then
-      BeginAssistantReply;
+      BeginAssistantReply(OpeningPromptOrigin(TurnResult.PromptOrigins));
     { Always keep live buffers for the background stream. A continuation round
       starts empty; keep the answer already shown until the new text arrives. }
     If FHoldingContinuation And (FHeldAnswer <> '') Then

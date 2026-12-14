@@ -348,7 +348,13 @@ Function RecordedReplyName(Const Identity: TAssistantAttribution): String;
 Begin
   Result := Trim(Identity.ConnectionName);
   If Result = '' Then Result := Trim(Identity.ReportedModel);
-  If Result = '' Then Result := Trim(Identity.RequestedModel);
+  If Result = '' Then
+    Begin
+      Result := Trim(Identity.RequestedModel);
+      { Older turns stored the provider and model together without a connection name. }
+      If Pos('ChatGPT / ', Result) = 1 Then Result := 'ChatGPT'
+      Else If Pos('Claude / ', Result) = 1 Then Result := 'Claude';
+    End;
   If Result = '' Then Result := 'Unknown model';
 End;
 

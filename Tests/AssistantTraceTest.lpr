@@ -414,6 +414,14 @@ Begin
     Turn.Model := '';
     Trace.RestoreTurn(Turn, '');
     Check('unattributed legacy reply', Trace[1].Title = 'Unknown model');
+    Turn.Model := 'ChatGPT / gpt-6.3-astra';
+    Turn.PromptOrigins := [poHarness];
+    Trace.RestoreTurn(Turn, '');
+    Check('plan prompt and legacy provider', (Trace[0].Title = 'Assistant') And (Trace[1].Title = 'ChatGPT'));
+    Turn.Attribution.ConnectionName := 'ChatGPT / Team';
+    Turn.PromptOrigins := [poManual];
+    Trace.RestoreTurn(Turn, '');
+    Check('manual prompt and explicit name', (Trace[0].Title = 'User') And (Trace[1].Title = 'ChatGPT / Team'));
     SetLength(Events, 2);
     Event := Default(TAssistantEvent);
     Event.Kind := aekAttribution;
