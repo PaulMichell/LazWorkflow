@@ -17,7 +17,7 @@
     </CompilerOptions>
     <Description Value="Styled edit, memo and virtual list controls with a compact Markdown loader"/>
     <License Value="LGPL-2.1-or-later with static linking exception"/>
-    <Version Major="1" Minor="0" Release="0" Build="0"/>
+    <Version Major="1" Minor="2" Release="0" Build="0"/>
     <Files Count="11">
       <Item1>
         <Filename Value="../Source/LazStyledText/RegLazStyledText.pas"/>

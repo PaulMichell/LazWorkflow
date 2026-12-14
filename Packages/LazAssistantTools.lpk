@@ -16,7 +16,7 @@
     </CompilerOptions>
     <Description Value="Assistant chat UI, live styled Markdown windows and compiler integration for Lazarus IDE"/>
     <License Value="LGPL-2.1-or-later with static linking exception"/>
-    <Version Minor="1"/>
+    <Version Minor="2"/>
     <Files>
       <Item>
         <Filename Value="../Source/LazAssistantTools/RegLazAssistantTools.pas"/>

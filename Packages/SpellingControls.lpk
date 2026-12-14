@@ -17,7 +17,7 @@
     </CompilerOptions>
     <Description Value="Spell-check memo and engine for ordinary LCL applications. No LazWorkflow or IDE dependency."/>
     <License Value="LGPL-2.1-or-later with static linking exception"/>
-    <Version Major="0" Minor="1" Release="0" Build="0"/>
+    <Version Major="0" Minor="2" Release="0" Build="0"/>
     <Files Count="13">
       <Item1>
         <Filename Value="../Source/SpellingControls/RegSpellingControls.pas"/>
