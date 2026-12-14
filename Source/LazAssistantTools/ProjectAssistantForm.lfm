@@ -113,22 +113,24 @@ object ProjectAssistantForm: TProjectAssistantForm
         TabOrder = 6
       end
       object ShowThinkingCheck: TCheckBox
-        Left = 690
+        Left = 694
         Height = 22
         Top = 4
-        Width = 116
+        Width = 114
+        BorderSpacing.Left = 8
         Caption = 'Show Thinking'
-        OnChange = DisplayPreferenceChange
         TabOrder = 7
+        OnChange = DisplayPreferenceChange
       end
       object ShowToolCallsCheck: TCheckBox
-        Left = 810
+        Left = 816
         Height = 22
         Top = 4
-        Width = 126
+        Width = 118
+        BorderSpacing.Left = 8
         Caption = 'Show Tool Calls'
-        OnChange = DisplayPreferenceChange
         TabOrder = 8
+        OnChange = DisplayPreferenceChange
       end
     end
   end
@@ -590,6 +592,8 @@ object ProjectAssistantForm: TProjectAssistantForm
             BorderSpacing.Left = 2
             BorderSpacing.Bottom = 2
             TabOrder = 0
+            DictionaryDirectory = '/usr/share/hunspell'
+            LibraryPath = 'libhunspell-1.7.so.0'
           end
         end
         object AttachmentStrip: TPanel
