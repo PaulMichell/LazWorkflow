@@ -302,6 +302,71 @@ Begin
   End;
 End;
 
+{ Freeze the corrected wire format for direct comparison with the production encoder. }
+Function ReferenceQuote(Const Value: String): String;
+Var
+  Index: Integer;
+  C: Char;
+Begin
+  Result := '"';
+  For Index := 1 To Length(Value) Do
+    Begin
+      C := Value[Index];
+      Case C Of
+        '"', '\': Result := Result + '\' + C;
+        #8: Result := Result + '\b';
+        #9: Result := Result + '\t';
+        #10: Result := Result + '\n';
+        #13: Result := Result + '\r';
+        #0..#7, #11, #12, #14..#31: Result := Result + '\u00' + IntToHex(Ord(C), 2);
+      Else
+        Result := Result + C;
+      End;
+    End;
+  Result := Result + '"';
+End;
+
+Procedure MeasureQuotes(Const LabelText, Pattern: String; ByteCount: Integer);
+Var
+  Sample, Encoded, Expected: String;
+  Index, Repetitions: Integer;
+  Started, ReferenceTime, CodecTime: QWord;
+Begin
+  SetLength(Sample, ByteCount);
+  For Index := 1 To ByteCount Do
+    Sample[Index] := Pattern[1 + (Index - 1) Mod Length(Pattern)];
+  Repetitions := (64 * 1024 * 1024) Div ByteCount;
+  Started := GetTickCount64;
+  For Index := 1 To Repetitions Do
+    Expected := ReferenceQuote(Sample);
+  ReferenceTime := GetTickCount64 - Started;
+  Started := GetTickCount64;
+  For Index := 1 To Repetitions Do
+    Encoded := MonitorJsonQuote(Sample);
+  CodecTime := GetTickCount64 - Started;
+  Check(LabelText + ' wire parity ' + IntToStr(ByteCount), Encoded = Expected);
+  WriteLn('repetitions=', Repetitions, ' reference_ms=', ReferenceTime, ' codec_ms=', CodecTime);
+End;
+
+Procedure MeasureQuoteSize(ByteCount: Integer);
+Begin
+  MeasureQuotes('plain', 'Monitor response', ByteCount);
+  MeasureQuotes('multilingual', 'A'#$C3#$A9#$E4#$B8#$AD#$CE#$A9, ByteCount);
+  MeasureQuotes('escaped', '"\'#8#9#10#13#0#27, ByteCount);
+End;
+
+Procedure TestQuoteParity;
+Var
+  Bytes: String;
+  Index: Integer;
+Begin
+  Check('empty quote parity', MonitorJsonQuote('') = ReferenceQuote(''));
+  SetLength(Bytes, 256);
+  For Index := 0 To 255 Do
+    Bytes[Index + 1] := Chr(Index);
+  Check('all byte values retain wire encoding', MonitorJsonQuote(Bytes) = ReferenceQuote(Bytes));
+End;
+
 Procedure TestPulseCuts;
 Const
   Characters: Array[1..4] Of AnsiString = ('X', #$C3#$A9, #$E2#$82#$AC, #$F0#$9F#$98#$80);
@@ -698,6 +763,14 @@ Begin
   If (ParamCount = 2) And (ParamStr(1) = '--measure-tail') Then
     Begin
       MeasurePulseTail(StrToInt(ParamStr(2)));
+      ExitCode := Ord(FailCount <> 0);
+      Exit;
+    End;
+  TestQuoteParity;
+  If (ParamCount = 1) And (ParamStr(1) = '--measure-quotes') Then
+    Begin
+      MeasureQuoteSize(1024);
+      MeasureQuoteSize(MonitorPulseTextCap);
       ExitCode := Ord(FailCount <> 0);
       Exit;
     End;

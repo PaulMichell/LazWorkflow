@@ -73,26 +73,67 @@ Const
   PulseHashPrime = UInt64(1099511628211);
 
 Function MonitorJsonQuote(Const Value: String): String;
+Const
+  HexDigits = '0123456789ABCDEF';
 Var
-  Index: Integer;
+  Index, RunStart, Destination, EncodedSize: SizeInt;
   C: Char;
 Begin
-  Result := '"';
+  { Include both quotes and check every expansion before allocating. }
+  {$PUSH}{$Q+}
+  EncodedSize := Length(Value) + 2;
+  For Index := 1 To Length(Value) Do
+    Case Value[Index] Of
+      '"', '\', #8, #9, #10, #13: Inc(EncodedSize);
+      #0..#7, #11, #12, #14..#31: Inc(EncodedSize, 5);
+    Else
+      Continue;
+    End;
+  {$POP}
+  SetLength(Result, EncodedSize);
+  Result[1] := '"';
+  Result[EncodedSize] := '"';
+  If EncodedSize - 2 = Length(Value) Then
+    Begin
+      If Value <> '' Then
+        Move(Value[1], Result[2], Length(Value));
+      Exit;
+    End;
+  Destination := 2;
+  RunStart := 1;
   For Index := 1 To Length(Value) Do
     Begin
       C := Value[Index];
+      If Not (C In [#0..#31, '"', '\']) Then
+        Continue;
+      If Index > RunStart Then
+        Begin
+          Move(Value[RunStart], Result[Destination], Index - RunStart);
+          Inc(Destination, Index - RunStart);
+        End;
+      Result[Destination] := '\';
+      Inc(Destination);
       Case C Of
-        '"', '\': Result := Result + '\' + C;
-        #8: Result := Result + '\b';
-        #9: Result := Result + '\t';
-        #10: Result := Result + '\n';
-        #13: Result := Result + '\r';
-        #0..#7, #11, #12, #14..#31: Result := Result + '\u00' + IntToHex(Ord(C), 2);
+        '"', '\': Result[Destination] := C;
+        #8: Result[Destination] := 'b';
+        #9: Result[Destination] := 't';
+        #10: Result[Destination] := 'n';
+        #13: Result[Destination] := 'r';
       Else
-        Result := Result + C;
+        Begin
+          Result[Destination] := 'u';
+          Result[Destination + 1] := '0';
+          Result[Destination + 2] := '0';
+          Result[Destination + 3] := HexDigits[1 + (Ord(C) Shr 4)];
+          Result[Destination + 4] := HexDigits[1 + (Ord(C) And 15)];
+          Inc(Destination, 4);
+        End;
       End;
+      Inc(Destination);
+      RunStart := Index + 1;
     End;
-  Result := Result + '"';
+  If RunStart <= Length(Value) Then
+    Move(Value[RunStart], Result[Destination], Length(Value) - RunStart + 1);
 End;
 
 Function BoolText(Value: Boolean): String;
