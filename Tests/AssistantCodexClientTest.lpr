@@ -359,6 +359,21 @@ Var
   TestMode: TAssistantMode;
   Marker: String;
 
+  Procedure ExpectUnavailable(Const Reason: String);
+  Var
+    Failure: String;
+  Begin
+    Failure := '';
+    Backend := CreateAssistantTurnBackend('codex', Sink, Fixture);
+    Try
+      Backend.Start(TAssistantTurnRequest.Create(Value));
+    Except
+      On Error: EAssistantTurnUnavailable Do Failure := Error.Message;
+    End;
+    Backend := Nil;
+    Check(Reason, Failure = 'ChatGPT ' + Reason + '.');
+  End;
+
   Procedure RunTurn(Const Id, Prompt: String; Resume, Interrupt: Boolean);
   Var
     Deadline: QWord;
@@ -395,15 +410,42 @@ Begin
   Binding.Runtime := ParamStr(0);
   Binding.WorkingDirectory := ExtractFilePath(ParamStr(0));
   Binding.Model := Value.Model;
+  Value.RunId := 'startup';
+  Binding.TargetIdentity := 'before-restore';
+  ConfigureChatGPT(Binding, Fixture);
+  ExpectUnavailable('target does not match the active connection');
   Binding.TargetIdentity := Value.Target;
-  ConfigureChatGPT(Binding);
+  ConfigureChatGPT(Binding, Fixture);
+  Value.Model := 'other';
+  ExpectUnavailable('model does not match the active connection');
+  Value.Model := Binding.Model;
+  Value.RunId := '';
+  ExpectUnavailable('run identifier is missing');
+  Value.RunId := 'startup';
+  Value.ConversationId := '';
+  ExpectUnavailable('conversation identifier is missing');
+  Value.ConversationId := 'conversation';
+  ReleaseChatGPTConnection(Nil);
   AssignContinueMode('ok');
   Try
     RunTurn('first-run', 'FIRST_SECRET', False, False);
     Check('adapter streams first turn', Fixture.Stream = 'first');
     RunTurn('next-run', 'second-only', True, False);
     Check('adapter reuses live thread without stale output', (Fixture.State.Content = 'continued') And (Fixture.Stream = 'continued'));
+    Value.Target := 'second-folder';
+    ExpectUnavailable('target does not match the active connection');
+    Binding.TargetIdentity := Value.Target;
+    ConfigureChatGPT(Binding, Fixture);
+    Value.PreferResume := True;
+    RunTurn('switch-run', 'FIRST_SECRET', True, False);
+    Check('changed target starts a fresh thread', Fixture.Stream = 'first');
+    ReleaseChatGPTConnection(Fixture);
+    ExpectUnavailable('runtime is missing');
+    ConfigureChatGPT(Binding, Fixture);
+    RunTurn('reconnect-run', 'FIRST_SECRET', True, False);
+    Check('reconnect starts a fresh thread', Fixture.Stream = 'first');
     AssignContinueMode('');
+    Value.PreferResume := False;
     RunTurn('tool-run', 'drop-after-tool', False, False);
     Check('gateway received one correlated call', (Fixture.Calls = 1) And (Fixture.LastCall = 'tool-run/call-1'));
     Check('replay refusal retains cause', Pos('network connection failed', Fixture.State.ErrorText) > 0);

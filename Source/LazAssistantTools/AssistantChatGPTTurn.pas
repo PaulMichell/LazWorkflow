@@ -14,7 +14,9 @@ Uses
   AssistantCodexRun, AssistantTurnContracts, AssistantConversation, AssistantImages;
 
 /// The IDE supplies the trusted connection and target independently of model input.
-Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding);
+Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding; Host: TObject = Nil);
+/// Only the window that supplied the current binding may clear it.
+Procedure ReleaseChatGPTConnection(Host: TObject);
 Procedure ReleaseChatGPTWorker(Var Worker: TAssistantCodexRun);
 Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String): Boolean;
 Function StartChatGPT(Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String;
@@ -46,6 +48,7 @@ Type
 
 Var
   Connection: TCodexThreadBinding;
+  ConnectionHost: TObject;
   { The coordinator creates a new adapter for each attempt. Only an idle worker
     crosses that boundary. No event sink or tool channel follows it. }
   Parked: TAssistantCodexRun;
@@ -58,10 +61,16 @@ Begin
   Worker := Nil;
 End;
 
-Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding);
+Procedure ConfigureChatGPT(Const Binding: TCodexThreadBinding; Host: TObject);
 Begin
   If Assigned(Parked) And Not Parked.IdentityMatches(Binding) Then ReleaseChatGPTWorker(Parked);
   Connection := Binding;
+  ConnectionHost := Host;
+End;
+
+Procedure ReleaseChatGPTConnection(Host: TObject);
+Begin
+  If ConnectionHost = Host Then ConfigureChatGPT(EmptyCodexThreadBinding);
 End;
 
 Function ContinueChatGPT(Worker: TAssistantCodexRun; Const Binding: TCodexThreadBinding; Const Prompt, Wire, LogFile, RunId: String): Boolean;
@@ -102,9 +111,11 @@ Begin
   If Assigned(Worker) Then Raise EAssistantTurnUnavailable.Create('ChatGPT is busy.');
   Value := Request.Snapshot;
   Binding := Connection;
-  If (Binding.Runtime = '') Or (Binding.Model <> Value.Model) Or (Binding.TargetIdentity <> Value.Target) Or
-    (Value.RunId = '') Or (Value.ConversationId = '') Then
-    Raise EAssistantTurnUnavailable.Create('ChatGPT connection or target unavailable.');
+  If Binding.Runtime = '' Then Raise EAssistantTurnUnavailable.Create('ChatGPT runtime is missing.');
+  If Binding.Model <> Value.Model Then Raise EAssistantTurnUnavailable.Create('ChatGPT model does not match the active connection.');
+  If Binding.TargetIdentity <> Value.Target Then Raise EAssistantTurnUnavailable.Create('ChatGPT target does not match the active connection.');
+  If Value.RunId = '' Then Raise EAssistantTurnUnavailable.Create('ChatGPT run identifier is missing.');
+  If Value.ConversationId = '' Then Raise EAssistantTurnUnavailable.Create('ChatGPT conversation identifier is missing.');
   Binding.ConversationId := Value.ConversationId;
   If Value.Effort <> '' Then Binding.Effort := Value.Effort;
   Binding.Mode := Value.Mode;

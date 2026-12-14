@@ -4,7 +4,8 @@ Unit ProjectAssistantForm;
 
   Size note: exceeds the 1000 line preference. Reviewed 2026-11-06: a plan item writes a usage
   line; the run summary adds those lines. Reviewed 2026-11-10: the save check before a turn lives in
-  AssistantSaveBeforeTurn; the form only asks the question and routes the phone's answer. }
+  AssistantSaveBeforeTurn; the form only asks the question and routes the phone's answer.
+  Reviewed 2026-12-14: target restoration and turn dispatch share the window's connection lifecycle. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -221,6 +222,7 @@ Type
     FToolBroker: TAssistantToolBroker;
     Procedure ConfigureClaudeConnection;
     Procedure LoadConnectionSettings;
+    Procedure RefreshChatGPTBinding;
     Procedure RecordCompletedUsage;
     Function StartInteractiveTurn(Const DisplayText, ModelInput: String; WithContext, Review: Boolean; Const Refs: TAssistantImageRefArray): Boolean;
     Function SteerTurn(Const MessageText: String; Const Refs: TAssistantImageRefArray; Out Failure: String): Boolean;
@@ -1006,7 +1008,7 @@ Begin
   SetAssistantPlanViewerQuiet(False);
   If Assigned(AssistantClient) Then AssistantClient.DetachStreamCallbacks;
   FreeAndNil(Coordinator);
-  ConfigureChatGPT(EmptyCodexThreadBinding);
+  ReleaseChatGPTConnection(Self);
   FreeAndNil(FToolBroker);
   FreeAndNil(FIDEWorkspace);
   If Assigned(AssistantClient) Then
@@ -2942,10 +2944,7 @@ Begin
       End;
   End;
   ConfigureClaudeConnection;
-  If FActiveBackend = 'codex' Then
-    ConfigureChatGPT(CodexIdentityBinding)
-  Else
-    ConfigureChatGPT(EmptyCodexThreadBinding);
+  RefreshChatGPTBinding;
   If FSending And Assigned(Coordinator) And ((TurnConnection <> FActiveConnectionId) Or
     (TurnTarget <> AssistantTarget.Identity)) Then StopStream;
   If FActiveConnectionId <> PreviousId Then
@@ -2958,6 +2957,14 @@ Procedure TProjectAssistantForm.ReleaseTurn;
 Begin
   If FSending And Assigned(Coordinator) And Coordinator.Running Then StopStream;
   FreeAndNil(Coordinator);
+End;
+
+Procedure TProjectAssistantForm.RefreshChatGPTBinding;
+Begin
+  If FActiveBackend = 'codex' Then
+    ConfigureChatGPT(CodexIdentityBinding, Self)
+  Else
+    ReleaseChatGPTConnection(Self);
 End;
 
 Function TProjectAssistantForm.CodexIdentityBinding: TCodexThreadBinding;
@@ -3268,6 +3275,8 @@ Begin
               Broker := FToolBroker;
             End;
         End;
+      { Another window may have used the shared backend since the project was bound. }
+      RefreshChatGPTBinding;
       BeginWriteImageTurn;
       Channel := OpenIDEGateway(Value, Options, Broker);
       If Assigned(UsageBenchmark) And (LiveClientCommandId = UsageBenchmark.CommandId) Then
@@ -6592,6 +6601,8 @@ Begin
       RefreshChatDisplay(True, False);
       RefreshActivePlanChoices(Nil);
     End;
+  { The saved target and conversation are now available, including on first show. }
+  RefreshChatGPTBinding;
   UpdateStatusFooter;
   FMonitorBound := True;
   If Root <> '' Then
