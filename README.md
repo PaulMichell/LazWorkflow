@@ -13,7 +13,9 @@ designer, this project is for you.
 ![The Project Assistant running a plan inside Lazarus](Documents/AssistantPlanRun.png)
 
 *The Project Assistant in Build mode, part way through a plan. The conversation and tool calls are on the left. The plan
-on the right tracks each item as Not Started, In Progress, Blocked or Complete.*
+on the right tracks each item as Not Started, In Progress, Incomplete, Blocked or Complete.*
+
+Only the item currently being worked on shows **In Progress**. When you press Stop, an error interrupts work, or the turn ends, any item still in progress becomes **Incomplete**. The desktop and phone show it in lemon yellow. Run Plan resumes incomplete items before starting new ones.
 
 ## Why use an assistant inside Lazarus?
 

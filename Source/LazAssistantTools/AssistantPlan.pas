@@ -25,6 +25,7 @@ Const
   AssistantDefaultPlanFileName = 'Plan.md';
   AssistantPlanStatusNotStarted = 'not started';
   AssistantPlanStatusInProgress = 'in progress';
+  AssistantPlanStatusIncomplete = 'incomplete';
   AssistantPlanStatusComplete = 'complete';
   AssistantPlanStatusBlocked = 'blocked';
   { Canonical identity line. The reader also accepts the same text without the period. }
@@ -35,7 +36,7 @@ Const
   AssistantPlanPreviewMaxBytes = 48000;
 
 Type
-  TPlanSectionStatus = (pssUnknown, pssNotStarted, pssInProgress, pssComplete, pssBlocked);
+  TPlanSectionStatus = (pssUnknown, pssNotStarted, pssInProgress, pssIncomplete, pssComplete, pssBlocked);
 
   { One progress row: a ## context heading, or a ### item with a Status line. }
   TPlanSection = Class
@@ -127,9 +128,11 @@ Function FormatPlanSectionTile(Section: TPlanSection): String;
 { Scan AbsolutePath (or resolved relative) into Sections (of TPlanSection; caller owns list). }
 Function ScanPlanSections(Const RelativeOrAbsolute: String; Sections: TObjectList;
   Out ErrorText: String): Boolean;
-{ Next actionable item that is in progress, else the first not-started item. Blocked items are skipped. }
+{ Resume active work, then incomplete items, then unstarted items. }
 Function NextIncompletePlanSection(Sections: TObjectList): Integer;
-{ Rewrite Status: line for Sections[SectionIndex]; rescans not performed. }
+{ End active work without changing completed, blocked or unstarted items. }
+Function FinishPlanWork(Const PlanPath: String; Out ErrorText: String): Boolean;
+{ Starting an item also retires stale active markers in the same write. }
 Function SetPlanSectionStatus(Const RelativeOrAbsolute: String; SectionIndex: Integer;
   NewStatus: TPlanSectionStatus; Out ErrorText: String): Boolean;
 { One write: Status: blocked, and a User action line immediately after it.
@@ -876,7 +879,9 @@ Begin
     'the project .assistant settings. A folder scan does not add plans.' + LineEnding +
     '- `## N. Section title` is context (N = 1, 2, 3…). Do not put a Status line under `##`.' + LineEnding +
     '- `### N.M Item title` is an actionable item (1.1, 1.2, 2.1…). The next non-empty line must be ' +
-    '`Status: not started`, `Status: in progress`, `Status: complete`, or `Status: blocked`.' + LineEnding +
+    '`Status: not started`, `Status: in progress`, `Status: incomplete`, `Status: complete`, or `Status: blocked`.' + LineEnding +
+    '- Only the item being worked on is `in progress`. On Stop, error or turn finish, change any remaining ' +
+    '`in progress` item to `incomplete`. Resume incomplete items before starting new ones.' + LineEnding +
     '- `blocked` means a person must review or supply evidence. The plan runner does not repeat a blocked item.' + LineEnding +
     '- A `###` heading without that Status line is a note and is not a todo.' + LineEnding +
     '- Heading numbers are the only numbers. Do not add a second numbering scheme.' + LineEnding +
@@ -914,7 +919,8 @@ Begin
     'Work packages use a `##` heading. Actionable items use a `###` heading and a `Status:` line ' +
     'so Build mode can scan this file for TODO tiles.' + LineEnding +
     LineEnding +
-    'Status values: `not started` | `in progress` | `complete` | `blocked`' + LineEnding +
+    'Status values: `not started` | `in progress` | `incomplete` | `complete` | `blocked`' + LineEnding +
+    'Only the current item is in progress. Unfinished work becomes incomplete on Stop, error or turn end.' + LineEnding +
     LineEnding +
     '## 1. Overview' + LineEnding +
     LineEnding +
@@ -1170,6 +1176,7 @@ Begin
   Case Status Of
     pssNotStarted: Result := AssistantPlanStatusNotStarted;
     pssInProgress: Result := AssistantPlanStatusInProgress;
+    pssIncomplete: Result := AssistantPlanStatusIncomplete;
     pssComplete: Result := AssistantPlanStatusComplete;
     pssBlocked: Result := AssistantPlanStatusBlocked;
   Else
@@ -1188,6 +1195,8 @@ Begin
     Result := pssNotStarted
   Else If (T = AssistantPlanStatusInProgress) Or (T = 'wip') Or (T = 'doing') Then
     Result := pssInProgress
+  Else If T = AssistantPlanStatusIncomplete Then
+    Result := pssIncomplete
   Else If (T = AssistantPlanStatusComplete) Or (T = 'done') Or (T = 'finished') Then
     Result := pssComplete
   Else If T = AssistantPlanStatusBlocked Then
@@ -1213,6 +1222,7 @@ Begin
   Case Section.Status Of
     pssNotStarted: StatusLabel := 'Not started';
     pssInProgress: StatusLabel := 'In progress';
+    pssIncomplete: StatusLabel := 'Incomplete';
     pssComplete: StatusLabel := 'Complete';
     pssBlocked: StatusLabel := 'Blocked';
   Else
@@ -1226,10 +1236,11 @@ Function NextIncompletePlanSection(Sections: TObjectList): Integer;
 Var
   I: Integer;
   Section: TPlanSection;
-  FirstNotStarted: Integer;
+  FirstNotStarted, FirstIncomplete: Integer;
 Begin
   Result := -1;
   FirstNotStarted := -1;
+  FirstIncomplete := -1;
   If Not Assigned(Sections) Then
     Exit;
   For I := 0 To Sections.Count - 1 Do
@@ -1243,9 +1254,13 @@ Begin
         Continue;
       If Section.Status = pssInProgress Then
         Exit(I);
+      If (FirstIncomplete < 0) And (Section.Status = pssIncomplete) Then
+        FirstIncomplete := I;
       If (FirstNotStarted < 0) And (Section.Status = pssNotStarted) Then
         FirstNotStarted := I;
     End;
+  If FirstIncomplete >= 0 Then
+    Exit(FirstIncomplete);
   Result := FirstNotStarted;
 End;
 
@@ -1924,6 +1939,49 @@ Begin
   End;
 End;
 
+Function RetirePlanMarkers(Lines: TStringList; KeepLine: Integer): Boolean;
+Var
+  I, StatusLine: Integer;
+  Title, StatusText: String;
+Begin
+  Result := False;
+  For I := 0 To Lines.Count - 1 Do
+    If (PlanHeadingLevel(Lines[I], Title) = 3) And StatusFollowsHeading(Lines, I, StatusText, StatusLine) And
+      (StatusLine <> KeepLine) And (StrToPlanSectionStatus(StatusText) = pssInProgress) Then
+      Begin
+        Lines[StatusLine] := 'Status: ' + AssistantPlanStatusIncomplete;
+        Result := True;
+      End;
+End;
+
+Function FinishPlanWork(Const PlanPath: String; Out ErrorText: String): Boolean;
+Var
+  Resolved: String;
+  Lines: TStringList;
+Begin
+  Result := False;
+  If Not ResolvePlanPath(PlanPath, Resolved, ErrorText) Then
+    Exit;
+  Lines := TStringList.Create;
+  Try
+    Try
+      Lines.LoadFromFile(Resolved);
+      If RetirePlanMarkers(Lines, -1) Then
+        Begin
+          Lines.LineBreak := PlanFileLineBreak(Resolved);
+          SavePlanLines(Resolved, Lines);
+          PublishPlanFileWrite(Resolved, Lines.Text);
+        End;
+      Result := True;
+    Except
+      On E: Exception Do
+        ErrorText := E.Message;
+    End;
+  Finally
+    Lines.Free;
+  End;
+End;
+
 Function SetPlanSectionStatus(Const RelativeOrAbsolute: String; SectionIndex: Integer;
   NewStatus: TPlanSectionStatus; Out ErrorText: String): Boolean;
 Var
@@ -1962,6 +2020,8 @@ Begin
     Try
       Try
         SL.LoadFromFile(Resolved);
+        If NewStatus = pssInProgress Then
+          RetirePlanMarkers(SL, Section.StatusLineIndex);
         If Section.StatusLineIndex >= 0 Then
           Begin
             If Section.StatusLineIndex >= SL.Count Then

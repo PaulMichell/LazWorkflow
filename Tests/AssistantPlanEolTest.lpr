@@ -101,7 +101,7 @@ Begin
   Check('line-feed snippet replaces the status', ReplaceInMarkdownFile('Documents/Plan.md',
     'Status: not started' + #10 + #10 + 'Leave this line alone.',
     'Status: in progress' + #10 + #10 + 'Leave this line alone.',
-    False, False, Resolved, Err, ReplaceCount) And (ReplaceCount = 1));
+    False, Resolved, Err, ReplaceCount) And (ReplaceCount = 1));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(Path);
@@ -121,6 +121,18 @@ Begin
   Raw := ReadRaw(Path);
   Check('status change changes only the status', Raw = PlanBody(#13#10, 'in progress'));
   Check('status change keeps CRLF', (Pos(#13#10, Raw) > 0) And (Not HasBareLineFeed(Raw)));
+  Check('finish interrupted work', FinishPlanWork('Documents/Status.md', Err));
+  Check('interruption preserves CRLF', ReadRaw(Path) = PlanBody(#13#10, 'incomplete'));
+  Check('parse incomplete', StrToPlanSectionStatus('Incomplete') = pssIncomplete);
+  WriteRaw(Path, PlanBody(#10, 'in progress') + #10 + '### Second' + #10 + 'Status: in progress' + #10 +
+    '### Done' + #10 + 'Status: complete' + #10 + '### Waiting' + #10 + 'Status: blocked' + #10);
+  Check('resume second item', SetPlanSectionStatus('Documents/Status.md', 2, pssInProgress, Err));
+  Check('only second item active', ReadRaw(Path) = PlanBody(#10, 'incomplete') + #10 + '### Second' + #10 +
+    'Status: in progress' + #10 + '### Done' + #10 + 'Status: complete' + #10 + '### Waiting' + #10 + 'Status: blocked' + #10);
+  Check('finish second item', FinishPlanWork('Documents/Status.md', Err));
+  Raw := ReadRaw(Path);
+  Check('only unfinished items change', (Pos('Status: in progress', Raw) = 0) And
+    (Pos('Status: complete', Raw) > 0) And (Pos('Status: blocked', Raw) > 0));
 End;
 
 Procedure TestWriteKeepsExistingEnding(Const Root: String);
@@ -130,12 +142,12 @@ Begin
   Path := IncludeTrailingPathDelimiter(Root) + 'Documents' + PathDelim + 'Rewrite.md';
   WriteRaw(Path, PlanBody(#13#10, 'not started'));
   Check('rewrite of a CRLF plan returns', WriteMarkdownFile('Documents/Rewrite.md', PlanBody(#10, 'in progress'),
-    False, Resolved, Err));
+    Resolved, Err));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(Path);
   Check('rewrite keeps CRLF', Raw = PlanBody(#13#10, 'in progress'));
-  Check('new plan uses LF', WriteMarkdownFile('Documents/New.md', PlanBody(#13#10, 'not started'), False, Resolved, Err));
+  Check('new plan uses LF', WriteMarkdownFile('Documents/New.md', PlanBody(#13#10, 'not started'), Resolved, Err));
   If Err <> '' Then
     WriteLn(Err);
   Raw := ReadRaw(IncludeTrailingPathDelimiter(Root) + 'Documents' + PathDelim + 'New.md');

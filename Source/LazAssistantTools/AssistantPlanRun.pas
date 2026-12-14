@@ -56,6 +56,7 @@ Type
     Detail: String;
     PackagesWorked: Integer;
     NotStarted: Integer;
+    Incomplete: Integer;
     InProgress: Integer;
     Blocked: Integer;
     Complete: Integer;
@@ -68,7 +69,7 @@ Type
 
 Function DefaultPlanRunReportFacts: TPlanRunReportFacts;
 { Same line as the plan list, including the empty-plan suffix. }
-Function AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete: Integer): String;
+Function AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete: Integer; Incomplete: Integer = 0): String;
 Function AssistantPlanRunWhy(Const Facts: TPlanRunReportFacts): String;
 { Run total for the status card and the report: m:ss under an hour, h:mm:ss from an hour. }
 Function FormatPlanRunElapsed(ElapsedMs: QWord): String;
@@ -314,6 +315,7 @@ Begin
   Result.Detail := '';
   Result.PackagesWorked := 0;
   Result.NotStarted := 0;
+  Result.Incomplete := 0;
   Result.InProgress := 0;
   Result.Blocked := 0;
   Result.Complete := 0;
@@ -333,17 +335,19 @@ Begin
     Result := Format('%d:%2.2d', [Secs Div 60, Secs Mod 60]);
 End;
 
-Function AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete: Integer): String;
+Function AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete: Integer; Incomplete: Integer): String;
 Begin
   Result := Format('%d not started · %d in progress · %d blocked · %d complete',
     [NotStarted, InProgress, Blocked, Complete]);
-  If (NotStarted + InProgress + Blocked + Complete) = 0 Then
+  If Incomplete > 0 Then
+    Result := Result + Format(' · %d incomplete', [Incomplete]);
+  If (NotStarted + InProgress + Incomplete + Blocked + Complete) = 0 Then
     Result := Result + '  ·  no actionable items';
 End;
 
 Function PlanRunOpenCount(Const Facts: TPlanRunReportFacts): Integer;
 Begin
-  Result := Facts.NotStarted + Facts.InProgress;
+  Result := Facts.NotStarted + Facts.InProgress + Facts.Incomplete;
 End;
 
 Function AssistantPlanRunWhy(Const Facts: TPlanRunReportFacts): String;
@@ -447,7 +451,7 @@ Var
 Begin
   Why := AssistantPlanRunWhy(Facts);
   Result := '**Plan run ended:** ' + Why + LineEnding + LineEnding +
-    AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete);
+    AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete, Facts.Incomplete);
   If Facts.ElapsedMs > 0 Then
     Result := Result + LineEnding + LineEnding + 'Total run time: ' + FormatPlanRunElapsed(Facts.ElapsedMs) + '.';
   Blocked := AssistantPlanRunBlockedLines(Facts);
@@ -466,13 +470,13 @@ Begin
   If PlanRunOpenCount(Facts) > 0 Then
     Begin
       Result := 'Run Plan can continue.' + LineEnding + LineEnding +
-        AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete);
+        AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete, Facts.Incomplete);
       Exit;
     End;
   If Facts.Blocked > 0 Then
     Begin
       Result := AssistantPlanRunBlockedLeft + LineEnding + LineEnding +
-        AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete);
+        AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete, Facts.Incomplete);
       Blocked := AssistantPlanRunBlockedLines(Facts);
       If Blocked <> '' Then
         Result := Result + LineEnding + LineEnding + Blocked;
@@ -480,7 +484,7 @@ Begin
     End;
   If Facts.Complete > 0 Then
     Result := AssistantPlanRunAlreadyComplete + LineEnding + LineEnding +
-      AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete)
+      AssistantPlanRunCountsLine(Facts.NotStarted, Facts.InProgress, Facts.Blocked, Facts.Complete, Facts.Incomplete)
   Else
     Result := AssistantPlanRunNoneFound;
 End;
@@ -625,7 +629,7 @@ Begin
     Heading := Heading + '**Section:** ' + ParentTitle + LineEnding;
   Heading := Heading + '**Item:** ' + SectionTitle + LineEnding + '**Status:** ' + StatusText + LineEnding + LineEnding;
   If ContinueSameItem Then
-    Result := 'Continue this same plan item in **Build mode**. The previous turn left it in progress.' +
+    Result := 'Continue this same plan item in **Build mode**. The previous turn left it incomplete.' +
       LineEnding + LineEnding + ContinueLead + LineEnding +
       'When the written acceptance criteria are met, commit the finished files, set Status to complete, then commit the plan file. ' +
       'A missing Validation line does not block that status change. A clean compile alone does not complete the item.' +

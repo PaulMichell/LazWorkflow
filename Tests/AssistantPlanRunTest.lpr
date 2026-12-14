@@ -9,7 +9,7 @@ Program AssistantPlanRunTest;
 
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Classes, SysUtils, AssistantPlanRun, AssistantTurnFinish, AssistantAcceptance,
-  AssistantToolBroker, AssistantClaudeClient;
+  AssistantConversation, AssistantToolBroker, AssistantClaudeClient;
 
 Type
   TPromptWorkspace = Class(TAssistantWorkspaceAdapter)
@@ -406,6 +406,7 @@ Begin
     AssistantPlanRunCountsLine(0, 0, 0, 0) = '0 not started · 0 in progress · 0 blocked · 0 complete  ·  no actionable items');
   Check('open counts match the list',
     AssistantPlanRunCountsLine(2, 1, 3, 4) = '2 not started · 1 in progress · 3 blocked · 4 complete');
+  Check('interrupted items remain open', Pos('2 incomplete', AssistantPlanRunCountsLine(0, 0, 0, 0, 2)) > 0);
 
   Sample := Facts(preCleanFinish, '', 2, 0, 0, 0, 5, False, []);
   Report := AssistantPlanRunReport(Sample);

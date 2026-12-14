@@ -5120,7 +5120,9 @@ Begin
   RefreshChatDisplay(True, True);
   PersistSession;
   If FPlanAgentRunning Then
-    StopRunPlan(preUserStop, 'stream cancelled by user');
+    StopRunPlan(preUserStop, 'stream cancelled by user')
+  Else
+    ClearBuildWorkTracking;
   WorkflowLogger.Info('ProjectAssistant', 'Stream cancelled by user');
   AssistantSessionObserve.AssistantSessionObserve(asnTranscript);
   AssistantSessionObserve.AssistantSessionObserve(asnError);
@@ -8435,7 +8437,7 @@ Begin
   StatusText := PlanSectionStatusToStr(Section.Status);
   If Section.Status = pssUnknown Then
     StatusText := 'unknown';
-  If Section.Status In [pssNotStarted, pssUnknown, pssBlocked] Then
+  If Section.Status <> pssComplete Then
     Begin
       If Not SetPlanSectionStatus(PlanRel, SectionIndex, pssInProgress, Err) Then
         SetCurrentSystemNote('Could not set status to in progress:' + LineEnding + Err)
@@ -8451,6 +8453,9 @@ Begin
   If Not GetPlanSectionBody(PlanRel, SectionIndex, Body, Err) Then
     Begin
       ErrorText := 'Could not load plan section:' + LineEnding + Err;
+      If Not FinishPlanWork(PlanRel, Err) Then
+        ErrorText := ErrorText + LineEnding + Err;
+      RefreshBuildTodos;
       Exit;
     End;
   Prompt := BuildWorkPrompt(PlanRel, Title, StatusText, Body, ParentTitle,

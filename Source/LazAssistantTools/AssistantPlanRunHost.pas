@@ -204,6 +204,7 @@ Procedure Seam_BuildTodoListDrawItem(Form: TProjectAssistantForm; Control: TWinC
     Case Status Of
       pssNotStarted: Result := 'Not Started';
       pssInProgress: Result := 'In Progress';
+      pssIncomplete: Result := 'Incomplete';
       pssComplete: Result := 'Complete';
       pssBlocked: Result := 'Blocked';
     Else
@@ -223,6 +224,12 @@ Procedure Seam_BuildTodoListDrawItem(Form: TProjectAssistantForm; Control: TWinC
           Fill := RGBToColor(255, 243, 205);
           Ink := RGBToColor(121, 85, 0);
           Border := RGBToColor(212, 160, 23);
+        End;
+      pssIncomplete:
+        Begin
+          Fill := RGBToColor(255, 244, 79);
+          Ink := RGBToColor(81, 70, 0);
+          Border := RGBToColor(184, 165, 0);
         End;
       pssInProgress:
         Begin
@@ -768,6 +775,7 @@ Begin
     ReleasePlanStallWatch;
     SetAssistantPlanViewerQuiet(False);
     Application.RemoveAsyncCalls(Form);
+    ClearBuildWorkTracking;
     RefreshBuildTodos;
     Facts := CollectPlanRunReportFacts(Kind, Detail);
     Facts.ElapsedMs := RunMs;
@@ -804,6 +812,7 @@ Begin
         Case Section.Status Of
           pssNotStarted: Inc(Result.NotStarted);
           pssInProgress: Inc(Result.InProgress);
+          pssIncomplete: Inc(Result.Incomplete);
           pssBlocked: Inc(Result.Blocked);
           pssComplete: Inc(Result.Complete);
         Else
@@ -877,8 +886,7 @@ Begin
     StatusText := PlanSectionStatusToStr(Section.Status);
     If Section.Status = pssUnknown Then
       StatusText := 'unknown';
-    { Mark in progress when starting work from a not-started package. }
-    If Section.Status In [pssNotStarted, pssUnknown, pssBlocked] Then
+    If Section.Status <> pssComplete Then
       Begin
         If Not SetPlanSectionStatus(PlanRel, Idx, pssInProgress, Err) Then
           Begin
@@ -896,6 +904,9 @@ Begin
       End;
     If Not GetPlanSectionBody(PlanRel, Idx, Body, Err) Then
       Begin
+        If Not FinishPlanWork(PlanRel, StatusText) Then
+          Err := Err + LineEnding + StatusText;
+        RefreshBuildTodos;
         RunAssistantModal('Could not load plan section:' + LineEnding + Err, mtError, [mbOK], 0);
         Exit;
       End;
@@ -1054,7 +1065,7 @@ Var
     End;
   End;
 
-  Procedure LeaveInProgress(Const Reason: String);
+  Procedure LeaveIncomplete(Const Reason: String);
   Begin
     With Form Do
     Begin
@@ -1135,7 +1146,7 @@ Begin
     If Idx < 0 Then Exit;
     If StreamErrorText <> '' Then
       Begin
-        SetBuildStatusFeedback('Work interrupted — item still in progress.');
+        SetBuildStatusFeedback('Work interrupted.');
         RefreshBuildTodos;
         Exit;
       End;
@@ -1154,7 +1165,7 @@ Begin
         TrackedBody := FBuildWorkBody;
         TrackedStatus := pssUnknown;
       End;
-    { Block only when a person must act. A missing Validation line and a failed build stay in progress. }
+    { Block only when a person must act. Missing validation and failed builds leave work incomplete. }
     If FBuildWorkPlanPath <> '' Then
       Case AssistantRealBlock(TrackedBody, TrackedStatus = pssBlocked, ContinuationCapReached) Of
         arbModel:
@@ -1174,16 +1185,16 @@ Begin
           End;
       Else
       End;
-    { A failed build stays in progress. Dirty source on a blocked item stops the run. }
+    { A failed build leaves work incomplete. Dirty source on a blocked item stops the run. }
     If Not CheckAssistantAcceptance(TrackedBody, FCompletionBuildJSON, FCompletionTestJSON, Note) Then
       Begin
-        LeaveInProgress(Note);
+        LeaveIncomplete(Note);
         Exit;
       End;
     If WorkingRootHasGitRepository(ProjectAssistantRoot) Then
       Begin
-        Note := Note + ' This working root is a Git repository, so the item stays in progress until a commit contains the completion.';
-        LeaveInProgress(Note);
+        Note := Note + ' This working root is a Git repository, so the item remains incomplete until a commit contains the completion.';
+        LeaveIncomplete(Note);
         Exit;
       End;
     If (FBuildWorkPlanPath = '') Or Not Assigned(FIDEWorkspace) Or
@@ -1248,9 +1259,17 @@ Begin
 End;
 
 Procedure Seam_ClearBuildWorkTracking(Form: TProjectAssistantForm);
+Var
+  Err: String;
 Begin
   With Form Do
     Begin
+    If FBuildWorkPlanPath <> '' Then
+      Begin
+        If Not FinishPlanWork(FBuildWorkPlanPath, Err) Then
+          SetCurrentSystemNote('Could not finish plan work: ' + Err);
+        RefreshBuildTodos;
+      End;
     FBuildWorkSectionIndex := -1;
     FBuildWorkSectionTitle := '';
     FBuildWorkPlanPath := ''; FBuildWorkPlanText := ''; FBuildWorkBody := ''; FBuildWorkIdentity := '';
@@ -1445,7 +1464,7 @@ End;
 Procedure Seam_RefreshBuildTodos(Form: TProjectAssistantForm);
 Var
   PlanRel, Err: String;
-  I, KeepHeading, SelectIndex, NotStarted, InProgress, Blocked, Complete: Integer;
+  I, KeepHeading, SelectIndex, NotStarted, InProgress, Incomplete, Blocked, Complete: Integer;
   Section: TPlanSection;
 
   Procedure ShowPlanCounts;
@@ -1454,7 +1473,7 @@ Var
     Begin
     If Not Assigned(BuildStatusLabel) Then
       Exit;
-    BuildStatusLabel.Caption := AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete);
+    BuildStatusLabel.Caption := AssistantPlanRunCountsLine(NotStarted, InProgress, Blocked, Complete, Incomplete);
     End;
   End;
 
@@ -1498,10 +1517,11 @@ Begin
         Begin
           BuildTodoList.Items.Add(
             '(No plan sections. Add ## context headings, and ### items whose next non-empty line is ' +
-            'Status: not started | in progress | complete | blocked.)');
+            'Status: not started | in progress | incomplete | complete | blocked.)');
           FBuildSelectedIndex := -1;
           NotStarted := 0;
           InProgress := 0;
+          Incomplete := 0;
           Blocked := 0;
           Complete := 0;
           ShowPlanCounts;
@@ -1509,6 +1529,7 @@ Begin
         End;
       NotStarted := 0;
       InProgress := 0;
+      Incomplete := 0;
       Blocked := 0;
       Complete := 0;
       For I := 0 To BuildSections.Count - 1 Do
@@ -1520,6 +1541,7 @@ Begin
           Case Section.Status Of
             pssNotStarted: Inc(NotStarted);
             pssInProgress: Inc(InProgress);
+            pssIncomplete: Inc(Incomplete);
             pssBlocked: Inc(Blocked);
             pssComplete: Inc(Complete);
           Else
@@ -1536,23 +1558,7 @@ Begin
               Break;
             End;
       If SelectIndex < 0 Then
-        Begin
-          For I := 0 To BuildSections.Count - 1 Do
-            If TPlanSection(BuildSections[I]).Actionable And
-              (TPlanSection(BuildSections[I]).Status = pssInProgress) Then
-              Begin
-                SelectIndex := I;
-                Break;
-              End;
-          If SelectIndex < 0 Then
-            For I := 0 To BuildSections.Count - 1 Do
-              If TPlanSection(BuildSections[I]).Actionable And
-                (TPlanSection(BuildSections[I]).Status = pssNotStarted) Then
-                Begin
-                  SelectIndex := I;
-                  Break;
-                End;
-        End;
+        SelectIndex := NextIncompletePlanSection(BuildSections);
       If SelectIndex >= 0 Then
         BuildTodoList.ItemIndex := SelectIndex
       Else If BuildTodoList.Items.Count > 0 Then

@@ -16,7 +16,7 @@ Const
 Function CheckAssistantAcceptance(Const Section, BuildJSON, TestJSON: String; Out Reason: String): Boolean;
 { True when Reason is the missing Validation: build or Validation: tests result. Not a block. }
 Function AssistantAcceptanceIsHumanReview(Const Reason: String): Boolean;
-{ True when build or test evidence is missing, stale, failed, or malformed. The item stays in progress. }
+{ True when build or test evidence is missing, stale, failed, or malformed. The item stays incomplete. }
 Function AssistantAcceptanceIsEvidenceGap(Const Reason: String): Boolean;
 { True when the only unfenced Validation line is manual. A fenced example does not count. }
 Function AssistantSectionIsManualValidation(Const Section: String): Boolean;
@@ -94,7 +94,7 @@ Begin
         If Fence <> #0 Then Continue;
         If Pos('[ ]', Line) > 0 Then
           Begin
-            Reason := 'Unchecked acceptance items require review; package stays in progress.';
+            Reason := 'Unchecked acceptance items require review; package stays incomplete.';
             Exit;
           End;
         If SameText(Copy(Line, 1, 11), 'Validation:') Then
@@ -107,7 +107,7 @@ Begin
       Exit;
     If Rules <> 1 Then
       Begin
-        Reason := 'More than one Validation line; the item stays in progress.';
+        Reason := 'More than one Validation line; the item stays incomplete.';
         Exit;
       End;
     If (Rule <> 'build') And (Rule <> 'tests') Then
@@ -230,13 +230,13 @@ End;
 Function AssistantManualBlockAction(Const ItemTitle: String): String;
 Begin
   Result := 'review "' + ItemTitle + '"; if it is acceptable set Status to complete; ' +
-    'if more work is required set Status to in progress and run Run Plan again.';
+    'if more work is required set Status to incomplete and run Run Plan again.';
 End;
 
 Function AssistantUncheckedBlockAction(Const ItemTitle: String): String;
 Begin
   Result := '"' + ItemTitle + '": tick the unchecked acceptance items, or remove the ones that do not apply; ' +
-    'then set Status to in progress and run Run Plan again.';
+    'then set Status to incomplete and run Run Plan again.';
 End;
 
 Function AssistantRealBlock(Const Section: String; AlreadyBlocked, ContinuationCapReached: Boolean): TAssistantRealBlock;
@@ -254,7 +254,7 @@ End;
 Function AssistantModelBlockAction(Const ItemTitle: String): String;
 Begin
   Result := '"' + ItemTitle + '" is blocked and no action was written; open the plan, add what you need to supply, ' +
-    'set Status to in progress, and run Run Plan again.';
+    'set Status to incomplete, and run Run Plan again.';
 End;
 
 Function AssistantBlockedItemReport(Const ItemTitle, ActionText: String): String;
