@@ -159,6 +159,16 @@ Begin
     End;
     Store.Load;
     Check('cancel discards the edited name after switching', Store[0].AutomaticName And (Store[0].Name = 'model-two'));
+    Dialog := TAssistantSettingsForm.Create(Nil);
+    Try
+      Dialog.LoadFromConfig;
+      Dialog.ConnectionsList.ItemIndex := 0;
+      Dialog.ConnectionsList.OnClick(Dialog.ConnectionsList);
+      Check('reopening settings restores the automatic model name', (Dialog.ConnectionNameEdit.Text = '') And
+        (Dialog.ConnectionNameEdit.TextHint = 'model-two') And (Store[0].Id = FirstId));
+    Finally
+      Dialog.Free;
+    End;
   Finally
     Store.Free;
     DeleteFile(WorkflowSettingsPath);

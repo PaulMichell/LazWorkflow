@@ -268,6 +268,17 @@ Begin
       Policy.LoadFromFile(WorkflowSettingsPath);
       Check('save does not write active_connection grok', Pos('grok', LowerCase(Policy.Text)) = 0);
     Finally Policy.Free; End;
+    Store[1].Model := Store[0].Model;
+    Store.ActiveId := Store[1].Id;
+    Check('save second shared-model selection', Store.Save);
+    Store.Load;
+    Check('second account routes to its own profile', (Store[0].Model = Store[1].Model) And (Store.Active = Store[1]) And
+      (Store.Active.Name = 'Second account') And (Store.ProfileDir(Store.Active) <> Profile) And (AssistantChatConfig.GetApprovalMode = aamAlways));
+    Store.ActiveId := Id;
+    Check('save first shared-model selection', Store.Save);
+    Store.Load;
+    Check('first account routes to its own profile', (Store.Active.Id = Id) And (Store.Active.Name = 'First account') And
+      (Store.ProfileDir(Store.Active) = Profile) And (AssistantChatConfig.GetApprovalMode = aamAsk));
     Store.ActiveId := Store[1].Id; Store.Remove(1);
     Check('removing the active row selects another remaining row', (Store.Count = 1) And Assigned(Store.Active) And (Store.Active.Id = Id));
     Store.Load; Check('discarding draft removal restores definitions', Store.Count = 2);
