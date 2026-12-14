@@ -2,9 +2,13 @@ package computing.michell.monitor
 
 /* Monitor phone shell (c) 2026 Michell Computing. */
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.Toast
@@ -106,15 +110,30 @@ private val MonitorQuiet = Color(0xFF666666)
 
 class MainActivity : ComponentActivity() {
   private val model: MonitorViewModel by viewModels()
+  private var screenWakeRegistered = false
+  private val screenWake = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      when (intent.action) {
+        Intent.ACTION_SCREEN_OFF -> model.noteScreenOff(false)
+        Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> model.noteScreenOn()
+      }
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    registerScreenWake()
     if (savedInstanceState == null) openFromNotice(intent)
     setContent {
       MaterialTheme {
         MonitorShell(model)
       }
     }
+  }
+
+  override fun onDestroy() {
+    unregisterScreenWake()
+    super.onDestroy()
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -147,6 +166,29 @@ class MainActivity : ComponentActivity() {
       model.leaveForeground()
     }
     super.onStop()
+  }
+
+  /** Screen on and unlock are delivered even when the activity never left the resumed state. */
+  private fun registerScreenWake() {
+    if (screenWakeRegistered) return
+    val filter = IntentFilter().apply {
+      addAction(Intent.ACTION_SCREEN_OFF)
+      addAction(Intent.ACTION_SCREEN_ON)
+      addAction(Intent.ACTION_USER_PRESENT)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      registerReceiver(screenWake, filter, RECEIVER_NOT_EXPORTED)
+    } else {
+      @Suppress("UnspecifiedRegisterReceiverFlag")
+      registerReceiver(screenWake, filter)
+    }
+    screenWakeRegistered = true
+  }
+
+  private fun unregisterScreenWake() {
+    if (!screenWakeRegistered) return
+    unregisterReceiver(screenWake)
+    screenWakeRegistered = false
   }
 
   /** Every finger-down is use. After a quiet spell it is what brings an offline link back. The touch still goes on. */

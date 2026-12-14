@@ -25,6 +25,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -130,6 +131,46 @@ class PulseLoopTest {
   @Test
   fun aForegroundReturnDuringBackoffRetriesAtOnce() {
     nudgeRetriesAtOnce { it.foreground() }
+  }
+
+  @Test
+  fun aForegroundReturnAfterDisconnectPollsAgain() {
+    val started = CountDownLatch(1)
+    val release = AtomicBoolean(false)
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    val source = object : PulseSource {
+      override fun fetch(query: PulseQuery): PulseFetch {
+        val count = calls.incrementAndGet()
+        if (count == 1) {
+          started.countDown()
+          while (!release.get()) Thread.sleep(1)
+        }
+        return okPulse("e", count.toLong())
+      }
+    }
+    val loop = PulseLoop(source)
+    try {
+      loop.start()
+      assertTrue(started.await(3, TimeUnit.SECONDS))
+      loop.disconnect()
+      assertEquals(LinkState.Stopped, loop.state.value)
+      release.set(true)
+      loop.foreground()
+      await("resumed") { calls.get() >= 2 && loop.state.value is LinkState.Connected }
+    } finally {
+      release.set(true)
+      loop.close()
+    }
+  }
+
+  @Test
+  fun aWakeReconnectsUnlessTheLinkIsLiveOrAwaitingAPin() {
+    assertTrue(wakeShouldReconnect(LinkState.Stopped, false))
+    assertTrue(wakeShouldReconnect(LinkState.Unpaired, false))
+    assertTrue(wakeShouldReconnect(LinkState.Retrying(1L), false))
+    assertFalse(wakeShouldReconnect(LinkState.Connected(1L), false))
+    assertFalse(wakeShouldReconnect(LinkState.PinMismatch, false))
+    assertFalse(wakeShouldReconnect(LinkState.Stopped, true))
   }
 
   @Test

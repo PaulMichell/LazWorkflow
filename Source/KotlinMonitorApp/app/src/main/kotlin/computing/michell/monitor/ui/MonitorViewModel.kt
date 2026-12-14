@@ -17,6 +17,7 @@ import computing.michell.monitor.data.OutboxSent
 import computing.michell.monitor.net.ImageRequest
 import computing.michell.monitor.net.LagFigures
 import computing.michell.monitor.net.LinkState
+import computing.michell.monitor.net.wakeShouldReconnect
 import computing.michell.monitor.net.parsePulse
 import computing.michell.monitor.watchSnapshotOf
 import computing.michell.monitor.ui.model.ConversationRecord
@@ -150,6 +151,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   fun enterForeground() {
     appVisible = true
     session.foreground()
+    if (wakeShouldReconnect(session.link.value, session.connecting.value)) {
+      session.connect(pairAddress.value, savedMonitorPort(pairPort.value))
+    }
     MonitorWatchService.stop(getApplication())
   }
 

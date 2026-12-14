@@ -57,6 +57,12 @@ fun pulseRetryDelayMs(failureIndex: Int, roll: Int): Long {
   return jitteredPulseDelayMs(PulseRetryBases[index], roll)
 }
 
+/** A wake starts a fresh handshake unless the link is live, a pin check is open, or a handshake is already running. */
+fun wakeShouldReconnect(state: LinkState, connecting: Boolean): Boolean {
+  if (connecting) return false
+  return state !is LinkState.Connected && state !is LinkState.PinMismatch
+}
+
 sealed class LinkState {
   data object Stopped : LinkState()
   data object Unpaired : LinkState()
@@ -238,8 +244,14 @@ class PulseLoop(
   fun touch() = nudge()
 
   fun foreground() = synchronized(gate) {
-    if (!running) return
-    if (states.value is LinkState.Retrying) invalidateRequest()
+    if (closed || awaitingChange || states.value is LinkState.Unpaired || states.value is LinkState.PinMismatch) return
+    // Sleep stops the loop, or leaves a long poll hung on a dead socket. Ask again now.
+    if (!running) {
+      resumePolling()
+      return
+    }
+    invalidateRequest()
+    if (states.value is LinkState.Retrying) states.value = LinkState.Retrying(clock.now())
     wakeRetry()
   }
 
