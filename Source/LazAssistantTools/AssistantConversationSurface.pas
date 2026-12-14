@@ -600,9 +600,8 @@ Begin
   Result.Offset := LocalY;
   Fragment := FLayout[I].Fragment;
   If Not Assigned(Fragment) Then Exit;
-  Dec(LocalY, FLayout[I].Padding + FLayout.ImageRowHeight(I));
-  { The viewport top is still in the picture row. Keep the section offset. }
-  If LocalY < 0 Then Exit;
+  Dec(LocalY, FLayout[I].Padding);
+  If (LocalY < 0) Or (LocalY >= Fragment.Height) Then Exit;
   P := ItemAtHeight(Fragment.Layout.Heights, LocalY);
   If Not Assigned(Fragment.Layout.Paragraphs[P]) Then Exit;
   L := Fragment.Layout.Paragraphs[P].LineAtY(LocalY - Fragment.Layout.TextTop(P));
@@ -664,7 +663,7 @@ Begin
       If Assigned(Fragment.Layout.Paragraphs[P]) Then
         Begin
           L := Fragment.Layout.Paragraphs[P].LineAtOffset(Anchor.Text.Offset);
-          If L >= 0 Then LocalY := FLayout[I].Padding + FLayout.ImageRowHeight(I) + Fragment.Layout.TextTop(P) +
+          If L >= 0 Then LocalY := FLayout[I].Padding + Fragment.Layout.TextTop(P) +
             Fragment.Layout.Paragraphs[P].Lines[L].Top + Anchor.Offset;
         End;
     End;
@@ -988,6 +987,7 @@ Begin
               TileWidth := ContentW;
               If TileWidth < 48 Then TileWidth := 48;
               TileTop := Integer(OriginY + FLayout.Top(I) + FLayout[I].Padding);
+              If Assigned(Fragment) Then Inc(TileTop, Fragment.Height);
               BufferCanvas.Font.Assign(Font);
               BufferCanvas.Font.Color := clGrayText;
               BufferCanvas.Brush.Style := bsSolid;
@@ -1024,7 +1024,7 @@ Begin
               If I = A Then StartPos := Fragment.Document.Clamp(First.Text);
               If I = B Then EndPos := Fragment.Document.Clamp(Last.Text);
               Fragment.Layout.Paint(Clip, OriginX + FLayout[I].Left + FLayout[I].Padding,
-                OriginY + FLayout.Top(I) + FLayout[I].Padding + TileH, StartPos, EndPos, Selected, False);
+                OriginY + FLayout.Top(I) + FLayout[I].Padding, StartPos, EndPos, Selected, False);
             End;
           If Focused And (FocusedKey = FLayout[I].Key) Then
             Begin
@@ -1056,10 +1056,15 @@ Begin
   Result.Key := FLayout[I].Key;
   Fragment := FLayout[I].Fragment;
   If Not Assigned(Fragment) Then Exit;
-  LocalY := Int64(Y) - ViewRect.Top + ScrollTop - FLayout.Top(I) - FLayout[I].Padding - FLayout.ImageRowHeight(I);
+  LocalY := Int64(Y) - ViewRect.Top + ScrollTop - FLayout.Top(I) - FLayout[I].Padding;
   If LocalY < 0 Then
     Begin
       Result.Text := StyledPosition(0, 0);
+      Exit;
+    End;
+  If LocalY >= Fragment.Height Then
+    Begin
+      Result.Text := Fragment.Document.EndPosition;
       Exit;
     End;
   P := ItemAtHeight(Fragment.Layout.Heights, LocalY);
@@ -1085,6 +1090,7 @@ Begin
   ContentLeft := ViewRect.Left + FLayout[I].Left + FLayout[I].Padding;
   If (X < ContentLeft) Or (X >= ContentLeft + ContentW) Then Exit;
   SectionY := Int64(Y) - ViewRect.Top + ScrollTop - FLayout.Top(I) - FLayout[I].Padding;
+  If Assigned(FLayout[I].Fragment) Then Dec(SectionY, FLayout[I].Fragment.Height);
   Result.ImageIndex := ImageIndexInRow(FLayout[I].Images, ContentW, FLayout.PixelsPerInch, SectionY);
 End;
 

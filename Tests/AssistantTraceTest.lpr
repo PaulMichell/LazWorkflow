@@ -389,6 +389,14 @@ Begin
   Trace := TAssistantTrace.Create;
   Try
     Turn := Default(TConversationTurn);
+    Turn.Prompt := 'Work on this plan item in **Build mode**.';
+    Turn.TraceJson := '[{"kind":"user"},{"kind":"note","body":"Plan item | codex | Example | in 1 | out 2 | wall 3ms"}]';
+    Trace.RestoreTurn(Turn, '');
+    Check('older plan run with usage note', Trace[0].Title = 'Assistant');
+    Turn.PromptOrigins := [poManual];
+    Trace.RestoreTurn(Turn, '');
+    Check('explicit manual origin takes precedence', Trace[0].Title = 'User');
+    Trace.Clear;
     Turn.Prompt := 'same words';
     Turn.Response := 'saved reply';
     Turn.Attribution.ConnectionName := 'Before rename';

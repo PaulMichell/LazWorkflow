@@ -81,31 +81,31 @@ Begin
    View.Layout.Heights.Values[0]=View.Layout[0].FullHeight+View.Layout.ImageRowHeight(0)+2*View.Layout[0].Padding+Round(10*PPI/96));
  View.JumpToStart;
  X:=View.ViewRect.Left+View.Layout[0].Left+View.Layout[0].Padding+4;
- Y:=View.ViewRect.Top+View.Layout[0].Padding+4;
+ Y:=View.ViewRect.Top+View.Layout[0].Padding+View.Layout[0].FullHeight+4;
  Check('pointer in the picture row hits the picture',View.PointerHit(X,Y).ImageIndex=0);
- TextY:=View.ViewRect.Top+View.Layout[0].Padding+View.Layout.ImageRowHeight(0)+4;
+ TextY:=View.ViewRect.Top+View.Layout[0].Padding+4;
  Hit:=View.PointerHit(X,TextY);
- Check('pointer below the pictures hits the text',(Hit.ImageIndex<0) And (Hit.Position.Key=Trace[0].ID) And (Hit.Position.Text.Paragraph=0));
+ Check('pointer above the pictures hits the text',(Hit.ImageIndex<0) And (Hit.Position.Key=Trace[0].ID) And (Hit.Position.Text.Paragraph=0));
  Refs[0].Missing:=True; Trace.SetUserImageRefs(Refs); Sync;
  Check('missing file uses the fixed tile height',View.Layout.Heights.Values[0]=Plain+MissingImageTileHeight(PPI));
  Check('missing file is still inside the section height',View.Layout.ImageRowHeight(0)=MissingImageTileHeight(PPI));
  Body:='First words of the user.';
- For J:=1 To 40 Do Body:=Body+LineEnding+LineEnding+'Paragraph '+IntToStr(J)+' stays below the picture.';
+ For J:=1 To 40 Do Body:=Body+LineEnding+LineEnding+'Paragraph '+IntToStr(J)+' stays above the picture.';
  Trace.Clear; View.Clear; Trace.AddUser(Body);
  Refs[0].Width:=100; Refs[0].Height:=400; Refs[0].Missing:=False; Trace.SetUserImageRefs(Refs); Sync;
  View.JumpToStart;
  X:=View.ViewRect.Left+View.Layout[0].Left+View.Layout[0].Padding+4;
- Y:=View.ViewRect.Top+View.Layout[0].Padding+View.Layout.ImageRowHeight(0)+4;
+ Y:=View.ViewRect.Top+View.Layout[0].Padding+4;
  Hit:=View.PointerHit(X,Y);
- Check('text below a tall picture is the start of the words',(Hit.ImageIndex<0) And (Hit.Position.Text.Paragraph=0));
+ Check('text above a tall picture is the start of the words',(Hit.ImageIndex<0) And (Hit.Position.Text.Paragraph=0));
  View.JumpToStart; BeforeTop:=View.ScrollTop; View.Press(VK_DOWN);
- Check('keyboard scroll moves through the image row',View.ScrollTop>BeforeTop);
- View.ScrollTop:=View.Layout[0].Padding+View.Layout.ImageRowHeight(0);
+ Check('keyboard scroll moves through the text',View.ScrollTop>BeforeTop);
+ View.ScrollTop:=View.Layout[0].Padding;
  Hit:=View.PointerHit(X,View.ViewRect.Top+4);
- Check('scrolling past the pictures lands on the text',(Hit.ImageIndex<0) And (Hit.Position.Text.Paragraph=0));
+ Check('scrolling past the padding lands on the text',(Hit.ImageIndex<0) And (Hit.Position.Text.Paragraph=0));
  SavedWidth:=Host.Width; BeforeTop:=View.ScrollTop;
  Host.Width:=640; Application.ProcessMessages; View.CompleteLayout;
- Check('resize keeps the text below the pictures',View.ScrollTop>=View.Layout[0].Padding+View.Layout.ImageRowHeight(0));
+ Check('resize keeps the text above the pictures',View.ScrollTop<View.Layout[0].Padding+View.Layout[0].FullHeight);
  Host.Width:=SavedWidth; Application.ProcessMessages; View.CompleteLayout;
 End;
 Procedure CheckPainted;
@@ -120,7 +120,8 @@ Begin
  Root := GetTempFileName(GetTempDir, 'paint-images-');
  DeleteFile(Root);
  ForceDirectories(Root);
- Img := TFPMemoryImage.Create(16, 8);
+ { Keep the width above the Windows minimum window size for the 1:1 check. }
+ Img := TFPMemoryImage.Create(192, 8);
  Stream := TMemoryStream.Create;
  Writer := TFPWriterPNG.Create;
  Try
@@ -141,7 +142,7 @@ Begin
  End;
  View.ImageRoot := Root;
  Trace.Clear; View.Clear;
- Trace.AddUser('Words under the picture');
+ Trace.AddUser('Words above the picture');
  SetLength(Refs, 1);
  Refs[0].Id := Stored.Id;
  Refs[0].Name := Stored.OriginalName;
@@ -157,7 +158,7 @@ Begin
  ContentW := View.Layout.ImageContentWidth(0);
  Check('stored picture has a display size', ScaledImageExtent(Stored.Width, Stored.Height, ContentW, PPI, W, H) And (W > 0) And (H > 0));
  SampleX := View.ViewRect.Left + View.Layout[0].Left + View.Layout[0].Padding + W Div 2;
- SampleY := View.ViewRect.Top + View.Layout[0].Padding + H Div 2;
+ SampleY := View.ViewRect.Top + View.Layout[0].Padding + View.Layout[0].FullHeight + H Div 2;
  Shot := TBitmap.Create;
  Try
   Shot.SetSize(Max(1, View.ClientWidth), Max(1, View.ClientHeight));
@@ -185,10 +186,10 @@ Begin
  Check('Save Image appears on an attachment', Assigned(MenuByCaption('Save Image')) And MenuByCaption('Save Image').Visible);
  MenuByCaption('Copy Image').OnClick(MenuByCaption('Copy Image'));
  Check('copy places a PNG on the clipboard', Clipboard.HasFormat(RegisterClipboardFormat('image/png')));
- { Paragraph 0 is the "User" title. The words under the picture are the body, paragraph 1. }
+ { Paragraph 0 is the "User" title. The words above the picture are the body, paragraph 1. }
  A.Key := Trace[0].ID; A.Text := StyledPosition(1, 0); B.Key := Trace[0].ID; B.Text := StyledPosition(1, 5);
  View.SelectRange(A, B);
- Check('selection is the words under the picture', Pos('Words', View.SelectedText) > 0);
+ Check('selection is the words above the picture', Pos('Words', View.SelectedText) > 0);
  View.PressShift(VK_C, [ssCtrl]);
  Check('Ctrl+C on a text selection still copies text', Pos('Words', Clipboard.AsText) > 0);
  View.PopupMenu.OnPopup(View.PopupMenu);
@@ -201,7 +202,7 @@ Begin
  Check('both copy commands disabled', Not MenuByCaption('Copy').Enabled And Not MenuByCaption('Copy Markdown').Enabled);
  View.PressShift(VK_C, [ssCtrl]);
  Check('empty copy preserves clipboard', Clipboard.AsText = 'Words');
- View.MoveTo(SampleX, View.ViewRect.Top + View.Layout[0].Padding + View.Layout.ImageRowHeight(0) + 4);
+ View.MoveTo(SampleX, View.ViewRect.Top + View.Layout[0].Padding + 4);
  View.PopupMenu.OnPopup(View.PopupMenu);
  Check('Copy Image hides off the attachment', Assigned(MenuByCaption('Copy Image')) And Not MenuByCaption('Copy Image').Visible);
  Check('Save Image hides off the attachment', Assigned(MenuByCaption('Save Image')) And Not MenuByCaption('Save Image').Visible);
@@ -236,7 +237,7 @@ Begin
  Try
   Shot.SetSize(Max(1, View.ClientWidth), Max(1, View.ClientHeight));
   View.PaintTo(Shot.Canvas, 0, 0);
-  SampleY := View.ViewRect.Top + View.Layout[0].Padding + MissingImageTileHeight(PPI) Div 2;
+  SampleY := View.ViewRect.Top + View.Layout[0].Padding + View.Layout[0].FullHeight + MissingImageTileHeight(PPI) Div 2;
   SampleX := View.ViewRect.Left + View.Layout[0].Left + View.Layout[0].Padding + Max(8, ContentW - 8);
   If (SampleX >= 0) And (SampleY >= 0) And (SampleX < Shot.Width) And (SampleY < Shot.Height) Then
    Color := Shot.Canvas.Pixels[SampleX, SampleY]

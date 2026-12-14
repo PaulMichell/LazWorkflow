@@ -1253,8 +1253,10 @@ Var
   Obj: TJSONObject;
   I: Integer;
   Block: TTraceBlock;
+  HasOpeningOrigin: Boolean;
 Begin
   Clear;
+  HasOpeningOrigin := False;
   If Trim(Json) = '' Then
     Exit;
   Data := Nil;
@@ -1275,6 +1277,7 @@ Begin
         Block := AddBlock(NameToBlockKind(Obj.Get('kind', 'user')));
         Block.ID := Obj.Get('id', Block.ID);
         Block.Title := Obj.Get('title', '');
+        If Count = 1 Then HasOpeningOrigin := Assigned(Obj.Find('prompt_origin'));
         Block.PromptOrigin := ReadPromptOrigin(Obj.Get('prompt_origin', ''));
         Block.Body := Obj.Get('body', '');
         Block.Footer := Obj.Get('footer', '');
@@ -1287,6 +1290,15 @@ Begin
         Block.Running := False;
         Block.ImageRefs := TraceImagesFromJson(Obj.Find('images'));
       End;
+    { Older plan runs recorded a dedicated usage note before prompt origins existed.
+      A pasted instruction alone cannot establish who submitted it. }
+    If Not HasOpeningOrigin And (Count > 0) And (GetBlock(0).Kind = tbkUser) Then
+      For I := 1 To Count - 1 Do
+        If (GetBlock(I).Kind = tbkNote) And (Pos('Plan item | ', GetBlock(I).Body) = 1) Then
+          Begin
+            GetBlock(0).PromptOrigin := poHarness;
+            Break;
+          End;
     FoldModelImageCards;
   Finally
     Data.Free;
