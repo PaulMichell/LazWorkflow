@@ -566,7 +566,10 @@ Begin
 End;
 
 Function CreateChildInputPipe(Out WriteHandle, ReadHandle: THandle; BufferBytes: Cardinal; Out ErrorText: String): Boolean;
+Const
+  MaxPipeAttempts = 4;
 Var
+  Attempt, SerialNumber: Integer;
   PipeName: UnicodeString;
   Inherit: TSecurityAttributes;
   Connect: TOverlapped;
@@ -587,13 +590,19 @@ Begin
   ErrorText := '';
   ConnectEvent := 0;
   If BufferBytes < 4096 Then BufferBytes := 4096;
-  Inc(PipeSerial);
-  PipeName := '\\.\pipe\lazworkflow-codex-' + IntToStr(GetCurrentProcessId) + '-' + IntToStr(PipeSerial);
-  WriteHandle := CreateNamedPipeW(PWideChar(PipeName), PIPE_ACCESS_OUTBOUND Or FILE_FLAG_OVERLAPPED,
-    PIPE_TYPE_BYTE Or PIPE_READMODE_BYTE Or PIPE_WAIT, 1, BufferBytes, BufferBytes, 0, Nil);
+  For Attempt := 1 To MaxPipeAttempts Do
+    Begin
+      SerialNumber := AtomicIncrement(PipeSerial);
+      PipeName := '\\.\pipe\lazworkflow-codex-' + IntToStr(GetCurrentProcessId) + '-' + IntToStr(SerialNumber);
+      WriteHandle := CreateNamedPipeW(PWideChar(PipeName), PIPE_ACCESS_OUTBOUND Or FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE Or PIPE_READMODE_BYTE Or PIPE_WAIT, 1, BufferBytes, BufferBytes, 0, Nil);
+      If WriteHandle <> INVALID_HANDLE_VALUE Then Break;
+      Err := GetLastError;
+      If Err <> ERROR_PIPE_BUSY Then Break;
+    End;
   If WriteHandle = INVALID_HANDLE_VALUE Then
     Begin
-      PipeFailure('CreateNamedPipeW', GetLastError);
+      PipeFailure('CreateNamedPipeW', Err);
       WriteHandle := 0;
       Exit;
     End;
