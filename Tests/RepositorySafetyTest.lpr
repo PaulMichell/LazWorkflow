@@ -1108,6 +1108,17 @@ Begin
   End;
 End;
 
+{ A failed disposable repository must not prevent other fixtures from reporting. }
+Procedure RunFixture(Const FixtureName: String; RunTest: TProcedure);
+Begin
+  Try
+    RunTest;
+  Except
+    On Error: Exception Do
+      Check(FixtureName + ' raised ' + Error.ClassName + ' ' + Error.Message, False);
+  End;
+End;
+
 Begin
   TempRoot := GetTempFileName(GetTempDir, 'repository-safety-');
   DeleteFile(TempRoot); ForceDirectories(TempRoot);
@@ -1119,27 +1130,27 @@ Begin
           ExitCode := Ord(Failures <> 0);
           Exit;
         End;
-      TestTimeoutDiagnostics;
+      RunFixture('TestTimeoutDiagnostics', @TestTimeoutDiagnostics);
       If (ParamCount = 1) And (ParamStr(1) = '--timeout-only') Then
         Begin
           ExitCode := Ord(Failures <> 0);
           Exit;
         End;
-      TestCloneUrlRejection;
-      TestCallbackFailures;
-      TestAmendAndRemove;
-      TestRemoteRollback;
-      TestPreviewLimits;
-      TestFileUnion;
-      TestPartialPatches;
-      TestCommandResults;
-      TestLiteralPaths;
-      TestRename;
-      TestIgnorePaths;
-      TestPreviewJobs;
-      TestRepositoryContext;
-      {$IFDEF UNIX}TestRunningDetach;{$ENDIF}
-      TestDetachAndCancel;
+      RunFixture('TestCloneUrlRejection', @TestCloneUrlRejection);
+      RunFixture('TestCallbackFailures', @TestCallbackFailures);
+      RunFixture('TestAmendAndRemove', @TestAmendAndRemove);
+      RunFixture('TestRemoteRollback', @TestRemoteRollback);
+      RunFixture('TestPreviewLimits', @TestPreviewLimits);
+      RunFixture('TestFileUnion', @TestFileUnion);
+      RunFixture('TestPartialPatches', @TestPartialPatches);
+      RunFixture('TestCommandResults', @TestCommandResults);
+      RunFixture('TestLiteralPaths', @TestLiteralPaths);
+      RunFixture('TestRename', @TestRename);
+      RunFixture('TestIgnorePaths', @TestIgnorePaths);
+      RunFixture('TestPreviewJobs', @TestPreviewJobs);
+      RunFixture('TestRepositoryContext', @TestRepositoryContext);
+      {$IFDEF UNIX}RunFixture('TestRunningDetach', @TestRunningDetach);{$ENDIF}
+      RunFixture('TestDetachAndCancel', @TestDetachAndCancel);
     Except On E: Exception Do Begin Inc(Failures); WriteLn('FAIL exception: ', E.Message); End; End;
   Finally RemoveTree(TempRoot); End;
   WriteLn(Failures, ' failure(s).');
