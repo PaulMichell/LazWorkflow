@@ -10,7 +10,8 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, AssistantConversation, AssistantEvents, AssistantImages, AssistantCapabilities,
-  AssistantTurnContracts, AssistantTurnCoordinator;
+  AssistantTurnContracts, AssistantTurnCoordinator, AssistantTrace, AssistantPlanRun, AssistantTurnFinish,
+  AssistantService, AssistantProtocol;
 
 Type
   TGateway = Class(TInterfacedObject, IAssistantRunGateway)
@@ -146,6 +147,133 @@ Begin
   CheckSynchronize;
 End;
 
+Procedure CheckMixedHistory(Const PlanText: String);
+Var
+  Trace: TAssistantTrace;
+  Service: TAssistantService;
+  Reopened: TAssistantConversationStore;
+  Items: TSamplerInputItemArray;
+  StartIndex, Index: Integer;
+  Turn: TConversationTurn;
+  ImageRefs: TAssistantImageRefArray;
+
+  Function ExpectedHeading(TurnIndex: Integer): String;
+  Begin
+    If TurnIndex In [2, 4] Then Result := 'Assistant' Else Result := 'User';
+  End;
+
+  Procedure Send(Const RunId, Body, Heading: String; Origin: TAssistantPromptOrigin; Const Images: TAssistantImageRefArray);
+  Var
+    Event: TAssistantEvent;
+    Final: TAssistantTurnSnapshot;
+    Snapshot: TAssistantTurnSnapshot;
+  Begin
+    Input.DisplayText := Body;
+    Input.ModelInput := AssistantImageModelText(Body, Length(Images));
+    Input.Attachments := Images;
+    Input.PromptOrigin := Origin;
+    Input.EventsFile := CreateAssistantEventsFilePath(History.ProjectRoot);
+    BeginRun(RunId);
+    Check((Captured.ModelInput = Input.ModelInput) And (Captured.PromptOrigin = Origin) And
+      (Length(Captured.Attachments) = Length(Images)), RunId + ' dispatch');
+    Service.AddUserMessage(Captured.ModelInput, Captured.Attachments, Captured.PromptOrigin);
+    Event := Default(TAssistantEvent);
+    Event.Kind := aekContentDelta;
+    Event.Text := 'partial';
+    Sink.Publish(RunId, Event);
+    CheckSynchronize;
+    Snapshot := Coordinator.LastUpdate.Snapshot;
+    Trace.Clear;
+    Trace.SetTurnIdentity(Snapshot.Attribution, Snapshot.PromptOrigins);
+    If Length(Images) > 0 Then Trace.SetUserImages([Images[0].Id], [Images[0].Name]) Else Trace.EnsureUser(Body);
+    Trace.EnsureAnswer.Body := Snapshot.Content;
+    Check((Trace[0].Title = Heading) And (Trace[0].Kind = tbkUser) And (Trace[1].Body = 'partial') And
+      (Trace[1].Title = Input.Attribution.ConnectionName), RunId + ' streamed titles');
+    Final := Default(TAssistantTurnSnapshot);
+    Final.Attribution.ReportedModel := Input.Model + '-served';
+    Sink.Finish(RunId, Final);
+    CheckSynchronize;
+    Check(History.GetTurn(History.TurnCount - 1, Turn), RunId + ' saved');
+    Trace.RestoreTurn(Turn, History.ProjectRoot);
+    Check((Trace[0].Title = Heading) And (Trace[Trace.Count - 1].Title = Input.Attribution.ConnectionName) And
+      (Trace.JoinedAnswers = 'partial'), RunId + ' completed titles');
+    Service.AddMessage(amrAssistant, 'partial');
+  End;
+
+Begin
+  Trace := TAssistantTrace.Create;
+  Try
+    Service := TAssistantService.Create;
+    Try
+      StartIndex := History.TurnCount;
+      Input.IsolatedSession := True;
+      Input.Attribution.ConnectionId := 'desk';
+      Input.Attribution.ConnectionName := 'Desk';
+      Input.Model := 'alpha';
+      Send('typed', 'Review this', 'User', poManual, Nil);
+      SetLength(ImageRefs, 1);
+      ImageRefs[0].Id := 'shot';
+      ImageRefs[0].Name := 'shot.png';
+      ImageRefs[0].Mime := 'image/png';
+      Send('image', '', 'User', poManual, ImageRefs);
+      Input.Attribution.ConnectionId := 'review';
+      Input.Attribution.ConnectionName := 'Review';
+      Input.Model := 'beta';
+      Send('plan', PlanText, 'Assistant', poHarness, Nil);
+      Send('copy', PlanText, 'User', poManual, Nil);
+      Send('continue', AssistantContinuationInstruction, 'Assistant', poHarness, Nil);
+      Items := Service.ExportSamplerItems;
+      Index := Length(Items) - 10;
+      Check((Index >= 0) And (Items[Index].Content = 'Review this') And
+        (Items[Index + 2].Content = AssistantImageLookText) And (Length(Items[Index + 2].ImageRefs) = 1) And
+        (Items[Index + 2].ImageRefs[0].Id = 'shot') And (Items[Index + 4].Content = PlanText) And
+        (Items[Index + 6].Content = PlanText) And (Items[Index + 8].Content = AssistantContinuationInstruction), 'outgoing prompt content');
+      While Index < Length(Items) Do
+        Begin
+          Check((Items[Index].Role = 'user') And (Items[Index + 1].Role = 'assistant') And
+            (Items[Index + 1].Content = 'partial'), 'outgoing roles and reply content');
+          Inc(Index, 2);
+        End;
+      Input.Attribution.ConnectionName := 'Revised';
+      Input.Model := 'gamma';
+      Reopened := TAssistantConversationStore.Create;
+      Try
+        Reopened.SetProjectRoot(History.ProjectRoot);
+        Reopened.Load;
+        For Index := 0 To 4 Do
+          Begin
+            Check(Reopened.GetTurn(StartIndex + Index, Turn), 'reopened turn');
+            Check(Trace.ReplayFromEventsFile(AssistantEventsAbsolutePath(Turn.EventsFile, History.ProjectRoot),
+              Turn.Prompt, Turn.Thinking, Turn.Response) And (Trace[Trace.Count - 1].Title = Turn.Attribution.ConnectionName), 'event log reply');
+            Trace.RestoreTurn(Turn, History.ProjectRoot);
+            Check((Trace[0].Kind = tbkUser) And (Trace[0].Title = ExpectedHeading(Index)), 'replayed prompt origin');
+            If Index < 2 Then
+              Check((Trace[Trace.Count - 1].Title = 'Desk') And (Turn.Attribution.RequestedModel = 'alpha') And
+                (Turn.Attribution.ReportedModel = 'alpha-served'), 'original desk identity')
+            Else
+              Check((Trace[Trace.Count - 1].Title = 'Review') And (Turn.Attribution.RequestedModel = 'beta') And
+                (Turn.Attribution.ReportedModel = 'beta-served'), 'pre-rename identity');
+            Turn.TraceJson := '';
+            Turn.EventsFile := '';
+            Trace.RestoreTurn(Turn, History.ProjectRoot);
+            Check((Trace[Trace.Count - 1].Title = Turn.Attribution.ConnectionName) And
+              (Trace[0].Kind = tbkUser) And (Trace[0].Title = ExpectedHeading(Index)), 'text restoration');
+          End;
+      Finally
+        Reopened.Free;
+      End;
+      History.Load;
+      Send('renamed', 'Again', 'User', poManual, Nil);
+      Check((Turn.Attribution.ConnectionId = 'review') And (Turn.Attribution.RequestedModel = 'gamma') And
+        (Turn.Attribution.ReportedModel = 'gamma-served'), 'renamed connection uses new model');
+    Finally
+      Service.Free;
+    End;
+  Finally
+    Trace.Free;
+  End;
+End;
+
 Procedure Exercise;
 Var
   Old: IAssistantTurnEvents;
@@ -247,6 +375,8 @@ Begin
   Coordinator.TargetChanged;
   Check((Gateway.Revoked = Gateway.Terminals) And (Gateway.Approvals = Gateway.Terminals) And
     Not Access.Execute('target', '3', 'read_file', '{}', Output), 'target change revokes and cancels approvals');
+  Input.DisplayText := PlanWorkPrompt('Documents/Test.md', '4.2 Verify', 'in progress', 'Check titles.', 'Verification', False, False, '[]');
+  Input.ModelInput := Input.DisplayText;
   Input.PromptOrigin := poHarness;
   Options.ContinueTurn := @Gateway.ContinueOnce;
   Input.EventsFile := CreateAssistantEventsFilePath(History.ProjectRoot);
@@ -258,7 +388,7 @@ Begin
   Final.Truncated := True;
   Sink.Finish('mixed', Final);
   CheckSynchronize;
-  Check((Captured.PromptOrigin = poHarness) And (Captured.ModelInput <> Input.ModelInput), 'generated continuation');
+  Check((Captured.PromptOrigin = poHarness) And (Captured.ModelInput = AssistantContinuationInstruction), 'generated continuation');
   Deliver(Sink, 'mixed');
   CheckSynchronize;
   Origins := Coordinator.LastUpdate.Snapshot.PromptOrigins;
@@ -283,6 +413,7 @@ Begin
   Input.EventsFile := '';
   Options.ContinueTurn := Nil;
   Input.PromptOrigin := poManual;
+  CheckMixedHistory(Input.DisplayText);
   BeginRun('close');
   Count := Gateway.Updates;
   Before := History.TurnCount;

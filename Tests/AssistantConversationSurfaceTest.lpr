@@ -264,8 +264,14 @@ Begin
  Trace.Clear; View.Clear;
  Trace.AddUser('A short user message'); Trace.EnsureAnswer.Body:='A short **assistant** reply'; Sync;
  Check('user bubble aligns right',View.Layout[0].Left>View.Layout[1].Left);
+ Check('manual prompt has user title', View.Layout[0].Title = 'User');
+ BeforeHeight := View.Layout[0].FullHeight;
+ BeforeTop := View.Layout[0].Padding;
+ Parses := View.Layout.ParseCount;
  Trace[0].PromptOrigin := poHarness;
  Sync;
+ Check('prompt origin preserves body layout and padding', (View.Layout[0].FullHeight = BeforeHeight) And
+   (View.Layout[0].Padding = BeforeTop) And (View.Layout.ParseCount = Parses));
  Check('harness heading retains user alignment', (View.Layout[0].Title = 'Assistant') And (View.Layout[0].Kind = tbkUser) And
    (View.Layout[0].Left > View.Layout[1].Left));
  Check('bubble padding is included in extent',View.Layout.Heights.Values[0]=View.Layout[0].FullHeight+2*View.Layout[0].Padding+10);

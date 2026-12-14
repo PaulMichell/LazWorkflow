@@ -299,6 +299,47 @@ Begin
   End;
 End;
 
+Procedure CheckCardIdentity(Trace: TAssistantTrace; Const Events: TAssistantEventArray);
+Var
+  Identity: TAssistantAttribution;
+  Baseline: TAssistantTrace;
+
+  Procedure CompareCards;
+  Var
+    Index: Integer;
+    FoundTool, FoundThinking: Boolean;
+  Begin
+    FoundTool := False;
+    FoundThinking := False;
+    Check('matching card count', Trace.Count = Baseline.Count);
+    For Index := 0 To Baseline.Count - 1 Do
+      If Baseline[Index].Kind In [tbkTool, tbkThinking] Then
+        Begin
+          Check('attribution preserves card content and state', (Trace[Index].Kind = Baseline[Index].Kind) And
+            (Trace[Index].Title = Baseline[Index].Title) And (Trace[Index].Body = Baseline[Index].Body) And
+            (Trace[Index].Footer = Baseline[Index].Footer) And (Trace[Index].Collapsed = Baseline[Index].Collapsed));
+          If Baseline[Index].Kind = tbkTool Then FoundTool := True Else FoundThinking := True;
+        End;
+    Check('compared tool and thinking cards', FoundTool And FoundThinking);
+  End;
+
+Begin
+  Baseline := TAssistantTrace.Create;
+  Try
+    Check('baseline replay', Baseline.ReplayEvents('please review', Events, 'Looking at Foo.pas', 'Looks fine.'));
+    Identity := Default(TAssistantAttribution);
+    Identity.ConnectionName := 'Review';
+    Trace.SetTurnIdentity(Identity, [poHarness]);
+    CompareCards;
+    Baseline.LoadFromJson(Baseline.SaveToJson);
+    Trace.LoadFromJson(Trace.SaveToJson);
+    Trace.SetTurnIdentity(Identity, [poHarness]);
+    CompareCards;
+  Finally
+    Baseline.Free;
+  End;
+End;
+
 Procedure TestReplayEvents;
 Var
   Trace: TAssistantTrace;
@@ -332,6 +373,7 @@ Begin
     Check('replay tool not running', Assigned(Trace.FindTool('call_1')) And (Not Trace.FindTool('call_1').Running));
     Check('replay tool body', Pos('Foo.pas', Trace.FindTool('call_1').Body) > 0);
     Check('replay answer', Pos('Looks fine', Trace.JoinedAnswers) > 0);
+    CheckCardIdentity(Trace, Events);
   Finally
     Trace.Free;
   End;
