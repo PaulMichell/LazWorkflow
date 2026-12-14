@@ -506,10 +506,9 @@ Const
   ImagePrefix = '/v4/images/';
 Var
   Path, Method, PulseBody, ReadBody, ReadETag, ImageId, ImageMime, ImageError, CommandBody: String;
-  Hello: TJSONObject;
   ImageStream: TStream;
   Capabilities: TStringList;
-  PulseStatus, ReadStatus, ImageStatus, CommandStatus, CapabilityIndex, AuthStatus: Integer;
+  PulseStatus, ReadStatus, ImageStatus, CommandStatus, AuthStatus: Integer;
   AuthBody: String;
 Begin
   Path := RequestPath(ARequest.URI);

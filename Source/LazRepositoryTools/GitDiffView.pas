@@ -2549,7 +2549,6 @@ Var
   Line, Path: String;
   Root, FileNode, HunkNode, LineNode: TTreeNode;
   FileRange, HunkRange, LineRange: PGitDiffRange;
-  InFile: Boolean;
   Parsed: TGitDiffLines;
 
   Procedure CloseHunkAt(EndLine: Integer);
@@ -2597,7 +2596,6 @@ Begin
       FileNode := Nil;
       HunkNode := Nil;
       Path := '';
-      InFile := False;
 
       For I := 0 To Lines.Count - 1 Do
         Begin
@@ -2619,7 +2617,6 @@ Begin
                   FileRange := NewRange(LineNo, Path, Path);
                   FileNode := Tree.Items.AddChild(Root, Path);
                   FileNode.Data := FileRange;
-                  InFile := True;
                   HunkNode := Nil;
                 End
               Else If Copy(Line, 1, 6) = '+++ b/' Then
@@ -2636,7 +2633,6 @@ Begin
                       FileRange := NewRange(LineNo, Path, Path);
                       FileNode := Tree.Items.AddChild(Root, Path);
                       FileNode.Data := FileRange;
-                      InFile := True;
                     End;
                 End;
             End

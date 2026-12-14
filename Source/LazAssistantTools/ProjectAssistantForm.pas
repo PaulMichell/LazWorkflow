@@ -752,9 +752,6 @@ Const
   FooterTagEffort = 7;
   FooterTagApproval = 8;
 
-  { A kept Claude Code program that has had no turn for this long is ended; the next turn resumes its session. }
-  ClaudeKeepIdleMs = 900000;
-
 Var
   TasksActionVisibleKnown: Boolean = False;
   TasksActionVisibleValue: Boolean = True;

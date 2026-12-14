@@ -3299,7 +3299,7 @@ End;
 
 Function ToolAddUnitToProject(Const ArgumentsJson: String; Out ResultText, ErrorText: String): Boolean;
 Var
-  Path, Resolved: String;
+  Resolved: String;
   AddToUses: Boolean;
   Proj: TLazProject;
   PF: TLazProjectFile;

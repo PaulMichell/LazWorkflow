@@ -217,7 +217,6 @@ End;
 Function SkillIsEnumerated(Const SkillName: String): Boolean;
 Var
   Names, Paths: TStringList;
-  I: Integer;
 Begin
   Result := False;
   If (Trim(SkillName) = '') Or (Not Assigned(SkillFileEnumerator)) Then

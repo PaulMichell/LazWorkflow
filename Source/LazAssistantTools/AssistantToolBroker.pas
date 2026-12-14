@@ -180,36 +180,6 @@ Const
   MaxBufferBytes = 1048576;
   MaxSnapshotBytes = 8388608;
   MaxSnapshots = 64;
-  FormComponentSchema = '{"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"},' +
-    '"class_name":{"type":"string"},"properties":{"type":"string"},"event_method":{"type":"string"},' +
-    '"uses_unit":{"type":"string"}},"required":["path","name","class_name"],"additionalProperties":false}';
-  FormComponentDescription =
-    'Add or update a published form component in BOTH the .pas unit and matching .lfm. ' +
-    'Required when adding TTimer, TButton, and other controls so events fire. ' +
-    'Prefer this over replacing either buffer alone. Build mode only. ' +
-    'properties is a JSON object string. TTimer.Interval is milliseconds.';
-  DeletePathSchema = '{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}';
-  RenamePathSchema = '{"type":"object","properties":{"path":{"type":"string"},"new_path":{"type":"string"}},' +
-    '"required":["path","new_path"],"additionalProperties":false}';
-  AddUnitSchema = '{"type":"object","properties":{"path":{"type":"string"},"add_to_uses":{"type":"boolean"}},' +
-    '"required":["path"],"additionalProperties":false}';
-  DeletePathDescription =
-    'Delete one file, symbolic link, or empty directory inside the target. ' +
-    'Refuses the project root, Git metadata, and the project or package file. Build mode only. Does not use a shell.';
-  RenamePathDescription =
-    'Rename or move a file or directory inside the target. Both paths must stay in the target. ' +
-    'Refuses the project root, Git metadata, and the project or package file. Build mode only. Does not use a shell.';
-  AddUnitDescription =
-    'Register an existing Pascal unit file with the active Lazarus project. ' +
-    'Refuses a path outside the target. A package target is refused. Build mode only.';
-  ReadSectionSchema = '{"type":"object","properties":{"path":{"type":"string"},"heading":{"type":"string"}},' +
-    '"required":["heading"],"additionalProperties":false}';
-  ReadSectionDescription =
-    'Read one Markdown section. path is optional and defaults to the active plan. ' +
-    'heading is an ATX heading such as ### 3.2. Returns that section up to the next heading of the same or a higher level. ' +
-    'A ### item is one block. A ## heading includes its items.';
-  ListPlansSchema = '{"type":"object","properties":{},"required":[],"additionalProperties":false}';
-  SetActivePlanSchema = '{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}';
 
 Function Quoted(Const S: String): String;
 Begin

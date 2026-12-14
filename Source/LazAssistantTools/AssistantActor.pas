@@ -1057,7 +1057,6 @@ Var
   Code: Integer;
   Headers, LastErr, RetryAfter: String;
   Control: THttpsStreamControl;
-  Svc: TAssistantService;
   Decision: TAssistantRecovery;
 Begin
   Result := False;
