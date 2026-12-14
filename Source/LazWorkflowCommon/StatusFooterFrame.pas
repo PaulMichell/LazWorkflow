@@ -427,7 +427,7 @@ Var
   LabelControl: TLabel;
   DisplayText, Candidate: String;
   LowCount, HighCount, KeepCount, CharacterCount, PrefixCount: Integer;
-  MiddleEllipsis: Boolean;
+  MiddleEllipsis, TailEllipsis: Boolean;
 Begin
   LabelControl := ItemLabel(Item);
   If Not Assigned(LabelControl) Then
@@ -443,15 +443,19 @@ Begin
         DisplayText := '…';
         CharacterCount := UTF8Length(Items[Item].SingleLineText);
         { These are the shared hosts' path/branch positions. Slashes in model
-          names or work-message prose do not turn those items into paths. }
-        MiddleEllipsis := (Item In [fiLeft, fiCentre]) And
+          names or work-message prose do not turn those items into paths.
+          The allowance item keeps its percent: "Credits used: 25%" shortens to "…25%". }
+        TailEllipsis := Item = fiUsage;
+        MiddleEllipsis := (Not TailEllipsis) And (Item In [fiLeft, fiCentre]) And
           ((Pos('/', Items[Item].SingleLineText) > 0) Or (Pos('\', Items[Item].SingleLineText) > 0));
         LowCount := 1;
         HighCount := CharacterCount - 1;
         While LowCount <= HighCount Do
           Begin
             KeepCount := (LowCount + HighCount) Div 2;
-            If MiddleEllipsis Then
+            If TailEllipsis Then
+              Candidate := '…' + UTF8Copy(Items[Item].SingleLineText, CharacterCount - KeepCount + 1, KeepCount)
+            Else If MiddleEllipsis Then
               Begin
                 PrefixCount := KeepCount Div 2;
                 Candidate := UTF8Copy(Items[Item].SingleLineText, 1, PrefixCount) + '…' +

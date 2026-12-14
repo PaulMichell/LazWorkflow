@@ -150,9 +150,11 @@ class MonitorScreenTest {
   }
 
   @Test
-  fun theCreditBarLeadsWithThePercent() {
-    assertEquals("25% used", usageBarText("Credits used: 25%"))
+  fun theCreditBarKeepsTheBuildCaption() {
+    assertEquals("Credits used: 25%", usageBarText("Credits used: 25%"))
+    assertEquals("…25%", usageChipFallback("Credits used: 25%"))
     assertEquals("5h 88% left", usageBarText("5h 88% left"))
+    assertEquals("5h 88% left", usageChipFallback("5h 88% left"))
     assertEquals("", usageBarText("  "))
   }
 

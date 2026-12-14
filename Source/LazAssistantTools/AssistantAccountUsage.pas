@@ -112,7 +112,7 @@ Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, 
 /// A quiet window with a figure retries every 60 seconds. Wanted is always due.
 Function AccountUsageRefreshDue(Wanted, Active: Boolean; Const AttemptId, ConnectionId: String;
   AttemptAt, NowTime: TDateTime; HasCaption: Boolean): Boolean;
-/// Short status text. The number leads, so a narrow bar does not hide it behind "Credits".
+/// Painted allowance text. Grok stays "Credits used: N%", matching Build. A narrow bar keeps the percent.
 Function AccountUsageBarText(Const Caption: String): String;
 /// Last known plan summary for this connection, or empty. Not a turn-usage line.
 Function AccountUsagePlanText(Const ConnectionId: String): String;
@@ -367,12 +367,9 @@ Begin
 End;
 
 Function AccountUsageBarText(Const Caption: String): String;
-Const
-  CreditsUsed = 'Credits used: ';
 Begin
+  { Do not rewrite "Credits used: N%" to "N% used". That hid that the figure is credits. }
   Result := Caption;
-  If Copy(Caption, 1, Length(CreditsUsed)) = CreditsUsed Then
-    Result := Copy(Caption, Length(CreditsUsed) + 1, MaxInt) + ' used';
 End;
 
 Constructor TAccountUsageSlot.Create;

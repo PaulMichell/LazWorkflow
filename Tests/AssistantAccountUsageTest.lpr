@@ -580,7 +580,7 @@ Begin
     Not AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 0, 30, 0), True));
   Check('a quiet figure retries after a minute',
     AccountUsageRefreshDue(False, False, 'conn-1', 'conn-1', NowTime, NowTime + EncodeTime(0, 1, 0, 0), True));
-  CheckText('the bar leads with the percent', AccountUsageBarText('Credits used: 25%'), '25% used');
+  CheckText('the bar keeps the Build credit caption', AccountUsageBarText('Credits used: 25%'), 'Credits used: 25%');
   CheckText('another caption is unchanged', AccountUsageBarText('5h 88% left'), '5h 88% left');
   Check('refresh decision does not call transport', TransportCalls = 0);
 End;
