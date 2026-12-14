@@ -974,6 +974,66 @@ Begin
   Text := Text + IntToStr(Ord(Level)) + ' ' + Area + ' ' + Message + LineEnding;
 End;
 
+Type
+  TFixtureGitService = Class(TGitService)
+  Public
+    Function RunFixture(Const Command: String; Out Captured: String): Boolean;
+  End;
+
+Function TFixtureGitService.RunFixture(Const Command: String; Out Captured: String): Boolean;
+Var
+  ExitCode: Integer;
+Begin
+  Result := RunGitEx(RepoPath, [Command], Captured, ExitCode);
+End;
+
+Procedure TestTimeoutDiagnostics;
+Const
+  Marker = 'partial-output-marker';
+Var
+  Service: TFixtureGitService;
+  Sink: TCloneLogSink;
+  PreviousLevel: TWorkflowLogLevel;
+  PreviousLog: TWorkflowLogEvent;
+  Captured, Head: String;
+  FirstTimeout: Integer;
+Begin
+  Service := TFixtureGitService.Create;
+  Sink := TCloneLogSink.Create;
+  PreviousLevel := WorkflowLogger.MinLevel;
+  PreviousLog := WorkflowLogger.OnLog;
+  Try
+    Service.PublishEvents := False;
+    Service.RepoPath := NewRepo('timeout');
+    GitRun(Service.RepoPath, ['config', '--local', 'alias.slowfixture', '!echo ' + Marker + '; sleep 2']);
+    GitRun(Service.RepoPath, ['config', '--local', 'alias.failfixture', '!echo ' + Marker + '; echo ordinary-error >&2; exit 7']);
+    WorkflowLogger.MinLevel := wllDebug;
+    WorkflowLogger.OnLog := @Sink.Capture;
+    Service.TimeoutMs := 500;
+    Check('slow command fails', Not Service.RunFixture('slowfixture', Captured));
+    Check('timeout keeps partial stdout', (Trim(Captured) = Marker) And (Service.LastCommand.OutputText = Captured));
+    Check('timeout error excludes stdout', Service.LastCommand.TimedOut And
+      (Pos('Timed out.', Service.LastError) = 1) And (Pos(Marker, Service.LastError) = 0));
+    FirstTimeout := Pos('Timed out.', Sink.Text);
+    Check('timeout logged once without stdout', (FirstTimeout > 0) And (Pos('Timed out.', Sink.Text, FirstTimeout + 1) = 0) And
+      (Pos(Marker, Sink.Text) = 0));
+    Service.TimeoutMs := 0;
+    Check('command after timeout succeeds', Service.GetHeadSha(Head) And Not Service.LastCommand.TimedOut And
+      (Head <> '') And (Service.LastError = ''));
+    Service.Cancel;
+    Check('cancelled command stays cancelled', Not Service.RunFixture('failfixture', Captured) And
+      (Service.LastError = 'Cancelled') And (Captured = ''));
+    Service.ResetCancel;
+    Check('ordinary failure retains diagnostics', Not Service.RunFixture('failfixture', Captured) And
+      (Service.LastCommand.ExitCode = 7) And (Pos('ordinary-error', Service.LastError) > 0) And (Pos(Marker, Service.LastError) > 0));
+  Finally
+    WorkflowLogger.OnLog := PreviousLog;
+    WorkflowLogger.MinLevel := PreviousLevel;
+    Sink.Free;
+    Service.Free;
+  End;
+End;
+
 Procedure TestCloneUrlRejection;
 Var
   ParentDir, Dest, Source: String;
@@ -1039,6 +1099,12 @@ Begin
   DeleteFile(TempRoot); ForceDirectories(TempRoot);
   Try
     Try
+      TestTimeoutDiagnostics;
+      If (ParamCount = 1) And (ParamStr(1) = '--timeout-only') Then
+        Begin
+          ExitCode := Ord(Failures <> 0);
+          Exit;
+        End;
       TestCloneUrlRejection;
       TestCallbackFailures;
       TestAmendAndRemove;

@@ -4,7 +4,7 @@ Unit GitService;
 
   Size note: exceeds the 1000 line preference. This is the single Git CLI
   service for the repository package; splitting it would scatter one command
-  surface. Reviewed 2026-10: no hidden foundation or sibling UI identified. }
+  surface. Reviewed 2026-12: no hidden foundation or sibling UI identified. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -44,7 +44,7 @@ Type
   TGitCommandResult = Record
     Success: Boolean;
     ExitCode: Integer;
-    Signalled: Boolean;
+    Signalled, TimedOut: Boolean;
     OutputText, ErrorText: String;
   End;
 
@@ -85,8 +85,6 @@ Type
       OutStream: TStream; Out ExitCode: Integer): Boolean;
     Function RunGit(Const Args: Array Of String; Out OutputText: String;
       Out ExitCode: Integer; IncludeDiagnostics: Boolean = False): Boolean;
-    Function RunGitEx(Const WorkDir: String; Const Args: Array Of String;
-      Out OutputText: String; Out ExitCode: Integer): Boolean;
     Function RunGitBinary(Const Args: Array Of String; Stream: TStream;
       Out ExitCode: Integer): Boolean;
     Function ExpandUnstagePaths(Paths: TStrings; Expanded: TStringList): Boolean;
@@ -105,6 +103,9 @@ Type
     Procedure EmitCommitCreated(Const Info: TGitCommitInfo);
     Procedure EmitRepositoryStateChanged(Const Path: String; NewState: TGitRepositoryState);
     Procedure EmitRemoteUpdated(Const RemoteName: String);
+  Protected
+    Function RunGitEx(Const WorkDir: String; Const Args: Array Of String;
+      Out OutputText: String; Out ExitCode: Integer): Boolean;
   Public
     Constructor Create;
     Destructor Destroy; Override;
@@ -474,7 +475,6 @@ Var
   I, BytesRead: Integer;
   Buf: Array[0..8191] Of Byte;
   StartTick: QWord;
-  TimedOut: Boolean;
   ErrorStream: TStringStream;
 Begin
   Result := False;
@@ -482,7 +482,6 @@ Begin
   FLastError := '';
   FLastCommand := Default(TGitCommandResult);
   FLastCommand.ExitCode := -1;
-  TimedOut := False;
   StartTick := GetTickCount64;
   Buf[Low(Buf)] := 0;
   If (WorkDir = '') Or (OutStream = Nil) Then
@@ -528,7 +527,7 @@ Begin
         Begin
           If IsCancelled Or RunTimedOut(StartTick) Then
             Begin
-              TimedOut := RunTimedOut(StartTick);
+              FLastCommand.TimedOut := RunTimedOut(StartTick);
               Try
                 Proc.Terminate(1);
               Except
@@ -579,7 +578,7 @@ Begin
       Else
         ExitCode := Proc.ExitCode;
       FLastCommand.ExitCode := ExitCode;
-      If TimedOut Then
+      If FLastCommand.TimedOut Then
         Begin
           FLastError := 'Timed out. Git did not finish. The server may be unreachable, or a credential ' +
             'prompt may be hidden behind another window.';
@@ -629,7 +628,7 @@ Begin
     If Mem.Size > 0 Then
       Move(Mem.Memory^, OutputText[1], Mem.Size);
     FLastCommand.OutputText := OutputText;
-    If (Not Result) And (FLastError <> 'Timed out') And (FLastError <> 'Cancelled') And
+    If (Not Result) And Not FLastCommand.TimedOut And (FLastError <> 'Cancelled') And
        (Pos('Failed to run git:', FLastError) <> 1) Then
       Begin
         If Trim(OutputText) <> '' Then
@@ -1934,7 +1933,7 @@ Begin
             NullDevicePath, Path], DiffText, ExitCode);
           { Exit 1 means files differ; diagnostics and other failures are not a diff. }
           If (ExitCode = 1) And (FLastCommand.ErrorText = '') And
-            (DiffText <> '') And Not IsCancelled And (FLastError <> 'Timed out') Then
+            (DiffText <> '') And Not IsCancelled And Not FLastCommand.TimedOut Then
             Begin
               Result := True;
               FLastError := '';
@@ -2866,7 +2865,7 @@ Begin
       Result := True;
     End
   Else If (ExitCode = 1) And Not IsCancelled And
-    (FLastError <> 'Timed out') And (FLastCommand.ErrorText = '') Then
+    Not FLastCommand.TimedOut And (FLastCommand.ErrorText = '') Then
     Begin
       Value := '';
       FLastError := '';
@@ -2893,7 +2892,7 @@ Begin
   If RunGit(Args, OutputText, ExitCode) Then
     Result := True
   Else If ((ExitCode = 5) Or (ExitCode = 1)) And Not IsCancelled And
-    (FLastError <> 'Timed out') And (FLastCommand.ErrorText = '') Then
+    Not FLastCommand.TimedOut And (FLastCommand.ErrorText = '') Then
     Begin
       { Key was not set — already unset. }
       FLastError := '';
