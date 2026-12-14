@@ -147,7 +147,10 @@ Begin
 End;
 
 Procedure TestPreviewLimits;
+Const
+  PlainText = 'first'#10'caf'#$C3#$A9;
 Var
+  IsBinary: Boolean;
   Dir, Content: String;
   G: TGitService;
   Mem: TMemoryStream;
@@ -160,7 +163,18 @@ Begin
     Try FS.Size := GitPreviewByteLimit + 1; Finally FS.Free; End;
     Check('large worktree preview rejected', Not G.ReadWorkingTreeFile('large.txt', Content));
     Check('large worktree returned no content', (Content = '') And (Pos('limit', G.LastError) > 0));
-    GitRun(Dir, ['add', '.']); GitRun(Dir, ['commit', '-qm', 'large blob']);
+    WriteFile(Dir + '/empty.txt', '');
+    WriteFile(Dir + '/leading.bin', #0'text');
+    WriteFile(Dir + '/trailing.bin', 'text'#0);
+    WriteFile(Dir + '/plain.txt', PlainText);
+    GitRun(Dir, ['add', '.']);
+    GitRun(Dir, ['commit', '-qm', 'preview fixtures']);
+    Check('leading NUL is binary', G.ReadCommitFileText('HEAD', 'leading.bin', Content, IsBinary) And IsBinary And (Content = ''));
+    Check('empty blob is text', G.ReadCommitFileText('HEAD', 'empty.txt', Content, IsBinary) And Not IsBinary And (Content = ''));
+    Check('trailing NUL is binary', G.ReadCommitFileText('HEAD', 'trailing.bin', Content, IsBinary) And IsBinary And (Content = ''));
+    Check('commit text preserves bytes', G.ReadCommitFileText('HEAD', 'plain.txt', Content, IsBinary) And Not IsBinary And (Content = PlainText));
+    Check('oversized commit preview rejected', Not G.ReadCommitFileText('HEAD', 'large.txt', Content, IsBinary) And
+      (Content = '') And (Pos('limit', G.LastError) > 0));
     Check('large blob rejected before read', Not G.ReadBlobBytes('HEAD', 'large.txt', False, Mem));
     Check('large blob returned no bytes', (Mem.Size = 0) And (Pos('limit', G.LastError) > 0));
     Content := StringOfChar('x', GitPreviewByteLimit + 100);
@@ -1099,6 +1113,12 @@ Begin
   DeleteFile(TempRoot); ForceDirectories(TempRoot);
   Try
     Try
+      If (ParamCount = 1) And (ParamStr(1) = '--preview-only') Then
+        Begin
+          TestPreviewLimits;
+          ExitCode := Ord(Failures <> 0);
+          Exit;
+        End;
       TestTimeoutDiagnostics;
       If (ParamCount = 1) And (ParamStr(1) = '--timeout-only') Then
         Begin

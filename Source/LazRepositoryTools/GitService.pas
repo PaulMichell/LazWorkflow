@@ -1333,8 +1333,7 @@ Begin
           Exit;
         End;
     SetLength(Content, Stream.Size);
-    If Stream.Size > 0 Then
-      Move(Stream.Memory^, Content[1], Stream.Size);
+    Move(Stream.Memory^, Content[1], Stream.Size);
   Finally
     Stream.Free;
   End;
