@@ -26,8 +26,8 @@ class PlanScreenTest {
 
     val incomplete = planMarker("incomplete", true)
     assertEquals("Incomplete", incomplete?.caption)
-    assertEquals(0xFFFFF44F.toInt(), incomplete?.fill)
-    assertEquals(0xFF514600.toInt(), incomplete?.ink)
+    assertEquals(0xFFFFF9B3.toInt(), incomplete?.fill)
+    assertEquals(0xFF795500.toInt(), incomplete?.ink)
     assertEquals(0xFFB8A500.toInt(), incomplete?.border)
 
     val complete = planMarker("complete", true)

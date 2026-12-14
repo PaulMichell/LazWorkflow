@@ -189,7 +189,7 @@ fun planMarker(status: String, actionable: Boolean): PlanMarker? {
   return when (status.trim().lowercase(Locale.ROOT)) {
     "not started" -> PlanMarker("Not Started", 0xFFFFF3CD.toInt(), 0xFF795500.toInt(), 0xFFD4A017.toInt())
     "in progress" -> PlanMarker("In Progress", 0xFFE8F5E9.toInt(), 0xFF1B5E20.toInt(), 0xFF43A047.toInt())
-    "incomplete" -> PlanMarker("Incomplete", 0xFFFFF44F.toInt(), 0xFF514600.toInt(), 0xFFB8A500.toInt())
+    "incomplete" -> PlanMarker("Incomplete", 0xFFFFF9B3.toInt(), 0xFF795500.toInt(), 0xFFB8A500.toInt())
     "complete" -> PlanMarker("Complete", 0xFFE3F2FD.toInt(), 0xFF0D47A1.toInt(), 0xFF42A5F5.toInt())
     "blocked" -> PlanMarker("Blocked", 0xFFFFEBEE.toInt(), 0xFFB71C1C.toInt(), 0xFFE53935.toInt())
     else -> null
