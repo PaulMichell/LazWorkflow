@@ -87,6 +87,7 @@ Begin
         #9: Result := Result + '\t';
         #10: Result := Result + '\n';
         #13: Result := Result + '\r';
+        #0..#7, #11, #12, #14..#31: Result := Result + '\u00' + IntToHex(Ord(C), 2);
       Else
         Result := Result + C;
       End;

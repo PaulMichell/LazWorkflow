@@ -12,7 +12,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, Contnrs, AssistantTestIDEHost, AssistantSessionObserve,
+  Interfaces, Forms, Classes, SysUtils, Contnrs, fpjson, jsonparser, AssistantTestIDEHost, AssistantSessionObserve,
   AssistantMonitorSnapshot, AssistantMonitorCodec, AssistantMonitorPulse, AssistantPlanDocument,
   AssistantConversation, ProjectAssistantForm, AssistantMonitorMain;
 
@@ -292,6 +292,57 @@ Begin
   For Index := 0 To High(Delivered) Do
     If (Delivered[Index].Id = Id) And (Delivered[Index].Revision = Revision) And (Delivered[Index].Bytes = Bytes) Then
       Exit(True);
+End;
+
+Procedure TestJsonControls;
+Var
+  Body, Quoted, Json: String;
+  Index: Integer;
+  Parsed: TJSONData;
+  Item: TJSONObject;
+  Snap: TMonitorSnapshot;
+Begin
+  Body := 'before'#0'after';
+  For Index := 1 To 31 Do
+    Body := Body + Chr(Index);
+  Body := Body + '"\'#$C3#$A9#$F0#$9F#$98#$80;
+  Quoted := MonitorJsonQuote(Body);
+  Check('NUL and ESC use Unicode escapes', (Pos('before\u0000after', Quoted) > 0) And (Pos('\u001B', Quoted) > 0));
+  Check('short escapes stay intact', (Pos('\b\t\n\u000B\u000C\r', Quoted) > 0) And (Pos('\"\\', Quoted) > 0));
+  For Index := 0 To 31 Do
+    If Pos(Chr(Index), Quoted) > 0 Then
+      Begin
+        Check('no raw control byte ' + IntToStr(Index), False);
+        Exit;
+      End;
+  Parsed := GetJSON(Quoted);
+  Try
+    Check('quoted controls round trip', Parsed.AsString = Body);
+  Finally
+    Parsed.Free;
+  End;
+
+  Snap := TMonitorSnapshot.Create;
+  Try
+    Snap.Sending := True;
+    Snap.HasLive := True;
+    Snap.LiveTurnId := 'turn';
+    SetLength(Snap.Items, 1);
+    Snap.Items[0].Id := 'answer';
+    Snap.Items[0].State := 'running';
+    Snap.Items[0].Body := StringOfChar('a', 64) + Body;
+    Json := MonitorPulseJson(Snap, 'epoch', '', False, 'answer', 64, TailHash(Snap.Items[0].Body, 64), '');
+    Parsed := GetJSON(Json);
+    Try
+      Item := Parsed.FindPath('live.items[0]') As TJSONObject;
+      Check('pulse controls round trip', Item.Strings['text'] = Body);
+      Check('pulse offsets count unescaped bytes', (Item.Integers['start'] = 64) And (Item.Integers['bytes'] = 64 + Length(Body)));
+    Finally
+      Parsed.Free;
+    End;
+  Finally
+    Snap.Free;
+  End;
 End;
 
 Procedure TestPulseTail;
@@ -781,6 +832,7 @@ Begin
   Application.Initialize;
   WriteMode := (ParamCount >= 1) And (ParamStr(1) = '--write');
   CheckAll;
+  TestJsonControls;
   TestPulseTail;
   TestLatestBodyBurst;
   TestClosedTurnTransition;
