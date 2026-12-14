@@ -169,11 +169,6 @@ Begin
     Dec(Result);
 End;
 
-Function Utf8Prefix(Const Text: AnsiString; MaxBytes: Integer): AnsiString;
-Begin
-  Result := Copy(Text, 1, PulseUtf8Start(Text, MaxBytes));
-End;
-
 { True when the acknowledged pulse completed this item and it has not changed since. }
 Function AckedCurrent(Const Acked: TMonitorPulseHeldArray; Const Item: TMonitorSnapshotItem): Boolean;
 Var
@@ -241,7 +236,8 @@ End;
 Function DirtyItem(Const Item: TMonitorSnapshotItem; Const HeldId, HeldCheck: String; HeldBytes: Integer;
   Var Budget: Integer; Out Complete: Boolean): String;
 Var
-  StartAt: Integer;
+  StartAt, PieceBytes: Integer;
+  Remaining: SizeInt;
   Piece: AnsiString;
   More, Gap: Boolean;
 Begin
@@ -249,15 +245,14 @@ Begin
   If HeldGrew(Item.Body, Item.Id, HeldId, HeldCheck, HeldBytes, StartAt) Then
     Begin
       Gap := False;
-      Piece := Copy(Item.Body, StartAt + 1, MaxInt);
-      If Length(Piece) > Budget Then
-        Begin
-          Piece := Utf8Prefix(Piece, Budget);
-          More := True;
-        End
+      Remaining := Length(Item.Body) - StartAt;
+      If Remaining > Budget Then
+        PieceBytes := PulseUtf8Start(Item.Body, StartAt + Budget) - StartAt
       Else
-        More := False;
-      Budget := Budget - Length(Piece);
+        PieceBytes := Remaining;
+      Piece := Copy(Item.Body, StartAt + 1, PieceBytes);
+      More := PieceBytes < Remaining;
+      Budget := Budget - PieceBytes;
       Complete := Not More;
     End
   Else

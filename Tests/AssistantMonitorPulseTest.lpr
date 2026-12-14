@@ -245,6 +245,63 @@ Begin
   End;
 End;
 
+{ Run each tail size in a fresh process so earlier peaks do not affect the measurement. }
+Procedure MeasurePulseTail(TailBytes: Integer);
+Const
+  HeldBytes = 64;
+  Repetitions = 1000;
+Var
+  Snap: TMonitorSnapshot;
+  Response, HeldCheck: String;
+  Parsed: TJSONData;
+  Item: TJSONObject;
+  Index: Integer;
+  Started, Elapsed, HeapBefore, Peak, Checksum: QWord;
+Begin
+  If (TailBytes <= MonitorPulseTextCap) Or (TailBytes > High(Integer) - HeldBytes) Then
+    Raise ERangeError.Create('Tail must exceed the pulse budget and fit the item');
+  Snap := TMonitorSnapshot.Create;
+  Try
+    Snap.Sending := True;
+    Snap.HasLive := True;
+    Snap.LiveTurnId := 'turn';
+    SetLength(Snap.Items, 1);
+    Snap.Items[0].Id := 'answer';
+    Snap.Items[0].State := 'running';
+    With Snap.Items[0] Do
+      Begin
+        SetLength(Body, HeldBytes + TailBytes);
+        FillChar(Body[1], Length(Body), Ord('x'));
+        Body[HeldBytes + MonitorPulseTextCap] := #$C3;
+        Body[HeldBytes + MonitorPulseTextCap + 1] := #$A9;
+      End;
+    HeldCheck := TailHash(StringOfChar('x', HeldBytes));
+    HeapBefore := GetFPCHeapStatus.CurrHeapUsed;
+    Started := GetTickCount64;
+    For Index := 1 To Repetitions Do
+      Begin
+        Response := '';
+        Response := MonitorPulseJson(Snap, 'epoch', '', False, 'answer', HeldBytes, HeldCheck, '');
+      End;
+    Elapsed := GetTickCount64 - Started;
+    Peak := GetFPCHeapStatus.MaxHeapUsed;
+    Parsed := GetJSON(Response);
+    Try
+      Item := Parsed.FindPath('live.items[0]') As TJSONObject;
+      Check('bounded UTF-8 suffix', (Item.Integers['start'] = HeldBytes) And (Item.Integers['bytes'] = HeldBytes + TailBytes) And
+        Item.Booleans['more'] And Not Item.Booleans['gap'] And (Item.Strings['text'] = StringOfChar('x', MonitorPulseTextCap - 1)));
+    Finally
+      Parsed.Free;
+    End;
+    Checksum := 0;
+    For Index := 1 To Length(Response) Do
+      Checksum := (Checksum * 257 + Ord(Response[Index])) Mod 4294967291;
+    WriteLn('tail=', TailBytes, ' pulses=', Repetitions, ' ms=', Elapsed, ' peak_above_input=', Peak - HeapBefore, ' checksum=', Checksum);
+  Finally
+    Snap.Free;
+  End;
+End;
+
 Procedure TestPulseCuts;
 Const
   Characters: Array[1..4] Of AnsiString = ('X', #$C3#$A9, #$E2#$82#$AC, #$F0#$9F#$98#$80);
@@ -638,6 +695,12 @@ End;
 
 Begin
   FailCount := 0;
+  If (ParamCount = 2) And (ParamStr(1) = '--measure-tail') Then
+    Begin
+      MeasurePulseTail(StrToInt(ParamStr(2)));
+      ExitCode := Ord(FailCount <> 0);
+      Exit;
+    End;
   TestPulseCuts;
   TestHeldRequestWakes;
   TestEpochAtOnce;
