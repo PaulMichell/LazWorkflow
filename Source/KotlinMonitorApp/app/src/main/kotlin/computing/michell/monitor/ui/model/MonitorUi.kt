@@ -87,6 +87,7 @@ data class MonitorUi(
   val linkKind: MonitorLink = MonitorLink.Stopped,
   val pulseTurnCount: Int = -1,
   val conversationEtag: String = "",
+  val closedTurnVersion: Pair<String, String>? = null,
   val listEtagConversations: String = "",
   val listEtagPlans: String = "",
   val listEtagTasks: String = "",

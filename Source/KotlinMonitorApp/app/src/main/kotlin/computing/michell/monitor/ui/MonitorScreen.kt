@@ -192,9 +192,11 @@ internal fun projectMonitor(
   val root = pulseView?.root
   val status = pulseStatus(root)
   val pulse = pulseView
+  val closedId = closedAnswerId(tail, pulse?.liveTurnId)
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
     !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
-    !closedTurnMissing(previous, tail, pulse.liveTurnId)) {
+    // The final body can arrive without changing the turn or item count.
+    (closedId == null || previous.closedTurnVersion == (closedId to dao.turn(closedId)?.etag.orEmpty()))) {
     return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulse, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)
@@ -271,6 +273,7 @@ internal fun projectMonitor(
   val projected = previous.copy(
     view = wireView(status, plan, shown.path),
     turns = storedTurns,
+    closedTurnVersion = closedId?.let { id -> id to turns.firstOrNull { it.id == id }?.etag.orEmpty() },
     live = live,
     history = emptyMap(),
     planPath = shown.path,
@@ -350,13 +353,11 @@ private fun storedTurnsGrew(
   return dao.countStoredItems(endpoint, conversationId, LiveTurnOutcome) > closed.sumOf { turn -> turn.blocks.size }
 }
 
-private fun closedTurnMissing(previous: MonitorUi, tail: LiveTailSnapshot, liveTurnId: String?): Boolean {
-  val closedId = when {
-    tail.closedTurnId.isNotEmpty() && tail.closedTurnId != liveTurnId -> tail.closedTurnId
-    tail.frozen && tail.turnId.isNotEmpty() && tail.turnId != liveTurnId -> tail.turnId
-    else -> return false
-  }
-  return previous.turns.none { it.id == closedId }
+private fun closedAnswerId(tail: LiveTailSnapshot?, liveTurnId: String?): String? = when {
+  tail == null -> null
+  tail.closedTurnId.isNotEmpty() && tail.closedTurnId != liveTurnId -> tail.closedTurnId
+  tail.frozen && tail.turnId.isNotEmpty() && tail.turnId != liveTurnId -> tail.turnId
+  else -> null
 }
 
 /** A slow history load must still paint when a newer pulse arrived. A stale empty snapshot must not. */
@@ -418,7 +419,6 @@ private fun projectOpenItem(
     (previous.planRunning || previous.view.planRunning)
   return previous.copy(
     view = wireView(status, null, pulse.planPath.ifEmpty { previous.planPath }).copy(planTitle = previous.view.planTitle),
-    turns = keepClosedAnswer(previous.turns, tail, pulse.liveTurnId),
     live = live,
     planRunning = planRunning,
     planItem = planItem,
@@ -461,14 +461,10 @@ private fun keepClosedAnswer(
   turns: List<WireTurn>,
   tail: LiveTailSnapshot?,
   liveTurnId: String?,
-  etags: Map<String, String> = emptyMap()
+  etags: Map<String, String>
 ): List<WireTurn> {
   if (tail == null) return turns
-  val closedId = when {
-    tail.closedTurnId.isNotEmpty() && tail.closedTurnId != liveTurnId -> tail.closedTurnId
-    tail.frozen && tail.turnId.isNotEmpty() && tail.turnId != liveTurnId -> tail.turnId
-    else -> return turns
-  }
+  val closedId = closedAnswerId(tail, liveTurnId) ?: return turns
   val blocks = if (tail.closedTurnId == closedId && tail.closedBlocks.isNotEmpty()) tail.closedBlocks else tail.blocks
   if (blocks.isEmpty() || blocks.all { it.body.isEmpty() }) return turns
   val held = blocks.sumOf { it.heldBytes }

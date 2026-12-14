@@ -286,7 +286,17 @@ class MonitorScreenTest {
         MonitorUi(showThinking = true), tail = frozen
       )
       assertTrue(shownBodies(kept).contains("Hello"))
+      val dao = engine.dao()
+      dao.replaceTurn(checkNotNull(dao.turn("t-live")).copy(etag = "final"))
       engine.item("think", "thinking", "done", "Thinking…", "", "Hello there")
+      val refreshed = projectMonitor(
+        dao, closedPulse(), LinkState.Connected(1L), 2L, true, kept, tail = frozen
+      )
+      assertTrue(shownBodies(refreshed).contains("Hello there"))
+      val repeated = projectMonitor(
+        dao, closedPulse(), LinkState.Connected(1L), 3L, true, refreshed, tail = frozen
+      )
+      assertTrue(shownBodies(repeated).contains("Hello there"))
       val swapped = projectMonitor(
         engine.dao(), closedPulse(), LinkState.Connected(1L), 1L, true,
         MonitorUi(showThinking = true), tail = frozen
