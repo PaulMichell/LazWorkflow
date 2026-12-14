@@ -13,7 +13,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, Classes, SysUtils, fpjson, jsonparser, AssistantSessionObserve, AssistantMonitorSnapshot,
-  AssistantMonitorCommands, AssistantMonitorPulse;
+  AssistantMonitorCommands, AssistantMonitorPulse, AssistantMonitorCodec;
 
 Var
   FailCount: Integer;
@@ -173,6 +173,93 @@ Begin
     Begin
       CheckSynchronize(10);
       Result := MonitorSnapshotRev;
+    End;
+End;
+
+Function TailHash(Const Body: AnsiString): String;
+Var
+  Hash: UInt64;
+  Index: Integer;
+Begin
+  Hash := UInt64(14695981039346656037);
+  {$PUSH}{$Q-}{$R-}
+  For Index := Length(Body) - 63 To Length(Body) Do
+    Hash := (Hash Xor Ord(Body[Index])) * UInt64(1099511628211);
+  {$POP}
+  Result := LowerCase(IntToHex(Hash, 16));
+End;
+
+Procedure CheckPulseCut(Const Suffix: AnsiString; Budget, ExpectedBytes: Integer);
+Var
+  Snap: TMonitorSnapshot;
+  Acked, Delivered: TMonitorPulseHeldArray;
+  Received, Original, Piece: AnsiString;
+  Response: TJSONData;
+  Item: TJSONObject;
+  Step: Integer;
+  Title: String;
+Begin
+  Title := Format('suffix %d budget %d ', [Length(Suffix), Budget]);
+  Received := StringOfChar('h', 64);
+  Original := Received + Suffix;
+  Snap := TMonitorSnapshot.Create;
+  Try
+    Snap.HasLive := True;
+    Snap.Sending := True;
+    Snap.LiveTurnId := 'turn';
+    SetLength(Snap.Items, 2);
+    Snap.Items[0].Id := 'first';
+    Snap.Items[0].State := 'running';
+    Snap.Items[0].Body := StringOfChar('x', MonitorPulseTextCap - Budget);
+    Snap.Items[1].Id := 'target';
+    Snap.Items[1].Revision := 7;
+    Snap.Items[1].Body := Original;
+    Acked := Nil;
+    For Step := 1 To 2 Do
+      Begin
+        Response := GetJSON(MonitorPulseJson(Snap, 'epoch', '', False, 'target', Length(Received), TailHash(Received), '', Acked, Delivered));
+        Try
+          Item := Response.FindPath('live.items[1]') As TJSONObject;
+          Check(Title + 'cursor', (Item.Integers['start'] = Length(Received)) And Not Item.Booleans['gap']);
+          Piece := Item.Strings['text'];
+          If Step = 1 Then
+            Check(Title + 'complete prefix', Piece = Copy(Suffix, 1, ExpectedBytes));
+          Received := Received + Piece;
+          Check(Title + 'more', Item.Booleans['more'] = ((Step = 1) And (ExpectedBytes < Length(Suffix))));
+          If Item.Booleans['more'] Then
+            Check(Title + 'only first acknowledged', (Length(Delivered) = 1) And (Delivered[0].Id = 'first'))
+          Else
+            Begin
+              Check(Title + 'target acknowledged', (Length(Delivered) = 2) And (Delivered[1].Id = 'target') And
+                (Delivered[1].Revision = 7) And (Delivered[1].Bytes = Length(Original)));
+              Break;
+            End;
+          Acked := Delivered;
+        Finally
+          Response.Free;
+        End;
+      End;
+    Check(Title + 'reassembled bytes', Received = Original);
+  Finally
+    Snap.Free;
+  End;
+End;
+
+Procedure TestPulseCuts;
+Const
+  Characters: Array[1..4] Of AnsiString = ('X', #$C3#$A9, #$E2#$82#$AC, #$F0#$9F#$98#$80);
+Var
+  Index, Cut: Integer;
+  Suffix: AnsiString;
+Begin
+  CheckPulseCut('AB', 0, 0);
+  For Index := Low(Characters) To High(Characters) Do
+    Begin
+      Suffix := 'A' + Characters[Index];
+      For Cut := 1 To Length(Characters[Index]) - 1 Do
+        CheckPulseCut(Suffix + 'B', 1 + Cut, 1);
+      CheckPulseCut(Suffix + 'B', Length(Suffix), Length(Suffix));
+      CheckPulseCut(Suffix, Length(Suffix), Length(Suffix));
     End;
 End;
 
@@ -551,6 +638,7 @@ End;
 
 Begin
   FailCount := 0;
+  TestPulseCuts;
   TestHeldRequestWakes;
   TestEpochAtOnce;
   TestInterval;

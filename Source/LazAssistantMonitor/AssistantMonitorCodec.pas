@@ -169,31 +169,8 @@ Begin
 End;
 
 Function Utf8Prefix(Const Text: AnsiString; MaxBytes: Integer): AnsiString;
-Var
-  Count, Lead, Need: Integer;
 Begin
-  If MaxBytes >= Length(Text) Then
-    Exit(Text);
-  Count := MaxBytes;
-  If Count < 0 Then
-    Count := 0;
-  While (Count > 0) And ((Ord(Text[Count]) And $C0) = $80) Do
-    Dec(Count);
-  If Count > 0 Then
-    Begin
-      Lead := Ord(Text[Count]);
-      If Lead >= $F0 Then
-        Need := 4
-      Else If Lead >= $E0 Then
-        Need := 3
-      Else If Lead >= $C0 Then
-        Need := 2
-      Else
-        Need := 1;
-      If Count + Need - 1 > MaxBytes Then
-        Dec(Count);
-    End;
-  Result := Copy(Text, 1, Count);
+  Result := Copy(Text, 1, PulseUtf8Start(Text, MaxBytes));
 End;
 
 { True when the acknowledged pulse completed this item and it has not changed since. }
