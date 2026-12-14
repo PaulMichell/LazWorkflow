@@ -194,6 +194,8 @@ internal fun projectMonitor(
   val pulse = pulseView
   val closedId = closedAnswerId(tail, pulse?.liveTurnId)
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
+    // The plan list can stay unchanged. Reuse rows only once Room has supplied the advertised revision.
+    pulse.planPath == previous.planPath && pulse.planEtag == previous.planRevision &&
     !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
     // The final body can arrive without changing the turn or item count.
     (closedId == null || previous.closedTurnVersion == (closedId to dao.turn(closedId)?.etag.orEmpty()))) {

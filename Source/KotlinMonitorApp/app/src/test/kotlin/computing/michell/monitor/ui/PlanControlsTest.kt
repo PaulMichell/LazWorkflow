@@ -138,9 +138,9 @@ class PlanControlsTest {
       override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.path.orEmpty().substringBefore('?')
         if (path == "/v4/plan") {
-          val title = if (etag == "p1") "Old" else "Review"
+          val status = if (etag == "p1") "not started" else "in progress"
           return MockResponse().setBody(
-            """{"path":"Documents/Plan.md","title":"Plan","etag":"$etag","rows":[{"index":1,"level":2,"title":"$title","status":"not started","actionable":true}]}"""
+            """{"path":"Documents/Plan.md","title":"Plan","etag":"$etag","rows":[{"index":1,"level":3,"title":"Review","status":"$status","actionable":true}]}"""
           )
         }
         return MockResponse().setBody("[]")
@@ -151,12 +151,19 @@ class PlanControlsTest {
     try {
       engine.onPulse(planPulse("p1"))
       assertTrue(engine.awaitIdle())
-      assertEquals("Old", projectMonitor(database.monitor(), planPulse("p1"), LinkState.Connected(1L), 1L, true).planRows.single().title)
+      val initial = projectMonitor(database.monitor(), planPulse("p1"), LinkState.Connected(1L), 1L, true, assistantEndpoint = "desk")
+      assertEquals("not started", initial.planRows.single().status)
+      val tail = computing.michell.monitor.net.LiveTailSnapshot.Empty
+      // The pulse can arrive before the new rows are stored.
+      val waiting = projectMonitor(database.monitor(), planPulse("p2"), LinkState.Connected(2L), 2L, true,
+        initial, assistantEndpoint = "desk", tail = tail)
+      assertEquals("p1", waiting.planRevision)
       etag = "p2"
       engine.onPulse(planPulse("p2"))
       assertTrue(engine.awaitIdle())
-      val updated = projectMonitor(database.monitor(), planPulse("p2"), LinkState.Connected(2L), 2L, true)
-      assertEquals("Review", updated.planRows.single().title)
+      val updated = projectMonitor(database.monitor(), planPulse("p2"), LinkState.Connected(2L), 2L, true,
+        waiting, assistantEndpoint = "desk", tail = tail)
+      assertEquals("in progress", updated.planRows.single().status)
       assertEquals("p2", updated.planRevision)
     } finally {
       engine.close()
