@@ -32,7 +32,7 @@ Implementation
 
 Uses
   Classes, SyncObjs, LazFileUtils, fpjson, jsonparser, AssistantPlanDocument, AssistantProjectPaths,
-  AssistantConversation, AssistantMonitorSnapshot, AssistantMonitorCodec;
+  AssistantConversation, AssistantMonitorSnapshot, AssistantMonitorCodec, AssistantTrace, AssistantEvents;
 
 Type
   TStoredImage = Record
@@ -355,6 +355,8 @@ Begin
         Begin
           Obj := TJSONObject(Arr.Items[Index]);
           FillItem(Turn.Items[Count], Obj);
+          If Turn.Items[Count].Kind = 'user' Then
+            Turn.Items[Count].Title := TracePromptTitle(ReadPromptOrigin(Obj.Get('prompt_origin', '')));
           If Turn.Items[Count].Id <> '' Then
             Inc(Count);
         End;
@@ -369,6 +371,9 @@ Function ParseTurn(Const Line, ETag: String): TCachedTurn;
 Var
   Data: TJSONData;
   Obj: TJSONObject;
+  Identity: TAssistantAttribution;
+  Origins: TAssistantPromptOrigins;
+  Index: Integer;
 Begin
   Result := TCachedTurn.Create;
   Result.ETag := ETag;
@@ -393,8 +398,17 @@ Begin
         Else If Obj.Find('items') Is TJSONArray Then
           ParseItems(Result, Obj.Find('items').AsJSON);
         { Older lines keep the answer on the turn, not in a trace item. }
+        ReadAttribution(Obj, Identity, Origins);
+        If Identity.RequestedModel = '' Then Identity.RequestedModel := Obj.Get('model', '');
+        If (Length(Result.Items) = 0) And (OpeningPromptOrigin(Origins) = poHarness) Then
+          AppendTextItem(Result, 'user', Result.Prompt);
         AppendTextItem(Result, 'thinking', Result.Thinking);
         AppendTextItem(Result, 'answer', Result.Response);
+        For Index := 0 To High(Result.Items) Do
+          If Result.Items[Index].Kind = 'answer' Then
+            Result.Items[Index].Title := RecordedReplyName(Identity)
+          Else If (Index = 0) And (Result.Items[Index].Kind = 'user') And (Length(Origins) > 0) Then
+            Result.Items[Index].Title := TracePromptTitle(Origins[0]);
       End;
   Except
     Result.Id := '';

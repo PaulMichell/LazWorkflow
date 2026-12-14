@@ -452,10 +452,7 @@ Begin
           If (Trim(Turn.Prompt) <> '') Or (Trim(Turn.AttachmentsJson) <> '') Then
             Begin
               SL.Add('');
-              If OpeningPromptOrigin(Turn.PromptOrigins) = poHarness Then
-                SL.Add('### Assistant')
-              Else
-                SL.Add('### User');
+              SL.Add('### ' + TracePromptTitle(OpeningPromptOrigin(Turn.PromptOrigins)));
               SL.Add('');
               If Trim(Turn.Prompt) <> '' Then
                 SL.Add(Turn.Prompt);

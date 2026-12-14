@@ -3320,8 +3320,7 @@ Begin
   TurnResult := Change.Snapshot;
   If Assigned(FTrace) Then
     Begin
-      FTrace.Attribution := TurnResult.Attribution;
-      FTrace.PromptOrigins := TurnResult.PromptOrigins;
+      FTrace.SetTurnIdentity(TurnResult.Attribution, TurnResult.PromptOrigins);
     End;
   If FUserCancelled Then Exit;
   If Not TurnResult.Done And ((TurnTarget <> AssistantTarget.Identity) Or (TurnConnection <> FActiveConnectionId)) Then
@@ -4716,9 +4715,8 @@ Begin
   If Assigned(FTrace) Then
     Begin
       FTrace.Clear;
-      FTrace.Attribution := TurnResult.Attribution;
-      FTrace.PromptOrigins := TurnResult.PromptOrigins;
-      FTrace.AddUser(FDisplayUser).PromptOrigin := Origin;
+      FTrace.SetTurnIdentity(TurnResult.Attribution, TurnResult.PromptOrigins);
+      FTrace.AddUser(FDisplayUser, Origin);
       ApplyTurnAttachmentsToTrace(FTrace, FComposerImagesJson);
       FTrace.StartThinking(0);
     End;

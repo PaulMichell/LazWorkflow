@@ -3,8 +3,8 @@ Unit AssistantTrace;
 { In-memory current-turn block list for the Project Assistant trace (c) 2026 Michell Computing.
 
   Size note: exceeds the 1000 line preference. Replay, markdown export, JSON
-  load/save, and plan-item usage lines are one trace surface. Reviewed 2026-11-06:
-  a plan item writes a usage line; the run summary adds those lines. }
+  load/save, and plan-item usage lines are one trace surface. Reviewed 2026-12-14.
+  Live and replayed cards share the same block identity and rendering rules. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -34,11 +34,12 @@ Type
   Private
     FBody: String;
     FRevision: QWord;
+    FPromptOrigin: TAssistantPromptOrigin;
+    Procedure SetPromptOrigin(Value: TAssistantPromptOrigin);
     Procedure SetBody(Const Value: String);
   Public
     ID: String;
     Kind: TTraceBlockKind;
-    PromptOrigin: TAssistantPromptOrigin;
     Title: String;
     ToolName: String;
     ToolId: String;
@@ -53,6 +54,7 @@ Type
     Footer: String;
     ImageRefs: TTraceImageRefArray;
     Constructor Create;
+    Property PromptOrigin: TAssistantPromptOrigin Read FPromptOrigin Write SetPromptOrigin;
     Property Revision: QWord Read FRevision;
     Property Body: String Read FBody Write SetBody;
   End;
@@ -71,8 +73,9 @@ Type
     Constructor Create;
     Destructor Destroy; Override;
     Procedure Clear;
-    Function AddUser(Const Text: String): TTraceBlock;
-    Function EnsureUser(Const Text: String): TTraceBlock;
+    Procedure SetTurnIdentity(Const Identity: TAssistantAttribution; Const Origins: TAssistantPromptOrigins);
+    Function AddUser(Const Text: String; Origin: TAssistantPromptOrigin = poManual): TTraceBlock;
+    Function EnsureUser(Const Text: String; AllowEmpty: Boolean = False): TTraceBlock;
     { Store ids and names on the user block, creating that block when the prompt is empty. }
     Procedure SetUserImages(Const Ids, Names: Array Of String);
     Procedure SetUserImageRefs(Const Refs: TTraceImageRefArray);
@@ -120,6 +123,8 @@ Type
     Property Count: Integer Read GetCount;
     Property Blocks[Index: Integer]: TTraceBlock Read GetBlock; Default;
   End;
+
+Function TracePromptTitle(Origin: TAssistantPromptOrigin): String;
 
 { True when Slice contains a letter or digit — reject a lone "." after a tool. }
 Function SliceLooksLikeAnswer(Const Slice: String): Boolean;
@@ -217,6 +222,17 @@ Begin
   CreateGUID(Guid);
   ID := GUIDToString(Guid);
 End;
+Function TracePromptTitle(Origin: TAssistantPromptOrigin): String;
+Begin
+  If Origin = poHarness Then Result := 'Assistant' Else Result := 'User';
+End;
+
+Procedure TTraceBlock.SetPromptOrigin(Value: TAssistantPromptOrigin);
+Begin
+  FPromptOrigin := Value;
+  If Kind = tbkUser Then Title := TracePromptTitle(Value);
+End;
+
 Procedure TTraceBlock.SetBody(Const Value: String);
 Begin
   If FBody = Value Then Exit;
@@ -279,14 +295,14 @@ Begin
     FBlocks.Add(Result);
 End;
 
-Function TAssistantTrace.AddUser(Const Text: String): TTraceBlock;
+Function TAssistantTrace.AddUser(Const Text: String; Origin: TAssistantPromptOrigin): TTraceBlock;
 Begin
   Result := AddBlock(tbkUser);
-  Result.Title := 'User';
+  Result.PromptOrigin := Origin;
   Result.Body := Text;
 End;
 
-Function TAssistantTrace.EnsureUser(Const Text: String): TTraceBlock;
+Function TAssistantTrace.EnsureUser(Const Text: String; AllowEmpty: Boolean): TTraceBlock;
 Var
   First: TTraceBlock;
 Begin
@@ -296,19 +312,14 @@ Begin
       If First.Kind = tbkUser Then
         Begin
           Result := First;
+          If Length(PromptOrigins) > 0 Then Result.PromptOrigin := PromptOrigins[0];
           If Text <> '' Then
             Result.Body := Text;
           Exit;
         End;
     End;
-  If Text = '' Then
-    Begin
-      Result := Nil;
-      Exit;
-    End;
-  Result := AddBlock(tbkUser);
-  Result.Title := 'User';
-  Result.Body := Text;
+  If (Text = '') And Not AllowEmpty Then Exit(Nil);
+  Result := AddUser(Text, OpeningPromptOrigin(PromptOrigins));
   If FBlocks.Count > 1 Then
     FBlocks.Move(FBlocks.Count - 1, 0);
 End;
@@ -385,13 +396,7 @@ Begin
   RefCount := Length(Ids);
   If Length(Names) > RefCount Then RefCount := Length(Names);
   If RefCount < 1 Then Exit;
-  Block := EnsureUser('');
-  If Not Assigned(Block) Then
-    Begin
-      Block := AddBlock(tbkUser);
-      Block.Title := 'User';
-      If FBlocks.Count > 1 Then FBlocks.Move(FBlocks.Count - 1, 0);
-    End;
+  Block := EnsureUser('', True);
   SetLength(Block.ImageRefs, RefCount);
   For I := 0 To RefCount - 1 Do
     Begin
@@ -410,13 +415,7 @@ Var
   I: Integer;
 Begin
   If Length(Refs) < 1 Then Exit;
-  Block := EnsureUser('');
-  If Not Assigned(Block) Then
-    Begin
-      Block := AddBlock(tbkUser);
-      Block.Title := 'User';
-      If FBlocks.Count > 1 Then FBlocks.Move(FBlocks.Count - 1, 0);
-    End;
+  Block := EnsureUser('', True);
   SetLength(Block.ImageRefs, Length(Refs));
   For I := 0 To High(Refs) Do
     Begin
@@ -468,12 +467,8 @@ Var
 Begin
   Refs := ImageRefsFromJsonText(ImagesJson);
   If Length(Refs) = 0 Then Exit;
-  Block := AddUser('');
-  If Assigned(Block) Then
-    Begin
-      Block.PromptOrigin := Origin;
-      Block.ImageRefs := Refs;
-    End;
+  Block := AddUser('', Origin);
+  Block.ImageRefs := Refs;
 End;
 
 Procedure TAssistantTrace.AttachBlockImages(Block: TTraceBlock; Const ImagesJson: String);
@@ -736,11 +731,12 @@ Begin
   { Same sample: update the existing answer. A new card only after a tool (new model loop).
     Do not finish thinking here — grok-4.6 still streams CoT while the message grows. }
   Result := LatestBlockSinceLastTool(tbkAnswer);
-  If Assigned(Result) Then
-    Exit;
-  Result := AddBlock(tbkAnswer);
-  Result.Title := 'Assistant';
-  Result.Running := True;
+  If Not Assigned(Result) Then
+    Begin
+      Result := AddBlock(tbkAnswer);
+      Result.Running := True;
+    End;
+  Result.Title := RecordedReplyName(Attribution);
 End;
 
 Procedure TAssistantTrace.FinishThinkingBlock(Block: TTraceBlock);
@@ -1019,16 +1015,14 @@ Var
 Begin
   Case Event.Kind Of
     aekAttribution:
-      Begin
-        Attribution := Event.Attribution;
-        PromptOrigins := Copy(Event.PromptOrigins);
-      End;
+      SetTurnIdentity(Event.Attribution, Event.PromptOrigins);
     aekTurnStarted:
       If Length(PromptOrigins) = 0 Then
         Begin
           PromptOrigins := [Event.PromptOrigin];
           Attribution := Event.Attribution;
           If Attribution.RequestedModel = '' Then Attribution.RequestedModel := Event.Text;
+          ApplyRecordedIdentity;
         End;
     aekLoopStarted:
       Begin
@@ -1160,6 +1154,17 @@ Begin
     End;
 End;
 
+Procedure TAssistantTrace.SetTurnIdentity(Const Identity: TAssistantAttribution; Const Origins: TAssistantPromptOrigins);
+Var
+  RefreshTitles: Boolean;
+Begin
+  RefreshTitles := (RecordedReplyName(Identity) <> RecordedReplyName(Attribution)) Or
+    (OpeningPromptOrigin(Origins) <> OpeningPromptOrigin(PromptOrigins)) Or ((Length(PromptOrigins) = 0) And (Length(Origins) > 0));
+  Attribution := Identity;
+  PromptOrigins := Origins;
+  If RefreshTitles Then ApplyRecordedIdentity;
+End;
+
 Procedure TAssistantTrace.ApplyRecordedIdentity;
 Var
   Index: Integer;
@@ -1170,11 +1175,8 @@ Begin
       Block := GetBlock(Index);
       If Block.Kind = tbkAnswer Then
         Block.Title := RecordedReplyName(Attribution)
-      Else If Block.Kind = tbkUser Then
-        Begin
-          If (Index = 0) And (Length(PromptOrigins) > 0) Then Block.PromptOrigin := PromptOrigins[0];
-          If Block.PromptOrigin = poHarness Then Block.Title := 'Assistant' Else Block.Title := 'User';
-        End;
+      Else If (Block.Kind = tbkUser) And (Index = 0) And (Length(PromptOrigins) > 0) Then
+        Block.PromptOrigin := PromptOrigins[0];
     End;
 End;
 
@@ -1195,10 +1197,7 @@ Begin
       If Turn.ErrorText <> '' Then AddNote('**Error:** ' + Turn.ErrorText);
     End;
   If (Turn.AttachmentsJson <> '') And (Turn.AttachmentsJson <> '[]') And ((Count = 0) Or (GetBlock(0).Kind <> tbkUser)) Then
-    Begin
-      AddUser(Turn.Prompt);
-      FBlocks.Move(FBlocks.Count - 1, 0);
-    End;
+    EnsureUser(Turn.Prompt, True);
   If Turn.Attribution.ConnectionName <> '' Then Attribution.ConnectionName := Turn.Attribution.ConnectionName;
   If Turn.Attribution.ConnectionId <> '' Then Attribution.ConnectionId := Turn.Attribution.ConnectionId;
   If Turn.Attribution.RequestedModel <> '' Then Attribution.RequestedModel := Turn.Attribution.RequestedModel;
@@ -1276,7 +1275,7 @@ Begin
         Block := AddBlock(NameToBlockKind(Obj.Get('kind', 'user')));
         Block.ID := Obj.Get('id', Block.ID);
         Block.Title := Obj.Get('title', '');
-      Block.PromptOrigin := ReadPromptOrigin(Obj.Get('prompt_origin', ''));
+        Block.PromptOrigin := ReadPromptOrigin(Obj.Get('prompt_origin', ''));
         Block.Body := Obj.Get('body', '');
         Block.Footer := Obj.Get('footer', '');
         Block.ToolName := Obj.Get('tool', '');

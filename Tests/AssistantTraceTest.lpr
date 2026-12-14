@@ -390,6 +390,36 @@ Begin
   End;
 End;
 
+Procedure TestLiveTitles;
+Var
+  Trace: TAssistantTrace;
+  Identity: TAssistantAttribution;
+  Answer: TTraceBlock;
+Begin
+  Trace := TAssistantTrace.Create;
+  Try
+    Identity := Default(TAssistantAttribution);
+    Trace.SetTurnIdentity(Identity, [poHarness]);
+    Trace.SetUserImages(['image'], ['sample.png']);
+    Check('image-only harness prompt', (Trace[0].Kind = tbkUser) And (Trace[0].Title = 'Assistant'));
+    Trace.EnsureUser('instructions');
+    Trace.SetUserImageRefs(Trace[0].ImageRefs);
+    Check('attachment update preserves harness title', (Trace.Count = 1) And (Trace[0].Title = 'Assistant'));
+    Trace.AddUser('manual', poManual);
+    Answer := Trace.EnsureAnswer;
+    Answer.Body := 'partial';
+    Check('unattributed partial answer', Answer.Title = 'Unknown model');
+    Identity.ConnectionName := 'Review';
+    Trace.SetTurnIdentity(Identity, [poHarness, poManual]);
+    Check('partial answer updated in place', (Trace.EnsureAnswer = Answer) And (Answer.Title = 'Review') And (Answer.Body = 'partial'));
+    Check('independent prompt titles', (Trace[0].Title = 'Assistant') And (Trace[1].Title = 'User'));
+    Trace.FinishCurrentAnswer;
+    Check('completed title retained', Answer.Title = 'Review');
+  Finally
+    Trace.Free;
+  End;
+End;
+
 Procedure TestTraceMarkdownExport;
 Var
   Trace: TAssistantTrace;
@@ -398,6 +428,7 @@ Var
 Begin
   Trace := TAssistantTrace.Create;
   Try
+    Trace.Attribution.ConnectionName := 'Review';
     Trace.AddUser('please review');
     Block := Trace.AddSubagent('sub_1', 'pascal-review', 'Subagent · Review');
     Block.Running := False;
@@ -409,7 +440,7 @@ Begin
     Check('export skips user', Pos('### User', Md) < 1);
     Check('export has subagent heading', Pos('### Subagent · Review', Md) > 0);
     Check('export has subagent body', Pos('No F-prefix issues', Md) > 0);
-    Check('export has assistant', Pos('### Assistant', Md) > 0);
+    Check('export has recorded assistant name', Pos('### Review', Md) > 0);
     Check('export has answer', Pos('Merged findings', Md) > 0);
     Trace.ApplyWorkedFooter(125000);
     Md := Trace.FormatMarkdown(False);
@@ -552,6 +583,7 @@ Begin
   TestTraceJsonRoundTrip;
   TestReplayEvents;
   TestRecordedAttribution;
+  TestLiveTitles;
   TestTraceMarkdownExport;
   If FailCount = 0 Then
     Begin

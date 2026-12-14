@@ -1,7 +1,7 @@
 Program AssistantConversationSurfaceTest;
 {$mode objfpc}{$H+}
-Uses cthreads, Interfaces, Forms, Controls, Classes, SysUtils, Math, Graphics, LCLType, Clipbrd, Menus, FileUtil, FPImage, FPWritePNG,
-  StyledTextTypes, AssistantTrace, AssistantConversationSurface, AssistantImages, AssistantImageView;
+Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Controls, Classes, SysUtils, Math, Graphics, LCLType, Clipbrd, Menus, FileUtil, FPImage, FPWritePNG,
+  StyledTextTypes, AssistantEvents, AssistantTrace, AssistantConversationSurface, AssistantImages, AssistantImageView;
 Procedure Check(Const Name:String; OK:Boolean);
 Begin If Not OK Then Begin WriteLn('FAIL ',Name); Halt(1); End; WriteLn('ok ',Name); End;
 { A capture goes beside the runner's logs, which are under Temporary/ in the project. }
@@ -264,6 +264,10 @@ Begin
  Trace.Clear; View.Clear;
  Trace.AddUser('A short user message'); Trace.EnsureAnswer.Body:='A short **assistant** reply'; Sync;
  Check('user bubble aligns right',View.Layout[0].Left>View.Layout[1].Left);
+ Trace[0].PromptOrigin := poHarness;
+ Sync;
+ Check('harness heading retains user alignment', (View.Layout[0].Title = 'Assistant') And (View.Layout[0].Kind = tbkUser) And
+   (View.Layout[0].Left > View.Layout[1].Left));
  Check('bubble padding is included in extent',View.Layout.Heights.Values[0]=View.Layout[0].FullHeight+2*View.Layout[0].Padding+10);
  Check('bubble text fits its measured width',View.Layout[0].Full.Width=View.Layout[0].OuterWidth-2*View.Layout[0].Padding);
  Check('body font has readable default size',View.Font.Size>=10);

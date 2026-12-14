@@ -497,6 +497,9 @@ Begin
     '{"id":"turn-fields","mode":"build","prompt":"ask","created_at":"2026-01-01T00:00:00Z",' +
     '"trace":[{"id":"item-fields","kind":"tool","state":"done","title":"Search","tool":"grep",' +
     '"duration_ms":1200,"rev":4,"body":"found","images":[{"id":"img-1","name":"shot.png"}]}]}' + LineEnding +
+    '{"id":"turn-titles","mode":"build","prompt":"plan","connection_name":"Review","prompt_origins":["harness"],' +
+    '"trace":[{"id":"prompt","kind":"user","title":"User","body":"plan"},' +
+    '{"id":"reply","kind":"answer","title":"Assistant","body":"partial"}]}' + LineEnding +
     '{"id":"turn-old","mode":"build","prompt":"ask","answer":"plain answer","created_at":"2026-01-01T00:00:00Z"}' +
     LineEnding);
   Check('display fields are served', ServeMonitorRead('/v4/turns/turn-fields', '/v4/turns/turn-fields?bodies=1', '',
@@ -508,6 +511,10 @@ Begin
   Check('older answer line is served', ServeMonitorRead('/v4/turns/turn-old', '/v4/turns/turn-old?bodies=1', '',
     Status, ETag, Body) And (Status = 200));
   Check('older top-level answer text is an item', (Pos('plain answer', Body) > 0) And (Pos('answer', Body) > 0));
+  Check('legacy answer has unknown model', Pos('Unknown model', Body) > 0);
+  Check('stored headings are served', ServeMonitorRead('/v4/turns/turn-titles', '/v4/turns/turn-titles?bodies=1', '',
+    Status, ETag, Body) And (Status = 200));
+  Check('stored headings use origin and attribution', (Pos('Assistant', Body) > 0) And (Pos('Review', Body) > 0) And (Pos('User', Body) = 0));
 End;
 
 Begin
