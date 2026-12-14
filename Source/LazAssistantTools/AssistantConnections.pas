@@ -53,6 +53,8 @@ Type
     Destructor Destroy; Override;
     /// True when the registry delivers context compaction. OpenAI-compatible is false: it has no history to compact.
     Function CanCompactContext: Boolean;
+    /// Current chat model label, even when a custom name is in use.
+    Function DefaultName: String;
     Property Name: String Read GetName Write SetName;
     Property AutomaticName: Boolean Read GetAutomaticName;
   End;
@@ -340,14 +342,20 @@ Begin
 End;
 
 Function TAssistantConnection.GetName: String;
+Begin
+  If AutomaticName Then
+    Result := DefaultName
+  Else
+    Result := FName;
+End;
+
+Function TAssistantConnection.DefaultName: String;
 Var
   Root, Models: TJSONData;
   Entry: TJSONObject;
   Index: Integer;
   ModelId, DisplayName: String;
 Begin
-  If Not AutomaticName Then
-    Exit(FName);
   { Selection and the provider catalogue may arrive in either order. }
   Result := Trim(Model);
   If (Result = '') Or (CachedModelsJson = '') Then

@@ -515,8 +515,13 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Left = 16
             Height = 17
             Top = 8
-            Width = 36
+            Width = 696
             Caption = 'Name'
+            Anchors = [akTop, akLeft, akRight]
+            AutoSize = False
+            ShowAccelChar = False
+            ParentShowHint = False
+            ShowHint = True
             ParentColor = False
           end
           object ConnectionNameEdit: TEdit
@@ -525,6 +530,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Top = 28
             Width = 400
             TabOrder = 0
+            OnChange = ConnectionNamingChanged
           end
           object UseConnectionButton: TButton
             Left = 428
@@ -1105,6 +1111,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 ParentColor = False
               end
               object CompatibleModelCombo: TComboBox
+                OnChange = ConnectionNamingChanged
                 Left = 12
                 Height = 28
                 Top = 24

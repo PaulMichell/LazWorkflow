@@ -107,6 +107,64 @@ Begin
       Exit(TCodexConnectionFrame(Dialog.Components[I]));
   Raise Exception.Create('Missing Codex settings frame');
 End;
+Procedure CheckConnectionNames;
+Var
+  Dialog: TAssistantSettingsForm;
+  Store: TAssistantConnections;
+  FirstId: String;
+Begin
+  Store := TAssistantConnections.Create(ConfigRoot);
+  Try
+    Dialog := TAssistantSettingsForm.Create(Nil);
+    Try
+      Dialog.LoadFromConfig;
+      Dialog.SettingsPages.ActivePage := Dialog.ConnectionsPage;
+      Dialog.Show;
+      Dialog.CompatibleAccountItem.Click;
+      Application.ProcessMessages;
+      Check('connection name is visible and editable', Dialog.ConnectionNameEdit.Showing And Dialog.ConnectionNameEdit.Enabled And
+        Not Dialog.ConnectionNameEdit.ReadOnly);
+      Dialog.CompatibleModelCombo.Text := 'model-one';
+      Dialog.CompatibleModelCombo.OnChange(Dialog.CompatibleModelCombo);
+      Check('empty name displays the live default', (Dialog.ConnectionNameEdit.Text = '') And
+        (Dialog.ConnectionNameEdit.TextHint = 'model-one') And (Pos('clear', Dialog.NameLabel.Caption) > 0) And
+        (Dialog.ConnectionsList.Items[0] = 'model-one'));
+      Dialog.ConnectionNameEdit.Text := '  Desk  ';
+      Dialog.CompatibleModelCombo.Text := 'model-two';
+      Dialog.CompatibleModelCombo.OnChange(Dialog.CompatibleModelCombo);
+      Check('custom name survives model selection', (Dialog.ConnectionsList.Items[0] = 'Desk') And
+        (Dialog.ConnectionNameEdit.TextHint = 'model-two'));
+      Dialog.ChatGptAccountItem.Click;
+      CodexSettings(Dialog).LoadModels(ModelList);
+      Check('discovered model updates the second name', Dialog.ConnectionNameEdit.TextHint = 'model-one');
+      Dialog.ConnectionsList.ItemIndex := 0;
+      Dialog.ConnectionsList.OnClick(Dialog.ConnectionsList);
+      Check('switching preserves trimmed custom text', Dialog.ConnectionNameEdit.Text = 'Desk');
+      Dialog.SaveToConfig;
+      Store.Load;
+      FirstId := Store[0].Id;
+      Check('save preserves both naming modes', (Store[0].Name = 'Desk') And Store[1].AutomaticName);
+      Dialog.ConnectionNameEdit.Text := '   ';
+      Check('blank restores the default in the list', Pos('model-two', Dialog.ConnectionsList.Items[0]) = 1);
+      Dialog.SaveToConfig;
+      Store.Load;
+      Check('save clears the override without changing identity', Store[0].AutomaticName And (Store[0].Id = FirstId) And
+        (Store[0].Name = 'model-two'));
+      Dialog.ConnectionNameEdit.Text := 'Discard';
+      Dialog.ConnectionsList.ItemIndex := 1;
+      Dialog.ConnectionsList.OnClick(Dialog.ConnectionsList);
+      Dialog.ModalResult := mrCancel;
+    Finally
+      Dialog.Free;
+    End;
+    Store.Load;
+    Check('cancel discards the edited name after switching', Store[0].AutomaticName And (Store[0].Name = 'model-two'));
+  Finally
+    Store.Free;
+    DeleteFile(WorkflowSettingsPath);
+  End;
+End;
+
 Var Frame: TCodexConnectionFrame; IDE: TIDE; Dialog, CancelledDialog: TAssistantSettingsForm; OriginalContext: Boolean; List: TListBox; Names: TEdit;
   TestFrame: TAssistantTestSettingsFrame; TestSettings: TAssistantTestSettings; Note, StoreDir, KeptModel: String;
   Pages: TPageControl; Store: TAssistantConnections; Guid: TGuid; Bitmap: TBitmap; PNG: TPortableNetworkGraphic;
@@ -135,6 +193,16 @@ Begin
   WorkflowSpellConfig.SetStorageFileName(WorkflowSettingsPath);
   StoreDir := IncludeTrailingPathDelimiter(ConfigRoot) + '.assistant' + PathDelim;
   IDE := TIDE.Create(Nil); LazarusIDE := IDE;
+  CheckConnectionNames;
+  If ParamStr(1) = '--connection-names' Then
+    Begin
+      LazarusIDE := Nil;
+      IDE.Free;
+      DeleteFile(WorkflowSettingsPath + '.lock');
+      SetWorkflowSettingsDirectory('');
+      RemoveDir(ConfigRoot);
+      Exit;
+    End;
   CheckPlanRunEffort;
   Frame := TCodexConnectionFrame.Create(Nil);
   Try

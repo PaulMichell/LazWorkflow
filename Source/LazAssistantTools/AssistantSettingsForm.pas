@@ -175,6 +175,7 @@ Type
     Procedure AddConnectionClick(Sender: TObject);
     Procedure RemoveConnectionClick(Sender: TObject);
     Procedure ConnectionChanged(Sender: TObject);
+    Procedure ConnectionNamingChanged(Sender: TObject);
     Procedure UseConnectionClick(Sender: TObject);
     Procedure AddGrokAccountClick(Sender: TObject);
     Procedure AddChatGptAccountClick(Sender: TObject);
@@ -440,6 +441,7 @@ Begin
   If FLoading Or FApplyingConnection Or Not Assigned(Connections) Or (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then Exit;
   Item := Connections[SelectedConnection];
   If Item.Backend <> 'codex' Then Exit;
+  ConnectionNamingChanged(CodexFrame);
   If ImageOutputCheck.Enabled Then Item.ImageOutput := ImageOutputCheck.Checked;
   FLoading := True;
   Try
@@ -727,6 +729,7 @@ End;
 Procedure TAssistantSettingsForm.RefreshConnections;
 Var
   I, Selected: Integer;
+  RowCaption: String;
   Item: TAssistantConnection;
 Begin
   Selected := ConnectionsList.ItemIndex;
@@ -739,10 +742,12 @@ Begin
       For I := 0 To Connections.Count - 1 Do
         Begin
           Item := Connections[I];
+          RowCaption := Item.Name;
+          If RowCaption = '' Then
+            RowCaption := 'Choose a model';
           If Item.Id = Connections.ActiveId Then
-            ConnectionsList.Items.Add(Item.Name + ' (current)')
-          Else
-            ConnectionsList.Items.Add(Item.Name);
+            RowCaption := RowCaption + ' (current)';
+          ConnectionsList.Items.Add(RowCaption);
         End;
     Finally
       ConnectionsList.Items.EndUpdate;
@@ -768,8 +773,7 @@ Begin
   If (Not Assigned(Connections)) Or (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then
     Exit;
   Item := Connections[SelectedConnection];
-  If ConnectionNameEdit.Modified And (Trim(ConnectionNameEdit.Text) <> '') Then
-    Item.Name := Trim(ConnectionNameEdit.Text);
+  Item.Name := Trim(ConnectionNameEdit.Text);
   { Capability only. The selected chat model is stored by the kind-specific block below. }
   If Item.Backend = 'codex' Then
     Begin
@@ -1098,6 +1102,8 @@ Begin
       Begin
         ShowConnectionKind('');
         ConnectionNameEdit.Text := '';
+        ConnectionNameEdit.TextHint := '';
+        NameLabel.Caption := 'Name';
         ApplyImageCapability(Nil);
         UpdateCompactAvailability;
         Exit;
@@ -1105,12 +1111,15 @@ Begin
     Item := Connections[SelectedConnection];
     FLoading := True;
     Try
-      ConnectionNameEdit.Text := Item.Name;
-      ConnectionNameEdit.Modified := False;
+      If Item.AutomaticName Then
+        ConnectionNameEdit.Text := ''
+      Else
+        ConnectionNameEdit.Text := Item.Name;
       ShowConnectionKind(Item.Backend);
       Page := FindAssistantSettingsPage(Item.Backend);
       If Assigned(Page) Then
         Page.Load(Self, Item);
+      ConnectionNamingChanged(Nil);
       ApplyImageCapability(Item);
     Finally
       FLoading := False;
@@ -1286,6 +1295,7 @@ Begin
       End
     Else If CompatibleModelCombo.Items.Count > 0 Then
       CompatibleModelCombo.ItemIndex := 0;
+    ConnectionNamingChanged(CompatibleModelCombo);
     CompatibleStatusLabel.Caption := Format('%d models available.', [Models.Count]);
   Finally
     Models.Free;
@@ -1458,6 +1468,7 @@ Begin
     Exit;
   ClaudeModelHintLabel.Caption := ClaudeModelDescription(ClaudeModelsJson, Trim(ClaudeModelCombo.Text));
   FillClaudeEffort(ClaudeEffort);
+  ConnectionNamingChanged(ClaudeModelCombo);
 End;
 
 Procedure TAssistantSettingsForm.ClaudeRefreshModelsClick(Sender: TObject);
@@ -1487,6 +1498,7 @@ Begin
   If Assigned(Connections) And (SelectedConnection >= 0) And (SelectedConnection < Connections.Count) Then
     Connections[SelectedConnection].CachedModelsJson := ModelsJson;
   FillClaudeModels(Trim(ClaudeModelCombo.Text));
+  ConnectionNamingChanged(ClaudeModelCombo);
   FillClaudeEffort(Effort);
   Values := TStringList.Create;
   Try
@@ -1692,6 +1704,8 @@ Begin
     ModelList.Items.EndUpdate;
     FFillingModels := False;
   End;
+  If (SelectedConnection >= 0) And (SelectedConnection < Connections.Count) And (Connections[SelectedConnection].Backend = 'grok') Then
+    ConnectionNamingChanged(ModelList);
 End;
 
 Procedure TAssistantSettingsForm.GrokModelSelectionChange(Sender: TObject; User: Boolean);
@@ -1704,6 +1718,7 @@ Begin
   If ThinkingCombo.ItemIndex >= 0 Then
     Effort := EffortFromCaption(ThinkingCombo.Items[ThinkingCombo.ItemIndex]);
   RefreshGrokReasoningChoices(Effort);
+  ConnectionNamingChanged(ModelList);
 End;
 
 Procedure TAssistantSettingsForm.GrokSearchModeChange(Sender: TObject);
@@ -2077,6 +2092,45 @@ Begin
   { Turning the flag on must not replace the chat model with the image model. }
   If Assigned(Page) Then
     Page.RestoreModelText(Self, KeptText, KeptIndex);
+End;
+
+Procedure TAssistantSettingsForm.ConnectionNamingChanged(Sender: TObject);
+Var
+  Item: TAssistantConnection;
+  Page: TAssistantSettingsPage;
+  DefaultText: String;
+Begin
+  If Assigned(Sender) And (FLoading Or FApplyingConnection) Then
+    Exit;
+  If Not Assigned(Connections) Or (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then
+    Exit;
+  Item := Connections[SelectedConnection];
+  If Sender <> ConnectionNameEdit Then
+    Begin
+      Page := FindAssistantSettingsPage(Item.Backend);
+      If Assigned(Page) Then
+        Begin
+          Item.Model := Trim(Page.ModelText(Self));
+          If Item.Backend = 'grok' Then
+            Item.Model := XaiModelIdFromDisplay(Item.Model)
+          Else If Item.Backend = 'codex' Then
+            Item.CachedModelsJson := CodexFrame.CachedModelsJson
+          Else If Item.Backend = 'claude' Then
+            Begin
+              Item.CachedModelsJson := ClaudeModelsJson;
+              If Item.Model = '' Then
+                Item.Model := ClaudeDefaultModel;
+            End;
+        End;
+    End;
+  Item.Name := Trim(ConnectionNameEdit.Text);
+  DefaultText := Item.DefaultName;
+  ConnectionNameEdit.TextHint := DefaultText;
+  If DefaultText = '' Then
+    DefaultText := 'the selected model';
+  NameLabel.Caption := 'Name (clear to use the default)   ' + DefaultText;
+  NameLabel.Hint := DefaultText;
+  RefreshConnections;
 End;
 
 Initialization
