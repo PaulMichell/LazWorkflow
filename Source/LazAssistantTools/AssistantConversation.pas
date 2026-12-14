@@ -18,7 +18,7 @@ Unit AssistantConversation;
 Interface
 
 Uses
-  Classes, SysUtils, Contnrs;
+  Classes, SysUtils, Contnrs, AssistantEvents;
 
 Type
   TAssistantMode = (amInspect, amDocument, amPlan, amBuild, amChat);
@@ -55,6 +55,8 @@ Type
 
   { Display payload for a turn — only these fields are needed when stepping the conversation list. }
   TConversationTurn = Record
+    Attribution: TAssistantAttribution;
+    PromptOrigins: TAssistantPromptOrigins;
     Id: String;
     Mode: String;
     Prompt: String;
@@ -453,6 +455,7 @@ Begin
     '"error":"' + JsonEscapeText(Turn.ErrorText) + '",' +
     '"plan_file":"' + JsonEscapeText(Turn.PlanFile) + '",' +
     '"todo_id":"' + JsonEscapeText(Turn.TodoId) + '"';
+  Result += AttributionFields(Turn.Attribution, Turn.PromptOrigins);
   If Trim(Turn.EventsFile) <> '' Then
     Result := Result + ',"events_file":"' + JsonEscapeText(Turn.EventsFile) + '"';
   If (Trim(Turn.MessagesJson) <> '') And (Trim(Turn.MessagesJson)[1] = '[') Then
@@ -518,6 +521,8 @@ Begin
   Turn.DurationMs := 0;
   Turn.ThinkingMs := 0;
   Turn.Model := '';
+  Turn.Attribution := Default(TAssistantAttribution);
+  Turn.PromptOrigins := Nil;
   Turn.Skill := '';
   Turn.TokenEstimate := 0;
   Turn.ErrorText := '';
@@ -549,6 +554,7 @@ Begin
       Turn.DurationMs := Obj.Get('duration_ms', 0);
       Turn.ThinkingMs := Obj.Get('thinking_ms', 0);
       Turn.Model := Obj.Get('model', '');
+      ReadAttribution(Obj, Turn.Attribution, Turn.PromptOrigins);
       Turn.Skill := Obj.Get('skill', '');
       Turn.TokenEstimate := Obj.Get('token_estimate', 0);
       Turn.ErrorText := Obj.Get('error', '');
@@ -762,6 +768,8 @@ Begin
   Turn.DurationMs := 0;
   Turn.ThinkingMs := 0;
   Turn.Model := '';
+  Turn.Attribution := Default(TAssistantAttribution);
+  Turn.PromptOrigins := Nil;
   Turn.Skill := '';
   Turn.TokenEstimate := 0;
   Turn.ErrorText := '';

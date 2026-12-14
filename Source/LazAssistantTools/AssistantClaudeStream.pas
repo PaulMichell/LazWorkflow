@@ -268,6 +268,8 @@ Begin
   If Not (Event.Find('event') Is TJSONObject) Then
     Exit;
   Inner := TJSONObject(Event.Find('event'));
+  If (Inner.Get('type', '') = 'message_start') And (Inner.FindPath('message.model') Is TJSONString) Then
+    State.Model := Inner.FindPath('message.model').AsString;
   If (Inner.Get('type', '') <> 'content_block_delta') Or Not (Inner.Find('delta') Is TJSONObject) Then
     Exit;
   Delta := TJSONObject(Inner.Find('delta'));
@@ -287,6 +289,7 @@ Begin
   { The finished block is in this message. Its deltas are dropped, not added a second time. }
   State.Partial := '';
   MessageNode := TJSONObject(Event.Find('message'));
+  If MessageNode.Find('model') Is TJSONString Then State.Model := MessageNode.Get('model', '');
   If MessageNode.Find('usage') Is TJSONObject Then
     State.ContextTokens := PromptTokens(TJSONObject(MessageNode.Find('usage')));
   If Not (MessageNode.Find('content') Is TJSONArray) Then

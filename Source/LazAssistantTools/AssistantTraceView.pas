@@ -220,20 +220,7 @@ Begin
       If Not Store.GetTurn(Saved.Count, Turn) Then Break;
       Trace := TAssistantTrace.Create;
       Try
-        If Turn.TraceJson <> '' Then Trace.LoadFromJson(Turn.TraceJson);
-        If (Trace.Count = 0) And (Turn.EventsFile <> '') Then
-          Trace.ReplayFromEventsFile(IncludeTrailingPathDelimiter(Store.ProjectRoot) + Turn.EventsFile, Turn.Prompt, Turn.Thinking, Turn.Response);
-        If Trace.Count = 0 Then
-          Begin
-            Trace.EnsureUser(Turn.Prompt);
-            If Trim(Turn.Thinking) <> '' Then
-              Begin
-                Trace.StartThinking(0).Body := Turn.Thinking;
-                Trace.FinishCurrentThinking;
-              End;
-            If Turn.Response <> '' Then Trace.EnsureAnswer.Body := Turn.Response;
-            If Turn.ErrorText <> '' Then Trace.AddNote('**Error:** ' + Turn.ErrorText);
-          End;
+        Trace.RestoreTurn(Turn, Store.ProjectRoot);
         If Turn.DurationMs > 0 Then Trace.ApplyWorkedFooter(Turn.DurationMs);
         ApplyTurnImages(Trace, Turn, Store.AssistantDirectory);
         { Legacy generated IDs must also be stable across history reloads. New

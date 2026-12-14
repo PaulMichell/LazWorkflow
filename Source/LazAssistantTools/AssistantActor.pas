@@ -42,6 +42,7 @@ Type
     FHttpControl: TObject;
     FHttpLock: TRTLCriticalSection;
     FSnapLock: TRTLCriticalSection;
+    ReportedModel: String;
     OpeningOrigin: TAssistantPromptOrigin;
     PromptOrigins: TAssistantPromptOrigins;
     FContent: String;
@@ -696,6 +697,7 @@ Begin
     Result.Content := FContent;
     Result.Thinking := FThinking;
     Result.PromptOrigins := Copy(PromptOrigins);
+    Result.Attribution.ReportedModel := ReportedModel;
     Result.EventsFile := FEventsFile;
     Result.ReplaySafe := Not FToolRan;
     Result.Usage := TurnUsageTotals;
@@ -1035,6 +1037,7 @@ Begin
   Usage := FParser.Usage;
   EnterCriticalSection(FSnapLock);
   Try
+    If FParser.ReportedModel <> '' Then ReportedModel := FParser.ReportedModel;
     AccumulateAssistantRequestUsage(TurnUsageTotals, Usage);
   Finally
     LeaveCriticalSection(FSnapLock);

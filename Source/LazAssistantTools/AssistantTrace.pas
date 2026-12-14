@@ -14,7 +14,7 @@ Unit AssistantTrace;
 Interface
 
 Uses
-  Classes, SysUtils, Contnrs, AssistantEvents;
+  Classes, SysUtils, Contnrs, AssistantEvents, AssistantConversation;
 
 Type
   TTraceBlockKind = (tbkUser, tbkThinking, tbkTool, tbkAnswer, tbkNote, tbkSteer, tbkSubagent, tbkWorked);
@@ -60,11 +60,14 @@ Type
   TAssistantTrace = Class
   Private
     FBlocks: TObjectList;
+    Procedure ApplyRecordedIdentity;
     Function GetCount: Integer;
     Function GetBlock(Index: Integer): TTraceBlock;
     Function AddBlock(Kind: TTraceBlockKind): TTraceBlock;
     Procedure FinishThinkingBlock(Block: TTraceBlock);
   Public
+    Attribution: TAssistantAttribution;
+    PromptOrigins: TAssistantPromptOrigins;
     Constructor Create;
     Destructor Destroy; Override;
     Procedure Clear;
@@ -106,6 +109,8 @@ Type
     { Markdown for export. IncludeUser False when the caller already wrote ### User. }
     Function FormatMarkdown(IncludeUser: Boolean): String;
     Function SaveToJson: String;
+    /// Restore saved cards, an event stream or legacy text without consulting live settings.
+    Procedure RestoreTurn(Const Turn: TConversationTurn; Const ProjectRoot: String);
     Procedure LoadFromJson(Const Json: String);
     Procedure ApplyEvent(Const Event: TAssistantEvent);
     Procedure FinishReplay;
@@ -234,6 +239,8 @@ End;
 Procedure TAssistantTrace.Clear;
 Begin
   FBlocks.Clear;
+  Attribution := Default(TAssistantAttribution);
+  PromptOrigins := Nil;
 End;
 
 
@@ -888,7 +895,7 @@ Begin
         Case Block.Kind Of
           tbkUser:
             If IncludeUser Then
-              Heading := '### User';
+              Heading := '### ' + Block.Title;
           tbkThinking:
             If Body <> '' Then
               Heading := '### Thinking';
@@ -907,7 +914,7 @@ Begin
             End;
           tbkAnswer:
             If SliceLooksLikeAnswer(Body) Or (Block.Footer <> '') Then
-              Heading := '### Assistant';
+              Heading := '### ' + Block.Title;
           tbkSteer:
             Heading := '### Steer';
           tbkNote:
@@ -985,6 +992,7 @@ Begin
         Obj.Add('id', Block.ID);
         Obj.Add('kind', BlockKindName(Block.Kind));
         Obj.Add('title', Block.Title);
+      If Block.Kind In [tbkUser, tbkSteer] Then Obj.Add('prompt_origin', PromptOriginName(Block.PromptOrigin));
         Obj.Add('body', Block.Body);
         Obj.Add('footer', Block.Footer);
         Obj.Add('tool', Block.ToolName);
@@ -1010,6 +1018,18 @@ Var
   Block: TTraceBlock;
 Begin
   Case Event.Kind Of
+    aekAttribution:
+      Begin
+        Attribution := Event.Attribution;
+        PromptOrigins := Copy(Event.PromptOrigins);
+      End;
+    aekTurnStarted:
+      If Length(PromptOrigins) = 0 Then
+        Begin
+          PromptOrigins := [Event.PromptOrigin];
+          Attribution := Event.Attribution;
+          If Attribution.RequestedModel = '' Then Attribution.RequestedModel := Event.Text;
+        End;
     aekLoopStarted:
       Begin
         FinishCurrentThinking;
@@ -1089,9 +1109,9 @@ Begin
       End;
     aekSteerQueued:
       Begin
-        AddSteer(Event.Text);
+        AddSteer(Event.Text).PromptOrigin := Event.PromptOrigin;
         If Event.AttachmentsJson <> '' Then
-          AppendUserImages(Event.AttachmentsJson);
+          AppendUserImages(Event.AttachmentsJson, Event.PromptOrigin);
       End;
     aekInterjected:
       Begin
@@ -1140,6 +1160,54 @@ Begin
     End;
 End;
 
+Procedure TAssistantTrace.ApplyRecordedIdentity;
+Var
+  Index: Integer;
+  Block: TTraceBlock;
+Begin
+  For Index := 0 To Count - 1 Do
+    Begin
+      Block := GetBlock(Index);
+      If Block.Kind = tbkAnswer Then
+        Block.Title := RecordedReplyName(Attribution)
+      Else If Block.Kind = tbkUser Then
+        Begin
+          If (Index = 0) And (Length(PromptOrigins) > 0) Then Block.PromptOrigin := PromptOrigins[0];
+          If Block.PromptOrigin = poHarness Then Block.Title := 'Assistant' Else Block.Title := 'User';
+        End;
+    End;
+End;
+
+Procedure TAssistantTrace.RestoreTurn(Const Turn: TConversationTurn; Const ProjectRoot: String);
+Begin
+  LoadFromJson(Turn.TraceJson);
+  If (Count = 0) And (Turn.EventsFile <> '') Then
+    ReplayFromEventsFile(AssistantEventsAbsolutePath(Turn.EventsFile, ProjectRoot), Turn.Prompt, Turn.Thinking, Turn.Response);
+  If Count = 0 Then
+    Begin
+      EnsureUser(Turn.Prompt);
+      If Trim(Turn.Thinking) <> '' Then
+        Begin
+          StartThinking(0).Body := Turn.Thinking;
+          FinishCurrentThinking;
+        End;
+      If Turn.Response <> '' Then EnsureAnswer.Body := Turn.Response;
+      If Turn.ErrorText <> '' Then AddNote('**Error:** ' + Turn.ErrorText);
+    End;
+  If (Turn.AttachmentsJson <> '') And (Turn.AttachmentsJson <> '[]') And ((Count = 0) Or (GetBlock(0).Kind <> tbkUser)) Then
+    Begin
+      AddUser(Turn.Prompt);
+      FBlocks.Move(FBlocks.Count - 1, 0);
+    End;
+  If Turn.Attribution.ConnectionName <> '' Then Attribution.ConnectionName := Turn.Attribution.ConnectionName;
+  If Turn.Attribution.ConnectionId <> '' Then Attribution.ConnectionId := Turn.Attribution.ConnectionId;
+  If Turn.Attribution.RequestedModel <> '' Then Attribution.RequestedModel := Turn.Attribution.RequestedModel;
+  If Turn.Attribution.ReportedModel <> '' Then Attribution.ReportedModel := Turn.Attribution.ReportedModel;
+  If Attribution.RequestedModel = '' Then Attribution.RequestedModel := Turn.Model;
+  If Length(Turn.PromptOrigins) > 0 Then PromptOrigins := Copy(Turn.PromptOrigins);
+  ApplyRecordedIdentity;
+End;
+
 Function TAssistantTrace.ReplayEvents(Const Prompt: String; Const Events: TAssistantEventArray;
   Const ThinkingText, ResponseText: String): Boolean;
 Var
@@ -1165,6 +1233,7 @@ Begin
     EnsureAnswer.Body := ResponseText;
   FinishReplay;
   FoldModelImageCards;
+  ApplyRecordedIdentity;
   Result := Count > 0;
 End;
 
@@ -1207,6 +1276,7 @@ Begin
         Block := AddBlock(NameToBlockKind(Obj.Get('kind', 'user')));
         Block.ID := Obj.Get('id', Block.ID);
         Block.Title := Obj.Get('title', '');
+      Block.PromptOrigin := ReadPromptOrigin(Obj.Get('prompt_origin', ''));
         Block.Body := Obj.Get('body', '');
         Block.Footer := Obj.Get('footer', '');
         Block.ToolName := Obj.Get('tool', '');

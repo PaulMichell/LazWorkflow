@@ -194,7 +194,9 @@ Begin
       Turn.ThinkingMs := FTrace.ThinkingDurationMs
     Else
       Turn.ThinkingMs := 0;
-    Turn.Model := FModelName;
+    Turn.Attribution := TurnResult.Attribution;
+    Turn.PromptOrigins := Copy(TurnResult.PromptOrigins);
+    Turn.Model := Turn.Attribution.RequestedModel;
     If Assigned(AssistantClient) Then
       Turn.Skill := AssistantClient.ActiveSkill
     Else
@@ -395,10 +397,8 @@ Begin
               An image-only turn must still send that sentence with the picture. }
             SetLength(Refs, 0);
             ParseAssistantImageRefs(Turn.AttachmentsJson, Refs);
-            If Length(Refs) > 0 Then
-              AssistantClient.AddUserMessage(Turn.Prompt, Refs)
-            Else If Trim(Turn.Prompt) <> '' Then
-              AssistantClient.AddMessage(amrUser, Turn.Prompt);
+            If (Length(Refs) > 0) Or (Trim(Turn.Prompt) <> '') Then
+              AssistantClient.AddUserMessage(Turn.Prompt, Refs, OpeningPromptOrigin(Turn.PromptOrigins));
             If Trim(Turn.Response) <> '' Then
               AssistantClient.AddMessage(amrAssistant, Turn.Response);
           End;
@@ -428,10 +428,6 @@ Begin
       SL.Add('');
       SL.Add('- **Exported:** ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
       SL.Add('- **Project:** ' + ProjectName);
-      If Assigned(AssistantChatConfig) Then
-        SL.Add('- **Model:** ' + AssistantChatConfig.Model)
-      Else
-        SL.Add('- **Model:** ' + FModelName);
       SL.Add('- **Turns:** ' + IntToStr(ProjectAssistantConversation.TurnCount));
       SL.Add('');
       SL.Add('---');
@@ -440,6 +436,7 @@ Begin
         Begin
           If Not ProjectAssistantConversation.GetTurn(I, Turn) Then
             Continue;
+          If Turn.Attribution.RequestedModel = '' Then Turn.Attribution.RequestedModel := Turn.Model;
           SL.Add('## Turn ' + IntToStr(I + 1));
           If Turn.CreatedAt <> '' Then
             Begin
@@ -455,7 +452,10 @@ Begin
           If (Trim(Turn.Prompt) <> '') Or (Trim(Turn.AttachmentsJson) <> '') Then
             Begin
               SL.Add('');
-              SL.Add('### User');
+              If OpeningPromptOrigin(Turn.PromptOrigins) = poHarness Then
+                SL.Add('### Assistant')
+              Else
+                SL.Add('### User');
               SL.Add('');
               If Trim(Turn.Prompt) <> '' Then
                 SL.Add(Turn.Prompt);
@@ -465,17 +465,17 @@ Begin
             End
           Else
             SL.Add('');
-          If Trim(Turn.TraceJson) <> '' Then
+          If (Trim(Turn.TraceJson) <> '') Or (Turn.EventsFile <> '') Then
             Begin
               Trace := TAssistantTrace.Create;
               Try
-                Trace.LoadFromJson(Turn.TraceJson);
+                Trace.RestoreTurn(Turn, ProjectAssistantConversation.ProjectRoot);
                 TraceMd := Trace.FormatMarkdown(False);
                 If Trim(TraceMd) <> '' Then
                   SL.Add(TraceMd)
                 Else
                   Begin
-                    SL.Add('### Assistant');
+                    SL.Add('### ' + RecordedReplyName(Trace.Attribution));
                     SL.Add('');
                     If Trim(Turn.Response) <> '' Then
                       SL.Add(Turn.Response)
@@ -495,7 +495,7 @@ Begin
                   SL.Add(Turn.Thinking);
                   SL.Add('');
                 End;
-              SL.Add('### Assistant');
+              SL.Add('### ' + RecordedReplyName(Turn.Attribution));
               SL.Add('');
               If Trim(Turn.Response) <> '' Then
                 SL.Add(Turn.Response)

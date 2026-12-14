@@ -53,6 +53,7 @@ Type
     PendingImageCall, PendingImageItem, FCompletedImageCall: String;
     ImageHome, FImageError: String;
     FGeneratedImage: TAssistantGeneratedImage;
+    FReportedModel: String;
     FThreadId, FTurnId, FContent, FThinking, FError, FModels, FRateLimits: String;
     FTurnStartRejected: Boolean;
     FContextCompacted: Boolean;
@@ -130,6 +131,7 @@ Type
     Property Interruption: String Read FInterruption;
     Property ModelsJson: String Read FModels;
     Property RateLimitsJson: String Read FRateLimits;
+    Property ReportedModel: String Read FReportedModel;
     Property ThreadId: String Read FThreadId;
     Property TurnId: String Read FTurnId;
     { True only when turn/start returned an error before any turn id existed. }
@@ -388,6 +390,7 @@ Begin
   FHandshake.Close;
   FState := crsDisconnected;
   FThreadId := '';
+  FReportedModel := '';
   FTurnId := '';
   FContextUsage := EmptyCodexContextUsage;
   FPendingId := '';
@@ -593,6 +596,7 @@ Begin
       Begin
         FContextUsage := EmptyCodexContextUsage;
         FThreadId := '';
+        FReportedModel := '';
         If ImageOffered Then
           FTransport.IncomingAllowance := MaxEncodedImageBytes
         Else
@@ -1139,6 +1143,7 @@ Begin
         Value := Params.Find('thread');
         If Not (Value Is TJSONObject) Then Raise Exception.Create('Missing thread');
         FThreadId := TJSONObject(Value).Get('id', '');
+        FReportedModel := Params.Get('model', '');
         If FThreadId = '' Then Raise Exception.Create('Missing thread ID');
         FState := crsReady;
       End

@@ -31,6 +31,7 @@ Type
     WriteScope: TAssistantWriteScope;
   End;
   TCodexRunSnapshot = Record
+    ReportedModel: String;
     State: TCodexRunState;
     Content, Thinking, ErrorText: String;
     Images: Array Of TCodexImageReservation;
@@ -479,6 +480,7 @@ Begin
     { A queued continuation still has the preceding snapshot until the worker takes it. }
     If FNextTurnReady And Not FSnapshot.Done Then Exit;
     Result.PromptOrigins := Copy(PromptOrigins);
+    Result.Attribution.ReportedModel := FSnapshot.ReportedModel;
     Result.Content := FSnapshot.Content;
     Result.Thinking := FSnapshot.Thinking;
     Result.ErrorText := FSnapshot.ErrorText;
@@ -565,6 +567,7 @@ Begin
     FSnapshot.ErrorText := Client.LastError;
     FSnapshot.ContextUsage := Client.ContextUsage;
     FSnapshot.ThreadId := Client.ThreadId;
+    FSnapshot.ReportedModel := Client.ReportedModel;
     FSnapshot.TurnId := Client.TurnId;
     FSnapshot.RuntimeVersion := Client.Compatibility.Version;
     FSnapshot.ContextCompacted := Client.ContextCompacted;

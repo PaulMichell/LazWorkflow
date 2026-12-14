@@ -116,6 +116,7 @@ Begin
   Final := Default(TAssistantTurnSnapshot);
   Final.Usage.HasTotal := True;
   Final.Usage.TotalTokens := 17;
+  Final.Attribution.ReportedModel := 'served-version';
   Destination.Finish(Id, Final);
   Destination.Finish(Id, Final);
 End;
@@ -154,11 +155,18 @@ Var
   Output, Prompt: String;
   Final: TAssistantTurnSnapshot;
   Origins: TAssistantPromptOrigins;
+  Recorded: TAssistantEventArray;
+  Reopened: TAssistantConversationStore;
 Begin
   BeginRun('failure');
   Check((Coordinator.LastUpdate.Snapshot.Fault = afkStartFailed) And (Gateway.Terminals = 1), 'start failure settles once');
   Old := Sink;
+  Input.Attribution.ConnectionId := 'first-id';
+  Input.Attribution.ConnectionName := 'Original "Desk"';
   BeginRun('normal');
+  Input.Attribution.ConnectionId := 'next-id';
+  Input.Attribution.ConnectionName := 'Renamed';
+  Check((Captured.Attribution.ConnectionId = 'first-id') And (Captured.Attribution.RequestedModel = 'fake'), 'dispatch identity');
   Check((Captured.Instructions <> '') And (Length(Captured.Tools) > 0), 'harness and catalogue');
   Check(Not Access.Execute('normal', '1', 'write_file', '{}', Output), 'inspect excludes write');
   Deliver(Old, 'normal');
@@ -174,6 +182,8 @@ Begin
   Coordinator.Stop;
   Check((Gateway.Terminals = 2) And History.GetTurn(1, Turn) And (Turn.Response = 'answer') And
     (Turn.Prompt = 'visible') And (Turn.TokenEstimate = 17), 'main thread completion and one transcript row');
+  Check((Turn.Attribution.ConnectionName = 'Original "Desk"') And (Turn.Attribution.ConnectionId = 'first-id') And
+    (Turn.Attribution.RequestedModel = 'fake') And (Turn.Attribution.ReportedModel = 'served-version'), 'saved dispatch survives rename');
   For Index := 1 To 12 Do
     Begin
       BeginRun('race' + IntToStr(Index));
@@ -239,7 +249,9 @@ Begin
     Not Access.Execute('target', '3', 'read_file', '{}', Output), 'target change revokes and cancels approvals');
   Input.PromptOrigin := poHarness;
   Options.ContinueTurn := @Gateway.ContinueOnce;
+  Input.EventsFile := CreateAssistantEventsFilePath(History.ProjectRoot);
   BeginRun('mixed');
+  Check(Captured.Attribution.ConnectionId = 'next-id', 'new dispatch snapshots the next connection');
   Check(Captured.PromptOrigin = poHarness, 'generated opening prompt');
   Coordinator.Steer(Input.DisplayText, Nil, poManual);
   Final := Default(TAssistantTurnSnapshot);
@@ -251,6 +263,24 @@ Begin
   CheckSynchronize;
   Origins := Coordinator.LastUpdate.Snapshot.PromptOrigins;
   Check((Length(Origins) = 3) And (Origins[0] = poHarness) And (Origins[1] = poManual) And (Origins[2] = poHarness), 'mixed prompt order');
+  Check(History.GetTurn(History.TurnCount - 1, Turn) And (Length(Turn.PromptOrigins) = 3) And
+    (Turn.PromptOrigins[0] = poHarness) And (Turn.PromptOrigins[1] = poManual) And (Turn.PromptOrigins[2] = poHarness), 'stored mixed origins');
+  Check(LoadAssistantEventsFile(Input.EventsFile, Recorded) And (Length(Recorded) >= 2) And
+    (Recorded[0].Attribution.ConnectionName = 'Renamed') And (Recorded[High(Recorded)].Attribution.ReportedModel = 'served-version') And
+    (Length(Recorded[High(Recorded)].PromptOrigins) = 3), 'event log preserves the request and final attribution');
+  Reopened := TAssistantConversationStore.Create;
+  Try
+    Reopened.SetProjectRoot(History.ProjectRoot);
+    Reopened.Load;
+    Check(Reopened.GetTurn(1, Turn) And (Turn.Attribution.ConnectionId = 'first-id') And
+      (Turn.Attribution.ConnectionName = 'Original "Desk"') And (Turn.Attribution.RequestedModel = 'fake') And
+      (Turn.Attribution.ReportedModel = 'served-version'), 'reload keeps the first identity');
+    Check(Reopened.GetTurn(Reopened.TurnCount - 1, Turn) And (Turn.Attribution.ConnectionId = 'next-id') And
+      (Length(Turn.PromptOrigins) = 3) And (Turn.PromptOrigins[1] = poManual), 'reload keeps the next identity and mixed prompts');
+  Finally
+    Reopened.Free;
+  End;
+  Input.EventsFile := '';
   Options.ContinueTurn := Nil;
   Input.PromptOrigin := poManual;
   BeginRun('close');

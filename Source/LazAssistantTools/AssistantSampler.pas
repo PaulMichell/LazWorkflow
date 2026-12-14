@@ -29,7 +29,7 @@ Type
     FEvents: TSamplerEventArray;
     FTextItems: Array Of TSamplerTextItem;
     FThinking: String;
-    FContent: String;
+    FContent, FReportedModel: String;
     FOutputJson: String;
     FEncryptedContent: String;
     FEncryptedId: String;
@@ -71,6 +71,7 @@ Type
     Property Wire: TSamplerWireKind Read FWire;
     Property Thinking: String Read FThinking;
     Property Content: String Read FContent;
+    Property ReportedModel: String Read FReportedModel;
     Property OutputJson: String Read FOutputJson;
     Property EncryptedContent: String Read FEncryptedContent;
     Property EncryptedId: String Read FEncryptedId;
@@ -143,6 +144,7 @@ Begin
   SetLength(FTextItems, 0);
   FThinking := '';
   FContent := '';
+  FReportedModel := '';
   FOutputJson := '';
   FEncryptedContent := '';
   FEncryptedId := '';
@@ -388,6 +390,8 @@ Begin
   If Not (Obj Is TJSONObject) Then
     Exit;
   Root := TJSONObject(Obj);
+  If Root.FindPath('response.model') Is TJSONString Then
+    FReportedModel := Root.FindPath('response.model').AsString;
   EventType := JsonStringField(Root, 'type');
   Event := EmptySamplerEvent;
   If EventType = 'response.created' Then
@@ -807,6 +811,7 @@ Begin
   If Not (Obj Is TJSONObject) Then
     Exit;
   Root := TJSONObject(Obj);
+  If Root.Find('model') Is TJSONString Then FReportedModel := Root.Get('model', '');
   ApplyUsage(Root);
   Arr := Root.FindPath('choices') As TJSONArray;
   If Assigned(Arr) And (Arr.Count > 0) And (Arr.Items[0] Is TJSONObject) Then

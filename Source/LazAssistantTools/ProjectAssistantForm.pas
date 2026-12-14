@@ -191,7 +191,7 @@ Type
   Public
 
     FCanCompactContext: Boolean;
-    FActiveConnectionId: String;
+    FActiveConnectionId, ActiveConnectionName: String;
     FAccountUsageSlot: TAccountUsageSlot;
     FAccountUsageTimer: TTimer;
     FAccountUsageWorker: TThread;
@@ -2850,6 +2850,7 @@ Begin
   Try
     FCanCompactContext := False;
     FActiveConnectionId := '';
+    ActiveConnectionName := '';
     FActiveBackend := '';
     FActiveModel := '';
     FAccountApiBase := '';
@@ -2874,6 +2875,7 @@ Begin
       If Assigned(Item) Then
         Begin
           FActiveConnectionId := Item.Id;
+          ActiveConnectionName := Item.Name;
           FActiveBackend := Item.Backend;
           ActiveRuntime := Item.Runtime;
           FActiveModel := Item.Model;
@@ -2925,6 +2927,7 @@ Begin
       Begin
         FCanCompactContext := False;
         FActiveConnectionId := '';
+        ActiveConnectionName := '';
         FActiveBackend := '';
         FActiveModel := '';
         FAccountApiBase := '';
@@ -3220,6 +3223,10 @@ Begin
       Exit;
     End;
   TurnResult := EmptyAssistantTurnSnapshot;
+  TurnResult.Attribution.ConnectionId := FActiveConnectionId;
+  TurnResult.Attribution.ConnectionName := ActiveConnectionName;
+  TurnResult.Attribution.RequestedModel := FActiveModel;
+  TurnResult.PromptOrigins := [Origin];
   FPublishedUsage := Default(TAssistantTurnUsage);
   FPendingTurnAttachments := AssistantImageRefsToJson(Refs);
   FStatusPhase := AssistantPhaseWaiting;
@@ -3235,7 +3242,8 @@ Begin
       Value.RunId := InFlightTurnId;
       Value.ConversationId := ProjectAssistantConversation.OpenConversationId;
       Value.Target := TurnTarget;
-      Value.Model := FActiveModel;
+      Value.Attribution := TurnResult.Attribution;
+      Value.Model := Value.Attribution.RequestedModel;
       Value.Mode := ActiveMode;
       Value.ModelInput := ModelInput;
       Value.DisplayText := DisplayText;
@@ -3310,6 +3318,11 @@ Var
 Begin
   If (csDestroying In ComponentState) Or Not FSending Or (Change.RunId <> LiveTurnId) Then Exit;
   TurnResult := Change.Snapshot;
+  If Assigned(FTrace) Then
+    Begin
+      FTrace.Attribution := TurnResult.Attribution;
+      FTrace.PromptOrigins := TurnResult.PromptOrigins;
+    End;
   If FUserCancelled Then Exit;
   If Not TurnResult.Done And ((TurnTarget <> AssistantTarget.Identity) Or (TurnConnection <> FActiveConnectionId)) Then
     Begin
@@ -4703,6 +4716,8 @@ Begin
   If Assigned(FTrace) Then
     Begin
       FTrace.Clear;
+      FTrace.Attribution := TurnResult.Attribution;
+      FTrace.PromptOrigins := TurnResult.PromptOrigins;
       FTrace.AddUser(FDisplayUser).PromptOrigin := Origin;
       ApplyTurnAttachmentsToTrace(FTrace, FComposerImagesJson);
       FTrace.StartThinking(0);
@@ -7744,24 +7759,7 @@ Begin
     If Turn.PromptPreview = '' Then
       Turn.PromptPreview := ShortPreview(Stored.Prompt);
     Trace := TAssistantTrace.Create;
-    If Stored.TraceJson <> '' Then
-      Trace.LoadFromJson(Stored.TraceJson);
-    If (Trace.Count = 0) And (Stored.EventsFile <> '') Then
-      Trace.ReplayFromEventsFile(IncludeTrailingPathDelimiter(ProjectAssistantConversation.ProjectRoot) + Stored.EventsFile,
-        Stored.Prompt, Stored.Thinking, Stored.Response);
-    If Trace.Count = 0 Then
-      Begin
-        Trace.EnsureUser(Stored.Prompt);
-        If Trim(Stored.Thinking) <> '' Then
-          Begin
-            Trace.StartThinking(0).Body := Stored.Thinking;
-            Trace.FinishCurrentThinking;
-          End;
-        If Stored.Response <> '' Then
-          Trace.EnsureAnswer.Body := Stored.Response;
-        If Stored.ErrorText <> '' Then
-          Trace.AddNote('**Error:** ' + Stored.ErrorText);
-      End;
+    Trace.RestoreTurn(Stored, ProjectAssistantConversation.ProjectRoot);
     CopyTrace(Trace);
     Result := True;
   Finally

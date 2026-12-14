@@ -100,7 +100,7 @@ Begin
     3, 4, 8..14:
       Begin
         HttpsChunk('data: {"type":"response.output_text.delta","delta":"Finished."}'#10#10);
-        HttpsChunk('data: {"type":"response.completed","response":{"output":[]}}'#10#10);
+        HttpsChunk('data: {"type":"response.completed","response":{"model":"grok-served","output":[]}}'#10#10);
       End;
     5:
       Begin
@@ -235,12 +235,15 @@ Begin
       'both tool results survive retry');
     Check(History.GetTurn(0, Turn) And (Turn.Response = 'Finished.') And (Turn.MessagesJson <> '') And
       (Coordinator.LastUpdate.Snapshot.ToolCount = 2), 'store completed tool exchange');
+    Check((Turn.Attribution.RequestedModel = 'grok-fixture') And (Turn.Attribution.ReportedModel = 'grok-served'),
+      'Grok records the reported model separately');
     Run('follow', 'unique-followup', False);
     Check((Length(Coordinator.LastUpdate.Snapshot.PromptOrigins) = 1) And
       (Coordinator.LastUpdate.Snapshot.PromptOrigins[0] = poManual), 'next message starts with manual origin');
     Check((Pos('unique-opening', Requests[4]) > 0) And (PosEx('unique-opening', Requests[4], Pos('unique-opening', Requests[4]) + 1) = 0) And
       (Pos('fixture-first', Requests[4]) > 0) And (Pos('unique-followup', Requests[4]) > 0), 'restore local history once');
     Check(History.GetTurn(1, Turn) And (Pos('unique-opening', Turn.MessagesJson) = 0), 'save only new messages');
+    Check((Pos('prompt_origins', Requests[4]) = 0) And (Pos('connection_name', Requests[4]) = 0), 'attribution stays off the wire');
     Run('cancel', 'stream until cancelled', True);
     Check(Gateway.Partial And (Coordinator.LastUpdate.Snapshot.Fault = afkCancelled) And (RoundCount = 5) And
       (Gateway.Calls = 2), 'cancel during streaming without replay');

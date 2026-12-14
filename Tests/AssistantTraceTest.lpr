@@ -11,7 +11,7 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, SysUtils, AssistantTrace, AssistantEvents;
+  Interfaces, SysUtils, AssistantTrace, AssistantEvents, AssistantConversation;
 
 Var
   FailCount: Integer;
@@ -337,6 +337,59 @@ Begin
   End;
 End;
 
+Procedure TestRecordedAttribution;
+Var
+  Trace: TAssistantTrace;
+  Turn: TConversationTurn;
+  Events: TAssistantEventArray;
+  Event: TAssistantEvent;
+Begin
+  Trace := TAssistantTrace.Create;
+  Try
+    Turn := Default(TConversationTurn);
+    Turn.Prompt := 'same words';
+    Turn.Response := 'saved reply';
+    Turn.Attribution.ConnectionName := 'Before rename';
+    Turn.Attribution.RequestedModel := 'requested';
+    Turn.Attribution.ReportedModel := 'served';
+    Turn.PromptOrigins := [poHarness, poManual];
+    Trace.AddUser(Turn.Prompt).PromptOrigin := poHarness;
+    Trace.AddSteer(Turn.Prompt).PromptOrigin := poManual;
+    Trace.EnsureAnswer.Body := Turn.Response;
+    Turn.TraceJson := Trace.SaveToJson;
+    Trace.RestoreTurn(Turn, '');
+    Check('saved cards keep separate origins', (Trace[0].PromptOrigin = poHarness) And (Trace[1].PromptOrigin = poManual));
+    Check('saved reply keeps original name', Trace[2].Title = 'Before rename');
+    Turn.TraceJson := '';
+    Turn.Attribution.ConnectionName := '';
+    Trace.RestoreTurn(Turn, '');
+    Check('text fallback uses reported model', (Trace[0].Title = 'Assistant') And (Trace[1].Title = 'served'));
+    Turn.Attribution := Default(TAssistantAttribution);
+    Turn.Model := 'legacy-model';
+    Turn.PromptOrigins := Nil;
+    Trace.RestoreTurn(Turn, '');
+    Check('legacy user and recorded model', (Trace[0].Title = 'User') And (Trace[1].Title = 'legacy-model'));
+    Turn.Model := '';
+    Trace.RestoreTurn(Turn, '');
+    Check('unattributed legacy reply', Trace[1].Title = 'Unknown model');
+    SetLength(Events, 2);
+    Event := Default(TAssistantEvent);
+    Event.Kind := aekAttribution;
+    Event.Attribution.ConnectionName := 'Recorded';
+    Event.PromptOrigins := [poHarness, poManual];
+    Check('read attribution event', ParseAssistantEventJson(AssistantEventToJson(Event), Events[0]));
+    Event := Default(TAssistantEvent);
+    Event.Kind := aekSteerQueued;
+    Event.PromptOrigin := poManual;
+    Event.Text := Turn.Prompt;
+    Check('read steer event', ParseAssistantEventJson(AssistantEventToJson(Event), Events[1]));
+    Check('attributed event replay', Trace.ReplayEvents(Turn.Prompt, Events, '', Turn.Response) And
+      (Trace[0].PromptOrigin = poHarness) And (Trace[Trace.Count - 1].Title = 'Recorded'));
+  Finally
+    Trace.Free;
+  End;
+End;
+
 Procedure TestTraceMarkdownExport;
 Var
   Trace: TAssistantTrace;
@@ -498,6 +551,7 @@ Begin
   TestLiveChannelSlice;
   TestTraceJsonRoundTrip;
   TestReplayEvents;
+  TestRecordedAttribution;
   TestTraceMarkdownExport;
   If FailCount = 0 Then
     Begin

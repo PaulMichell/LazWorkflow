@@ -73,6 +73,7 @@ Type
   End;
 
   TClaudeRunSnapshot = Record
+    ReportedModel: String;
     Content, ErrorText: String;
     { The claude process was started. A failure after that may follow edits or commands. }
     Started: Boolean;
@@ -1458,6 +1459,7 @@ Begin
   ToolsChanged := False;
   EnterCriticalSection(Lock);
   Try
+    Latest.ReportedModel := Stream.Model;
     Latest.Content := ClaudeStreamShownText(Stream);
     Latest.ToolCalls := Stream.ToolCalls;
     { Dynamic arrays are shared on assignment, not copied on write. The form reads this one without the lock.
@@ -1578,6 +1580,7 @@ Begin
     Else
       Result.Fault := afkTurnFailed;
     Result.PromptOrigins := Copy(PromptOrigins);
+    Result.Attribution.ReportedModel := Latest.ReportedModel;
     Result.Done := Latest.Done;
     Result.ToolCount := Latest.ToolCalls;
     Result.ReplaySafe := Latest.ToolCalls = 0;
@@ -1710,6 +1713,7 @@ Begin
     Latest.HasCached := Stream.Turn.HasCached;
     Latest.Tools := Copy(Stream.Tools);
     Latest.Thinking := Stream.Thinking;
+    Latest.ReportedModel := Stream.Model;
     Latest.Done := True;
     NoteStreamTools;
   Finally
@@ -1958,6 +1962,7 @@ Begin
     PromptOrigins := [Origin];
     PendingEventsFile := EventsFile;
     { The new turn is visible at once, so a poll before the worker takes it does not see the last turn's end. }
+    Latest.ReportedModel := '';
     Latest.Content := '';
     Latest.ErrorText := '';
     Latest.ToolCalls := 0;

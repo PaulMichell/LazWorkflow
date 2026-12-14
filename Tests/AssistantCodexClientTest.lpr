@@ -126,7 +126,8 @@ Begin
             If (Params.Get('permissions', '') <> 'lazarus_ide') Or
               Assigned(Params.Find('sandbox')) Or
               (Params.Get('modelProvider', '') <> 'openai') Then Halt(2);
-            Send('{"id":' + Id + ',"result":{"modelProvider":"openai","approvalPolicy":"on-request","sandbox":{"type":"readOnly","networkAccess":false},"thread":{"id":"thread-1"}}}');
+            Send('{"id":' + Id + ',"result":{"modelProvider":"openai","model":"codex-served","approvalPolicy":"on-request",' +
+      '"sandbox":{"type":"readOnly","networkAccess":false},"thread":{"id":"thread-1"}}}');
           End
         Else If Method = 'mcpServerStatus/list' Then
           Begin
@@ -433,6 +434,7 @@ Begin
     Check('generated Codex prompt', (Length(Fixture.State.PromptOrigins) = 1) And (Fixture.State.PromptOrigins[0] = poHarness));
     Value.PromptOrigin := poManual;
     Check('adapter streams first turn', Fixture.Stream = 'first');
+    Check('Codex records the thread model', Fixture.State.Attribution.ReportedModel = 'codex-served');
     RunTurn('next-run', 'second-only', True, False);
     Check('reused Codex thread accepts manual origin', (Length(Fixture.State.PromptOrigins) = 1) And (Fixture.State.PromptOrigins[0] = poManual));
     Check('adapter reuses live thread without stale output', (Fixture.State.Content = 'continued') And (Fixture.Stream = 'continued'));

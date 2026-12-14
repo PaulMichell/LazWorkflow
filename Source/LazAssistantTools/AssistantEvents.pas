@@ -10,12 +10,16 @@ Unit AssistantEvents;
 Interface
 
 Uses
-  Classes, SysUtils, SyncObjs, AssistantProtocol;
+  Classes, SysUtils, SyncObjs, fpjson, AssistantProtocol;
 
 Type
   { Local prompt metadata. It never changes the provider's user role. }
   TAssistantPromptOrigin = (poManual, poHarness);
   TAssistantPromptOrigins = Array Of TAssistantPromptOrigin;
+
+  TAssistantAttribution = Record
+    ConnectionId, ConnectionName, RequestedModel, ReportedModel: String;
+  End;
 
   TAssistantEventKind = (
     aekTurnStarted,
@@ -32,12 +36,14 @@ Type
     aekSubagentCompleted,
     aekTurnEnded,
     aekError,
-    aekRecovery, aekRequestUsage, aekRequestBytes
+    aekRecovery, aekRequestUsage, aekRequestBytes, aekAttribution
   );
 
   TAssistantPhase = (apWaiting, apThinking, apStreaming, apTools);
 
   TAssistantEvent = Record
+    Attribution: TAssistantAttribution;
+    PromptOrigins: TAssistantPromptOrigins;
     PromptOrigin: TAssistantPromptOrigin;
     Kind: TAssistantEventKind;
     Phase: TAssistantPhase;
@@ -70,6 +76,7 @@ Type
   TAssistantFaultKind = (afkNone, afkStartFailed, afkCancelled, afkTurnFailed);
 
   TAssistantTurnSnapshot = Record
+    Attribution: TAssistantAttribution;
     PromptOrigins: TAssistantPromptOrigins;
     Content, Thinking, Phase, ErrorText: String;
     Fault: TAssistantFaultKind;
@@ -127,6 +134,14 @@ Type
     Function Drain(Out Text, AttachmentsJson: String; Out PromptOrigins: TAssistantPromptOrigins): Boolean; Overload;
   End;
 
+Function RecordedReplyName(Const Identity: TAssistantAttribution): String;
+Function PromptOriginName(Origin: TAssistantPromptOrigin): String;
+Function ReadPromptOrigin(Const Value: String): TAssistantPromptOrigin;
+Function OpeningPromptOrigin(Const Origins: TAssistantPromptOrigins): TAssistantPromptOrigin;
+Function PromptOriginsJson(Const Origins: TAssistantPromptOrigins): TJSONArray;
+Function ReadPromptOrigins(Obj: TJSONObject): TAssistantPromptOrigins;
+Function AttributionFields(Const Identity: TAssistantAttribution; Const Origins: TAssistantPromptOrigins): String;
+Procedure ReadAttribution(Obj: TJSONObject; Out Identity: TAssistantAttribution; Out Origins: TAssistantPromptOrigins);
 Function AssistantEventKindName(Kind: TAssistantEventKind): String;
 Function AssistantPhaseName(Phase: TAssistantPhase): String;
 
@@ -176,7 +191,7 @@ Function MakeAssistantEvent(Kind: TAssistantEventKind; Phase: TAssistantPhase; C
 Implementation
 
 Uses
-  fpjson, jsonparser, AssistantRecovery, AssistantToolWire;
+  jsonparser, AssistantRecovery, AssistantToolWire;
 
 Constructor TAssistantEventLog.Create(Const FileName: String);
 Begin
@@ -329,6 +344,77 @@ Begin
   Result.AttachmentsJson := AttachmentsJson;
 End;
 
+Function RecordedReplyName(Const Identity: TAssistantAttribution): String;
+Begin
+  Result := Trim(Identity.ConnectionName);
+  If Result = '' Then Result := Trim(Identity.ReportedModel);
+  If Result = '' Then Result := Trim(Identity.RequestedModel);
+  If Result = '' Then Result := 'Unknown model';
+End;
+
+Function PromptOriginName(Origin: TAssistantPromptOrigin): String;
+Begin
+  If Origin = poHarness Then Result := 'harness' Else Result := 'manual';
+End;
+
+Function ReadPromptOrigin(Const Value: String): TAssistantPromptOrigin;
+Begin
+  If Value = 'harness' Then Result := poHarness Else Result := poManual;
+End;
+
+Function OpeningPromptOrigin(Const Origins: TAssistantPromptOrigins): TAssistantPromptOrigin;
+Begin
+  If Length(Origins) = 0 Then Result := poManual Else Result := Origins[0];
+End;
+
+Function PromptOriginsJson(Const Origins: TAssistantPromptOrigins): TJSONArray;
+Var
+  Origin: TAssistantPromptOrigin;
+Begin
+  Result := TJSONArray.Create;
+  For Origin In Origins Do Result.Add(PromptOriginName(Origin));
+End;
+
+Function AttributionFields(Const Identity: TAssistantAttribution; Const Origins: TAssistantPromptOrigins): String;
+Var
+  Items: TJSONArray;
+Begin
+  Result := '';
+  If Identity.ConnectionId <> '' Then Result += ',"connection_id":"' + JsonEscapeText(Identity.ConnectionId) + '"';
+  If Identity.ConnectionName <> '' Then Result += ',"connection_name":"' + JsonEscapeText(Identity.ConnectionName) + '"';
+  If Identity.RequestedModel <> '' Then Result += ',"requested_model":"' + JsonEscapeText(Identity.RequestedModel) + '"';
+  If Identity.ReportedModel <> '' Then Result += ',"reported_model":"' + JsonEscapeText(Identity.ReportedModel) + '"';
+  If Length(Origins) = 0 Then Exit;
+  Items := PromptOriginsJson(Origins);
+  Try
+    Result += ',"prompt_origins":' + Items.AsJSON;
+  Finally
+    Items.Free;
+  End;
+End;
+
+Procedure ReadAttribution(Obj: TJSONObject; Out Identity: TAssistantAttribution; Out Origins: TAssistantPromptOrigins);
+Begin
+  Identity.ConnectionId := Obj.Get('connection_id', '');
+  Identity.ConnectionName := Obj.Get('connection_name', '');
+  Identity.RequestedModel := Obj.Get('requested_model', '');
+  Identity.ReportedModel := Obj.Get('reported_model', '');
+  Origins := ReadPromptOrigins(Obj);
+End;
+
+Function ReadPromptOrigins(Obj: TJSONObject): TAssistantPromptOrigins;
+Var
+  Items: TJSONData;
+  Index: Integer;
+Begin
+  Result := Nil;
+  Items := Obj.Find('prompt_origins');
+  If Not (Items Is TJSONArray) Then Exit;
+  SetLength(Result, Items.Count);
+  For Index := 0 To Items.Count - 1 Do
+    If Items.Items[Index] Is TJSONString Then Result[Index] := ReadPromptOrigin(Items.Items[Index].AsString);
+End;
+
 Function AssistantEventKindName(Kind: TAssistantEventKind): String;
 Begin
   Case Kind Of
@@ -349,6 +435,7 @@ Begin
     aekRecovery: Result := 'recovery';
     aekRequestUsage: Result := 'request_usage';
     aekRequestBytes: Result := 'request_bytes';
+    aekAttribution: Result := 'attribution';
   End;
 End;
 
@@ -457,6 +544,9 @@ Begin
     ',"loop":' + IntToStr(Event.LoopIndex) +
     ',"ok":' + LowerCase(BoolToStr(Event.Ok, True)) +
     ',"duration_ms":' + IntToStr(Event.DurationMs);
+  Result += AttributionFields(Event.Attribution, Event.PromptOrigins);
+  If (Event.Kind In [aekTurnStarted, aekSteerQueued, aekInterjected]) Or (Event.PromptOrigin = poHarness) Then
+    Result += ',"prompt_origin":"' + PromptOriginName(Event.PromptOrigin) + '"';
   If Event.ToolName <> '' Then
     Result := Result + ',"tool":"' + JsonEscapeText(Event.ToolName) + '"';
   If Event.ToolId <> '' Then
@@ -727,6 +817,8 @@ Begin
     Result := aekTurnEnded
   Else If N = 'request_usage' Then
     Result := aekRequestUsage
+  Else If N = 'attribution' Then
+    Result := aekAttribution
   Else If N = 'request_bytes' Then
     Result := aekRequestBytes
   Else If N = 'recovery' Then
@@ -768,6 +860,8 @@ Begin
         Exit;
       Obj := TJSONObject(Data);
       Event.Kind := AssistantEventKindFromName(Obj.Get('type', ''));
+      ReadAttribution(Obj, Event.Attribution, Event.PromptOrigins);
+      Event.PromptOrigin := ReadPromptOrigin(Obj.Get('prompt_origin', ''));
       Event.Phase := AssistantPhaseFromName(Obj.Get('phase', ''));
       Event.LoopIndex := Obj.Get('loop', 0);
       Event.Ok := Obj.Get('ok', True);

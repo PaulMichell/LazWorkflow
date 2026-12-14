@@ -61,6 +61,7 @@ Type
     Procedure ReleaseAttempt(Cancel: Boolean);
     Procedure Receive(Const Event: TAssistantEvent; Const Final: TAssistantTurnSnapshot);
     Procedure Complete(Cancel: Boolean);
+    Procedure RecordAttribution;
     Procedure SaveTurn;
     Procedure Changed;
   Public
@@ -299,6 +300,8 @@ Begin
     (Trim(Value.Target) = '') Or (Trim(Value.RunId) = '') Or (Value.ConversationId = '') Or
     (Value.ConversationId <> Store.OpenConversationId) Then Exit;
   Input := TAssistantTurnRequest.Create(Value).Snapshot;
+  Input.Attribution.RequestedModel := Input.Model;
+  Input.Attribution.ReportedModel := '';
   BackendId := Options.BackendId;
   HostRecordsTurn := Options.HostRecordsTurn;
   ContinueTurn := Options.ContinueTurn;
@@ -309,6 +312,8 @@ Begin
   Current.RunId := Input.RunId;
   AttemptPromptIndex := 0;
   Current.Snapshot.PromptOrigins := [Input.PromptOrigin];
+  Current.Snapshot.Attribution := Input.Attribution;
+  Current.Snapshot.EventsFile := Input.EventsFile;
   UsedTool := False;
   Steered := False;
   Active := True;
@@ -353,6 +358,7 @@ Begin
     WorkflowAssistantHarness.ClearTurnTodos;
     Input.Instructions := WorkflowAssistantHarness.BuildSystemPrompt(Input.Mode, Options.Skills, Store.ProjectRoot,
       PlanFile, Offer.ImageOutput, Offer.Subagents, AssistantSkillBodyBudget(BackendId), BackendId);
+    RecordAttribution;
     Launch(Options.Resume);
   Except
     On E: Exception Do
@@ -415,6 +421,10 @@ Begin
     End;
   Previous := Current.Snapshot;
   Current.Snapshot := Final;
+  Current.Snapshot.Attribution := Previous.Attribution;
+  If Trim(Final.Attribution.ReportedModel) <> '' Then
+    Current.Snapshot.Attribution.ReportedModel := Final.Attribution.ReportedModel;
+  If Current.Snapshot.EventsFile = '' Then Current.Snapshot.EventsFile := Previous.EventsFile;
   { A worker can issue its own continuation. Replace only this attempt's entries. }
   If Length(Final.PromptOrigins) > 0 Then
     Current.Snapshot.PromptOrigins := Concat(Copy(Previous.PromptOrigins, 0, AttemptPromptIndex), Final.PromptOrigins)
@@ -446,6 +456,8 @@ Begin
       Previous := Current.Snapshot;
       Current.Snapshot := Default(TAssistantTurnSnapshot);
       Current.Snapshot.PromptOrigins := Previous.PromptOrigins;
+      Current.Snapshot.Attribution := Previous.Attribution;
+      Current.Snapshot.EventsFile := Previous.EventsFile;
       Current.Snapshot.Usage := Previous.Usage;
       If Current.Snapshot.Usage.Requests = 0 Then Current.Snapshot.Usage.Requests := 1;
       Current.Event := Default(TAssistantEvent);
@@ -492,6 +504,19 @@ Begin
   End;
 End;
 
+Procedure TAssistantTurnCoordinator.RecordAttribution;
+Var
+  Metadata: TAssistantEvent;
+Begin
+  If Current.Snapshot.EventsFile = '' Then Exit;
+  Metadata := Default(TAssistantEvent);
+  Metadata.Kind := aekAttribution;
+  Metadata.Ok := True;
+  Metadata.Attribution := Current.Snapshot.Attribution;
+  Metadata.PromptOrigins := Current.Snapshot.PromptOrigins;
+  AppendAssistantEvent(Current.Snapshot.EventsFile, Metadata);
+End;
+
 Procedure TAssistantTurnCoordinator.SaveTurn;
 Var
   Turn: TConversationTurn;
@@ -510,13 +535,15 @@ Begin
   Turn.MessagesJson := Current.Snapshot.MessagesJson;
   Turn.Thinking := Current.Snapshot.Thinking;
   Turn.Model := Input.Model;
+  Turn.Attribution := Current.Snapshot.Attribution;
+  Turn.PromptOrigins := Current.Snapshot.PromptOrigins;
   Turn.PlanFile := PlanFile;
   Turn.CreatedAt := StartedAt;
   Turn.StartedAt := StartedAt;
   Turn.FinishedAt := IsoNowUtc;
   Turn.DurationMs := Integer(EnsureRange(Int64(GetTickCount64 - StartedTick), 0, High(Integer)));
   Turn.ErrorText := Current.Snapshot.ErrorText;
-  Turn.EventsFile := Current.Snapshot.EventsFile;
+  Turn.EventsFile := AssistantEventsRelativePath(Current.Snapshot.EventsFile, Store.ProjectRoot);
   Turn.AttachmentsJson := AssistantImageRefsToJson(Input.Attachments);
   If Current.Snapshot.Usage.HasTotal Then
     Turn.TokenEstimate := EnsureRange(Current.Snapshot.Usage.TotalTokens, 0, High(Integer));
@@ -559,6 +586,7 @@ Begin
   Current.Event.Kind := aekTurnEnded;
   Current.Event.Ok := (Current.Snapshot.Fault = afkNone) And (Current.Snapshot.ErrorText = '');
   Try
+    RecordAttribution;
     If Not HostRecordsTurn Then SaveTurn;
   Except
     On E: Exception Do Current.StorageError := E.Message;

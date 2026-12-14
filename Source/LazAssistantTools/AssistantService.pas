@@ -170,7 +170,7 @@ Type
     { Shrink older turns/tool payloads. Returns estimated tokens removed. }
     Function CompactOlderHistory: Integer;
     { Starts background SSE stream; OnToken is Synchronized to the main thread. }
-    Function StartStream(OnToken: TAssistantStreamEvent; Const RunId: String = ''): Boolean;
+    Function StartStream(OnToken: TAssistantStreamEvent; Const RunId: String = ''; Const TurnEventsFile: String = ''): Boolean;
     Procedure CancelStream;
     { Signal the actor and its children. Does not wait. Safe while an IDE-thread tool is on the stack. }
     Procedure RequestCancel;
@@ -1566,6 +1566,7 @@ Begin
       Begin
         Obj := TJSONObject.Create;
         Obj.Add('role', RoleToJson(FMessages[I].Role));
+        If Length(FMessages[I].PromptOrigins) > 0 Then Obj.Add('prompt_origins', PromptOriginsJson(FMessages[I].PromptOrigins));
         Obj.Add('content', FMessages[I].Content);
         If FMessages[I].ToolCallId <> '' Then Obj.Add('tool_call_id', FMessages[I].ToolCallId);
         If Trim(FMessages[I].ToolCallsJson) <> '' Then
@@ -1655,7 +1656,7 @@ Begin
               SetLength(Refs, 0);
               If (Pos(AssistantImageOmittedPrefix, Content) < 1) And Assigned(Obj.Find('attachments')) Then
                 ParseAssistantImageRefs(Obj.Find('attachments').AsJSON, Refs);
-              AddUserMessage(Content, Refs);
+              AddPromptBatch(Content, Refs, ReadPromptOrigins(Obj));
             End
           Else
             AddMessage(Role, Content);
@@ -2234,13 +2235,13 @@ Begin
           Begin
             Refs := Nil;
             If Turn.AttachmentsJson <> '' Then ParseAssistantImageRefs(Turn.AttachmentsJson, Refs);
-            AddUserMessage(Turn.Prompt, Refs);
+            AddUserMessage(Turn.Prompt, Refs, OpeningPromptOrigin(Turn.PromptOrigins));
             If Turn.Response <> '' Then AddMessage(amrAssistant, Turn.Response);
           End;
       End;
   NoteMessagesStored;
   AddUserMessage(Value.ModelInput, Value.Attachments, Value.PromptOrigin);
-  Result := StartStream(Nil, Value.RunId);
+  Result := StartStream(Nil, Value.RunId, Value.EventsFile);
 End;
 
 Function TAssistantService.AcquireStreamToken(Out AccessToken: String): Boolean;
@@ -2260,7 +2261,7 @@ Begin
   Result := TAssistantActor.Create(Self, FApiBase, AccessToken, FModel, FReasoningEffort, ToolsJson, EventsFile, OnToken);
 End;
 
-Function TAssistantService.StartStream(OnToken: TAssistantStreamEvent; Const RunId: String): Boolean;
+Function TAssistantService.StartStream(OnToken: TAssistantStreamEvent; Const RunId: String; Const TurnEventsFile: String): Boolean;
 Var
   AccessToken, EventsFile, ToolsJson: String;
 Begin
@@ -2300,8 +2301,8 @@ Begin
       FToolsJsonValid := False;
     End;
   TrimMessagesForBudget;
-  EventsFile := '';
-  If (Not FIsSubagent) And Assigned(ProjectAssistantConversation) And
+  EventsFile := TurnEventsFile;
+  If (EventsFile = '') And (Not FIsSubagent) And Assigned(ProjectAssistantConversation) And
     (ProjectAssistantConversation.ProjectRoot <> '') Then
     EventsFile := CreateAssistantEventsFilePath(ProjectAssistantConversation.ProjectRoot);
   FLastEventsFile := EventsFile;

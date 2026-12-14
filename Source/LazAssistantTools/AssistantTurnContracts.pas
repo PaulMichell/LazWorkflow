@@ -24,6 +24,7 @@ Type
   End;
 
   TAssistantTurnInput = Record
+    Attribution: TAssistantAttribution;
     PromptOrigin: TAssistantPromptOrigin;
     RetryBudget: IAssistantRetryBudget;
     History: Array Of TConversationTurn;

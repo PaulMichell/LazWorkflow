@@ -149,7 +149,7 @@ Begin
           If ConfigFile <> '' Then Halt(15);
         End
       Else If Not AskGateway(ConfigFile) Then Halt(13);
-      WriteLn('{"type":"assistant","message":{"content":[{"type":"text","text":"' + Answer + '"}]}}');
+      WriteLn('{"type":"assistant","message":{"model":"claude-served","content":[{"type":"text","text":"' + Answer + '"}]}}');
       WriteLn('{"type":"result","subtype":"success","is_error":false,"result":"' + Answer + '"}');
     End;
   Flush(Output);
@@ -297,6 +297,8 @@ Begin
     Check((Length(Controller.LastUpdate.Snapshot.PromptOrigins) = 1) And
       (Controller.LastUpdate.Snapshot.PromptOrigins[0] = poHarness), 'generated Claude prompt');
     Value.PromptOrigin := poManual;
+    Check((Controller.LastUpdate.Snapshot.Attribution.RequestedModel = 'fake-model') And
+      (Controller.LastUpdate.Snapshot.Attribution.ReportedModel = 'claude-served'), 'Claude message reports the serving model');
     FirstId := LoadClaudeSession(Connection.SessionFile, Key);
     Check(FirstId <> '', 'saved session');
     Run('second', 'follow-up', 'resumed', True, False);
