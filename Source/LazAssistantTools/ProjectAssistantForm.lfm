@@ -112,6 +112,24 @@ object ProjectAssistantForm: TProjectAssistantForm
         BorderSpacing.InnerBorder = 5
         TabOrder = 6
       end
+      object ShowThinkingCheck: TCheckBox
+        Left = 690
+        Height = 22
+        Top = 4
+        Width = 116
+        Caption = 'Show Thinking'
+        OnChange = DisplayPreferenceChange
+        TabOrder = 7
+      end
+      object ShowToolCallsCheck: TCheckBox
+        Left = 810
+        Height = 22
+        Top = 4
+        Width = 126
+        Caption = 'Show Tool Calls'
+        OnChange = DisplayPreferenceChange
+        TabOrder = 8
+      end
     end
   end
   object ClientPanel: TPanel

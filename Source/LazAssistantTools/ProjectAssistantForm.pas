@@ -42,6 +42,8 @@ Type
     SendAction: TAction;
     SendButton: TButton;
     SettingsButton: TButton;
+    ShowThinkingCheck: TCheckBox;
+    ShowToolCallsCheck: TCheckBox;
     TasksButton: TButton;
     StopAction: TAction;
     TasksAction: TAction;
@@ -144,6 +146,7 @@ Type
     Procedure RunPlanActionExecute(Sender: TObject);
     Procedure TasksActionExecute(Sender: TObject);
     Procedure SettingsActionExecute(Sender: TObject);
+    Procedure DisplayPreferenceChange(Sender: TObject);
     Procedure ExportHistoryActionExecute(Sender: TObject);
     Procedure DeleteHistoryActionExecute(Sender: TObject);
     Procedure InputPopupPopup(Sender: TObject);
@@ -3513,6 +3516,26 @@ Begin
   ApplyConversationFont;
 End;
 
+Procedure TProjectAssistantForm.DisplayPreferenceChange(Sender: TObject);
+Begin
+  If Not Assigned(AssistantChatConfig) Then Exit;
+  { Synchronising either check from Settings also fires OnChange. }
+  If Sender = ShowThinkingCheck Then
+    Begin
+      If AssistantChatConfig.ShowThinking = ShowThinkingCheck.Checked Then Exit;
+      AssistantChatConfig.ShowThinking := ShowThinkingCheck.Checked;
+    End
+  Else If Sender = ShowToolCallsCheck Then
+    Begin
+      If AssistantChatConfig.ShowToolCalls = ShowToolCallsCheck.Checked Then Exit;
+      AssistantChatConfig.ShowToolCalls := ShowToolCallsCheck.Checked;
+    End
+  Else
+    Exit;
+  ApplyDisplayPreferences;
+  AssistantChatConfig.Save;
+End;
+
 Procedure TProjectAssistantForm.ApplyDisplayPreferences;
 Var
   ShowThinking, ShowTools: Boolean;
@@ -3525,6 +3548,8 @@ Begin
       ShowThinking := AssistantChatConfig.ShowThinking;
       ShowTools := AssistantChatConfig.ShowToolCalls;
     End;
+  ShowThinkingCheck.Checked := ShowThinking;
+  ShowToolCallsCheck.Checked := ShowTools;
   If (FShowThinking = ShowThinking) And (FShowToolUse = ShowTools) Then
     Begin
       If Assigned(FTraceView) Then
