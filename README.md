@@ -42,7 +42,8 @@ the model the same view of the project that you have:
 | **LazRepositoryTools** | Git inside the IDE: commit history graph, diffs, staging, push and pull, remotes, clone, init and `.gitignore`. |
 | **LazAssistantMonitor** | A remote monitor. Follow and steer a running assistant turn from your phone over the local network. |
 | **LazStyledText** | Styled edit, memo and virtual-list controls with a compact Markdown loader. You can use these in your own applications. |
-| **LazWorkflowCommon** | Shared foundation: event bus, logging, spell checking (Hunspell, Aspell, Windows), and UI helpers. |
+| **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
+| **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
 
 ### Project Assistant
 
@@ -50,10 +51,11 @@ the model the same view of the project that you have:
   - **Grok** (xAI), signed in with a SuperGrok or X Premium account, with live search and citations. The status bar
     shows the weekly credit pool as **Credits used: N%**, the same caption as Grok Build. Click it for the limit and
     reset. The phone shows the same caption.
-  - **ChatGPT**, through the Codex app, using your ChatGPT account.
+  - **ChatGPT**, through the Codex app, using your ChatGPT account. When that connection can draw, it can save a still
+    image into the project.
   - **Claude**, through the installed Claude Code program on your Claude subscription. Lazarus tools are offered to
     Claude Code through a built-in MCP broker, so edits, builds and Git still go through the IDE and its approval
-    dialogs.
+    dialogs. Credits for Claude come from a running turn, not from a separate read.
   - **Any OpenAI-compatible endpoint**: OpenRouter, or a local server running your own models.
 - **Modes that match how you work.** Chat, Inspect, Document, Plan and Build. Each mode gives the model a different set
   of tools. Inspect can read but not change anything. Build can edit, compile and run.
@@ -70,7 +72,8 @@ the model the same view of the project that you have:
   name. A name you type is kept until you clear it. Two connections can share a model and still be told apart.
 - **Who said what.** A prompt you type is titled **User**. A prompt the assistant writes, including a plan step, is
   titled **Assistant** and keeps the same card. A reply is titled with the connection name used for that turn, so
-  switching or renaming a connection does not rewrite older replies.
+  switching or renaming a connection does not rewrite older replies. Chats are listed newest first and titled from
+  their first turn.
 - **Readable output.** Conversations, thinking and tool calls are drawn with the LazStyledText controls: Markdown,
   tables and syntax-highlighted code, at the IDE's editor font size or your own.
 
@@ -88,8 +91,10 @@ and especially useful for reviewing what the assistant has just changed before y
 
 Long plan runs do not need you at the desk. The monitor pairs the IDE with an Android phone app over your local network
 using TLS and a one-time pairing code. From the phone you can follow the conversation and the plan as they update,
-approve tool calls, send a message, or stop the turn. If the phone sleeps, unlocking it reconnects to the saved
-desktop. You do not need to restart the app.
+approve tool calls, send a message, or stop the turn. An approval that arrives while the phone is in the background
+posts a heads-up. The plan rows stay visible if the link drops. The side menu can hide thinking and tool calls, and a
+**New** chip brings you back when you have scrolled away from new text. If the phone sleeps, unlocking it reconnects
+to the saved desktop. You do not need to restart the app.
 
 The phone app is in `Source/KotlinMonitorApp/`. The phone never calls a model and never runs a tool; everything still
 happens in the IDE.
