@@ -15,7 +15,7 @@ designer, this project is for you.
 *The Project Assistant in Build mode, part way through a plan. The conversation and tool calls are on the left. The plan
 on the right tracks each item as Not Started, In Progress, Incomplete, Blocked or Complete.*
 
-Only the item currently being worked on shows **In Progress**. When you press Stop, an error interrupts work, or the turn ends, any item still in progress becomes **Incomplete**. The desktop and phone show it in lemon yellow. Run Plan resumes incomplete items before starting new ones.
+Only the item currently being worked on shows **In Progress**. When you press Stop, an error interrupts work, or the turn ends, any item still in progress becomes **Incomplete**. The desktop and phone show it on a pastel yellow ground, with the same text colour as **Not Started**. Run Plan resumes incomplete items before starting new ones.
 
 ## Why use an assistant inside Lazarus?
 
@@ -47,7 +47,9 @@ the model the same view of the project that you have:
 ### Project Assistant
 
 - **Several model providers.** You set up one or more connections and choose one for each chat:
-  - **Grok** (xAI), signed in with a SuperGrok or X Premium account, with live search and citations.
+  - **Grok** (xAI), signed in with a SuperGrok or X Premium account, with live search and citations. The status bar
+    shows the weekly credit pool as **Credits used: N%**, the same caption as Grok Build. Click it for the limit and
+    reset. The phone shows the same caption.
   - **ChatGPT**, through the Codex app, using your ChatGPT account.
   - **Claude**, through the installed Claude Code program on your Claude subscription. Lazarus tools are offered to
     Claude Code through a built-in MCP broker, so edits, builds and Git still go through the IDE and its approval
@@ -64,6 +66,11 @@ the model the same view of the project that you have:
   Structure and Review agents.
 - **Recovery.** Credit limits, dropped connections and context limits are handled with retries, automatic continuation
   and auto-compaction. A plan can continue in a new chat when the context fills up.
+- **Named connections.** A new connection takes the selected model's name. Clearing the name restores that automatic
+  name. A name you type is kept until you clear it. Two connections can share a model and still be told apart.
+- **Who said what.** A prompt you type is titled **User**. A prompt the assistant writes, including a plan step, is
+  titled **Assistant** and keeps the same card. A reply is titled with the connection name used for that turn, so
+  switching or renaming a connection does not rewrite older replies.
 - **Readable output.** Conversations, thinking and tool calls are drawn with the LazStyledText controls: Markdown,
   tables and syntax-highlighted code, at the IDE's editor font size or your own.
 
@@ -81,7 +88,8 @@ and especially useful for reviewing what the assistant has just changed before y
 
 Long plan runs do not need you at the desk. The monitor pairs the IDE with an Android phone app over your local network
 using TLS and a one-time pairing code. From the phone you can follow the conversation and the plan as they update,
-approve tool calls, send a message, or stop the turn.
+approve tool calls, send a message, or stop the turn. If the phone sleeps, unlocking it reconnects to the saved
+desktop. You do not need to restart the app.
 
 The phone app is in `Source/KotlinMonitorApp/`. The phone never calls a model and never runs a tool; everything still
 happens in the IDE.
