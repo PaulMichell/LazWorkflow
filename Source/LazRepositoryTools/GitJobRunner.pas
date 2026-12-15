@@ -4,7 +4,7 @@ Unit GitJobRunner;
 
   Size note: exceeds the 1000 line preference. The queue, worker, and one
   ExecuteJob case for every Git operation are one cohesive runner.
-  Reviewed 2026-11: recovery notifies abandoned jobs. Still one runner, no split. }
+  Reviewed 2026-12: recovery notifies abandoned jobs. Still one runner, no split. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -70,6 +70,7 @@ Type
     FRefName: String;
     FUrl: String;
     FTargetDir: String;
+    FPreviewChange: TGitStatusEntry;
     FPaths: TStringList;
     FTimeoutMs: Integer;
     FTag: PtrInt;
@@ -126,6 +127,7 @@ Type
     Property RefName: String Read FRefName Write FRefName;
     Property Url: String Read FUrl Write FUrl;
     Property TargetDir: String Read FTargetDir Write FTargetDir;
+    Property PreviewChange: TGitStatusEntry Read FPreviewChange Write FPreviewChange;
     Property Paths: TStringList Read FPaths;
     Property TimeoutMs: Integer Read FTimeoutMs Write FTimeoutMs;
     Property Tag: PtrInt Read FTag Write FTag;
@@ -774,7 +776,7 @@ Begin
       End;
     gjkCommitPaths:
       Begin
-        Job.FOk := Git.ListCommitPaths(Job.PreviewSha, Job.FPaths);
+        Job.FOk := Git.ListCommitChanges(Job.PreviewSha, Job.FStatusEntries);
         If Not Job.FOk Then Job.FErrorText := Git.LastError;
       End;
     gjkFilePreview:
@@ -782,12 +784,14 @@ Begin
         If Job.PreviewReadBytes Then
           Begin
             Job.FPreviewBytes := TMemoryStream.Create;
-            Job.FOk := Git.ReadBlobBytes(Job.PreviewSha, Job.PreviewPath, Job.PreviewStaged, Job.FPreviewBytes);
+            Job.FOk := Git.ReadBlobBytes(Job.PreviewSha, Job.PreviewPath, Job.PreviewStaged, Job.FPreviewBytes,
+              Job.PreviewChange.IndexStatus = 'D');
           End
         Else
           Begin
             If Job.PreviewSha <> '' Then
-              Job.FOk := Git.ShowCommitPathDiff(Job.PreviewSha, Job.PreviewPath, Job.FPreviewText)
+              Job.FOk := Git.ShowCommitPathDiff(Job.PreviewSha, Job.PreviewPath, Job.FPreviewText,
+                Job.PreviewChange.OldPath, Job.PreviewChange.IndexStatus = 'D')
             Else Job.FOk := Git.DiffPath(Job.PreviewPath, Job.PreviewStaged, Job.FPreviewText);
             If Job.FOk And (Job.PreviewSha = '') And Not Job.PreviewStaged And (Job.FPreviewText = '') Then
               Begin

@@ -171,7 +171,7 @@ Type
     { Raw bytes from working tree into Stream (from start of Stream). }
     Function ReadWorkingTreeBytes(Const Path: String; Stream: TStream): Boolean;
     { Raw blob bytes: working tree (Sha=''), index (:path when Staged), or commit (Sha:path). }
-    Function ReadBlobBytes(Const Sha, Path: String; Staged: Boolean; Stream: TStream): Boolean;
+    Function ReadBlobBytes(Const Sha, Path: String; Staged: Boolean; Stream: TStream; Deleted: Boolean = False): Boolean;
     { Apply a unified diff to the index (partial stage/unstage). Reverse undoes it. }
     Function ApplyPatchToIndex(Const PatchText: String; Reverse: Boolean = False): Boolean;
     { History index (SHA + parents only). Safe from worker threads.
@@ -200,10 +200,12 @@ Type
     Function RemoveRemote(Const Name: String): Boolean;
     Function RenameRemote(Const OldName, NewName: String): Boolean;
     Function ShowCommit(Const Sha: String; Out Text: String): Boolean;
-    { Paths changed in a commit (name-only, no renames rewritten). Caller frees Paths. }
+    /// Return first-parent changes with both paths for renames.
+    Function ListCommitChanges(Const Sha: String; Out Entries: TGitStatusEntryArray): Boolean;
+    { Caller frees Paths. }
     Function ListCommitPaths(Const Sha: String; Out Paths: TStringList): Boolean;
     { Full-file unified diff for one path in a commit (large context for embedded view). }
-    Function ShowCommitPathDiff(Const Sha, Path: String; Out DiffText: String): Boolean;
+    Function ShowCommitPathDiff(Const Sha, Path: String; Out DiffText: String; Const OldPath: String = ''; Deleted: Boolean = False): Boolean;
     Function Checkout(Const RefName: String): Boolean;
     Function CreateBranch(Const BranchName, StartPoint: String): Boolean;
     { Local/global config helpers. Unset keys return True with Value=''. }
@@ -1838,7 +1840,7 @@ Begin
   End;
 End;
 
-Function TGitService.ReadBlobBytes(Const Sha, Path: String; Staged: Boolean; Stream: TStream): Boolean;
+Function TGitService.ReadBlobBytes(Const Sha, Path: String; Staged: Boolean; Stream: TStream; Deleted: Boolean): Boolean;
 Var
   ExitCode: Integer;
   Spec: String;
@@ -1847,7 +1849,8 @@ Begin
   Result := False;
   If (Path = '') Or (Stream = Nil) Then Exit;
   If (Sha = '') And Not Staged Then Exit(ReadWorkingTreeBytes(Path, Stream));
-  Spec := Sha + ':' + Path;
+  If Deleted Then Spec := Sha + '^1:' + Path
+  Else Spec := Sha + ':' + Path;
   If BlobByteSize(Spec) > GitPreviewByteLimit Then
     Begin
       FLastError := 'Preview exceeds 8 MiB limit';
@@ -2766,33 +2769,53 @@ End;
 
 Function TGitService.ListCommitPaths(Const Sha: String; Out Paths: TStringList): Boolean;
 Var
-  Text, Rel: String;
-  ExitCode, Cursor: Integer;
+  Entries: TGitStatusEntryArray;
+  Entry: TGitStatusEntry;
 Begin
   Paths := TStringList.Create;
-  Paths.Duplicates := dupIgnore;
-  Paths.Sorted := False;
+  Result := ListCommitChanges(Sha, Entries);
+  If Result Then
+    For Entry In Entries Do
+      Paths.Add(Entry.Path);
+End;
+
+Function TGitService.ListCommitChanges(Const Sha: String; Out Entries: TGitStatusEntryArray): Boolean;
+Var
+  Text, Change: String;
+  ExitCode, Cursor, Count: Integer;
+Begin
+  Entries := Nil;
+  Count := 0;
   Result := False;
   Text := '';
   If Sha = '' Then
     Exit;
   { diff-tree vs first parent (and --root for the initial commit). git show uses a
     combined merge diff, which is empty for a clean merge. }
-  If Not RunGit(['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only',
+  If Not RunGit(['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-status', '--find-renames',
     '-r', '-z', '--root', '--diff-merges=first-parent', Sha], Text, ExitCode) Then
     Exit;
   Cursor := 1;
   While Cursor <= Length(Text) Do
     Begin
-      Rel := NextNulField(Text, Cursor);
-      If Rel <> '' Then
-        Paths.Add(Rel);
+      Change := NextNulField(Text, Cursor);
+      If Change = '' Then Continue;
+      If Count = Length(Entries) Then SetLength(Entries, Count*2+16);
+      Entries[Count].IndexStatus := Change[1];
+      Entries[Count].WorkTreeStatus := ' ';
+      If Change[1] In ['R', 'C'] Then
+        Entries[Count].OldPath := NextNulField(Text, Cursor);
+      Entries[Count].Path := NextNulField(Text, Cursor);
+      Inc(Count);
     End;
+  SetLength(Entries, Count);
   Result := True;
 End;
 
-Function TGitService.ShowCommitPathDiff(Const Sha, Path: String; Out DiffText: String): Boolean;
+Function TGitService.ShowCommitPathDiff(Const Sha, Path: String; Out DiffText: String; Const OldPath: String; Deleted: Boolean): Boolean;
 Var
+  Arguments: Array Of String;
+  ContextSha: String;
   PreviousLimit: Int64;
   ExitCode: Integer;
 Begin
@@ -2802,9 +2825,13 @@ Begin
   Result := False;
   If (Sha = '') Or (Path = '') Then
     Exit;
-  Result := RunGit(['diff-tree', '--root', '--diff-merges=first-parent', '--no-commit-id',
+  ContextSha := Sha;
+  If Deleted Then ContextSha += '^1';
+  Arguments := ['--literal-pathspecs', 'diff-tree', '--root', '--diff-merges=first-parent', '--no-commit-id',
     '--no-color', '--no-ext-diff', '--no-textconv', '-p', '--find-renames',
-    '-U' + IntToStr(DiffContextLines(Path, Sha, False)), Sha, '--', Path], DiffText, ExitCode);
+    '-U' + IntToStr(DiffContextLines(Path, ContextSha, False)), Sha, '--', Path];
+  If OldPath <> '' Then Insert(OldPath, Arguments, Length(Arguments));
+  Result := RunGit(Arguments, DiffText, ExitCode);
   Finally
     FOutputLimit := PreviousLimit;
     If Not Result Then DiffText := '';

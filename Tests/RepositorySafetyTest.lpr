@@ -146,6 +146,41 @@ Begin
   Finally G.Free; End;
 End;
 
+Procedure TestCommitChanges;
+Var
+  Dir, Diff: String;
+  Changes: TGitStatusEntryArray;
+  Service: TGitService;
+  Bytes: TMemoryStream;
+Begin
+  Dir := NewRepo('commit-changes');
+  WriteFile(Dir + '/gone.png', #0'old');
+  WriteFile(Dir + '/replace.png', #0'previous');
+  GitRun(Dir, ['add', '.']);
+  GitRun(Dir, ['commit', '-qm', 'images']);
+  GitRun(Dir, ['rm', '-q', 'gone.png']);
+  GitRun(Dir, ['mv', 'base.txt', 'moved file.txt']);
+  WriteFile(Dir + '/replace.png', #0'newer');
+  GitRun(Dir, ['commit', '-qam', 'mixed changes']);
+  Service := TGitService.Create;
+  Bytes := TMemoryStream.Create;
+  Try
+    Service.RepoPath := Dir;
+    Service.PublishEvents := False;
+    Check('three changed paths', Service.ListCommitChanges('HEAD', Changes) And (Length(Changes) = 3));
+    If Length(Changes) <> 3 Then Exit;
+    Check('deleted image', (Changes[0].IndexStatus = 'D') And (Changes[0].Path = 'gone.png'));
+    Check('deleted image bytes', Service.ReadBlobBytes('HEAD', Changes[0].Path, False, Bytes, Changes[0].IndexStatus = 'D') And (Bytes.Size = 4));
+    Check('move paths', (Changes[1].IndexStatus = 'R') And (Changes[1].OldPath = 'base.txt') And (Changes[1].Path = 'moved file.txt'));
+    Check('move diff', Service.ShowCommitPathDiff('HEAD', Changes[1].Path, Diff, Changes[1].OldPath) And (Pos('rename from base.txt', Diff) > 0));
+    Bytes.Clear;
+    Check('replacement image', (Changes[2].IndexStatus = 'M') And Service.ReadBlobBytes('HEAD', Changes[2].Path, False, Bytes) And (Bytes.Size = 6));
+  Finally
+    Bytes.Free;
+    Service.Free;
+  End;
+End;
+
 Procedure TestPreviewLimits;
 Const
   PlainText = 'first'#10'caf'#$C3#$A9;
@@ -1120,10 +1155,18 @@ Begin
 End;
 
 Begin
-  TempRoot := GetTempFileName(GetTempDir, 'repository-safety-');
+  ForceDirectories('Temporary');
+  TempRoot := GetTempFileName(ExpandFileName('Temporary'), 'repository-safety-');
   DeleteFile(TempRoot); ForceDirectories(TempRoot);
   Try
     Try
+      If (ParamCount = 0) Or (ParamStr(1) = '--changes-only') Then
+        RunFixture('TestCommitChanges', @TestCommitChanges);
+      If (ParamCount = 1) And (ParamStr(1) = '--changes-only') Then
+        Begin
+          ExitCode := Ord(Failures <> 0);
+          Exit;
+        End;
       If (ParamCount = 1) And (ParamStr(1) = '--preview-only') Then
         Begin
           TestPreviewLimits;

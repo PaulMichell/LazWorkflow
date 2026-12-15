@@ -6,7 +6,7 @@ Unit GitDiffView;
 
   Size note: exceeds the 1000 line preference. The frame still owns selection,
   preview, and load paths after GitDiffPatch / GitDiffHighlighter were split out.
-  Reviewed 2026-11: the remaining UI responsibilities belong to the diff viewer. }
+  Reviewed 2026-12: the remaining UI responsibilities belong to the diff viewer. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -18,7 +18,7 @@ Interface
 Uses
   Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, ComCtrls, StdCtrls, Forms,
   LMessages, Menus, SynEdit, SynEditTypes, SynHighlighterDiff, SynGutter, SynGutterBase,
-  SynGutterLineOverview, GitJobRunner, GitDiffPatch;
+  SynGutterLineOverview, GitService, GitJobRunner, GitDiffPatch;
 
 Type
   { dvmEditorOnly: full-file red/green SynEdit only (Changes tab and Files preview). }
@@ -81,6 +81,7 @@ Type
     FMode: TGitDiffViewMode;
     PanelWidthPending: Boolean;
     FShowChunkMarkers: Boolean; { Editor-only: hunk rules and click-to-select lines. }
+    BrowseChanges: TGitStatusEntryArray;
     FBrowseSha: String;
     FUpdatingList: Boolean;
     FScrollGeneration: PtrInt;
@@ -241,7 +242,7 @@ Implementation
 
 Uses
   Math, EditorOptionsIntf, SrcEditorIntf, LazEditHighlighter,
-  LazEditTextAttributes, GitService, Dialogs, WorkflowLog, GitDiffHighlighter, LazFileUtils,
+  LazEditTextAttributes, Dialogs, WorkflowLog, GitDiffHighlighter, LazFileUtils,
   RepositorySyntax, RepositoryImagePreview;
 
 Type
@@ -1980,6 +1981,7 @@ Begin
   If Assigned(TitleLabel) Then
     TitleLabel.Caption := 'Diff';
   ClearTreeData;
+  BrowseChanges := Nil;
   FUpdatingList := True;
   Try
     If Assigned(FileList) Then
@@ -2694,7 +2696,7 @@ Procedure TGitDiffView.ShowSelectedBrowseFile;
 Begin
   If (FMode <> dvmBrowse) Or Not IsAlive Then Exit;
   If (FileList.ItemIndex < 0) Or (FileList.ItemIndex >= FileList.Items.Count) Then Exit;
-  RequestPreview(FileList.Items[FileList.ItemIndex], FileList.Items[FileList.ItemIndex], FBrowseSha, False);
+  RequestPreview(FileList.Items[FileList.ItemIndex], SelectedPath, FBrowseSha, False);
 End;
 
 Procedure TGitDiffView.FileListSelectionChange(Sender: TObject; User: Boolean);
@@ -2832,6 +2834,8 @@ Begin
   Job := TGitJob.Create(gjkFilePreview);
   Job.PreviewPath := Path; Job.PreviewSha := Sha; Job.PreviewStaged := Staged;
   Job.PreviewReadBytes := FileExtensionIsImage(ExtractFileExt(Path));
+  If (FMode = dvmBrowse) And (FileList.ItemIndex >= 0) And (FileList.ItemIndex < Length(BrowseChanges)) Then
+    Job.PreviewChange := BrowseChanges[FileList.ItemIndex];
   SubmitRead(Job);
 End;
 
@@ -2852,7 +2856,13 @@ Begin
   If Not Job.Ok Then
     Begin
       FReadHasText := False;
-      LoadPlainText(FReadTitle, 'Preview unavailable: ' + Job.ErrorText);
+      If (FMode = dvmBrowse) And (Job.Kind = gjkFilePreview) Then
+        Begin
+          ShowEditorPane;
+          DiffEditor.Highlighter := Nil;
+          DiffEditor.Lines.Text := 'Preview unavailable: ' + Job.ErrorText;
+        End
+      Else LoadPlainText(FReadTitle, 'Preview unavailable: ' + Job.ErrorText);
       Exit;
     End;
   If Job.Kind = gjkCommitPaths Then
@@ -2860,7 +2870,9 @@ Begin
       FUpdatingList := True;
       Try
         FileList.Items.Clear;
-        For I := 0 To Job.Paths.Count - 1 Do FileList.Items.Add(Job.Paths[I]);
+        BrowseChanges := Job.StatusEntries;
+        For I := 0 To High(BrowseChanges) Do
+          FileList.Items.Add(GitStatusEntryLabel(BrowseChanges[I], True));
         If FileList.Items.Count > 0 Then FileList.ItemIndex := 0;
       Finally FUpdatingList := False; End;
       If FileList.Items.Count > 0 Then ShowSelectedBrowseFile
@@ -2919,7 +2931,7 @@ Begin
   If FMode = dvmBrowse Then
     Begin
       If (FileList.ItemIndex >= 0) And (FileList.ItemIndex < FileList.Items.Count) Then
-        Result := FileList.Items[FileList.ItemIndex];
+        Result := BrowseChanges[FileList.ItemIndex].Path;
       Exit;
     End;
   Node := Tree.Selected;
