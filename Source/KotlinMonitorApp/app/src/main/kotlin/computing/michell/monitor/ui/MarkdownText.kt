@@ -4,10 +4,14 @@ package computing.michell.monitor.ui
    thought can sit on the line under its header. (c) 2026 Michell Computing. */
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.sp
 
 private val CodeFill = Color(0xFFFFF8DC)
 private val QuoteFill = Color(0xFFF0F0F0)
+private val CellBorder = Color(0xFFA0A0A0)
 private val QuietInk = Color(0xFF666666)
 
 private val HeadingScale = floatArrayOf(1.80f, 1.55f, 1.35f, 1.20f, 1.10f, 1f)
@@ -76,10 +81,13 @@ fun MarkdownText(
     next.blocks
   }
   if (blocks.isEmpty()) return
-  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  Column(modifier.fillMaxWidth()) {
     var index = 0
     while (index < blocks.size) {
       val block = blocks[index]
+      if (index > 0 && !(block.table && !block.tableHeader && blocks[index - 1].table)) {
+        Spacer(Modifier.height(6.dp))
+      }
       if (block.group != 0 && block.codeBlock) {
         val grouped = ArrayList<MarkdownBlock>()
         val group = block.group
@@ -119,17 +127,19 @@ private fun BlockText(block: MarkdownBlock, color: Color, italic: Boolean, style
     if (block.quote) Modifier.background(QuoteFill).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier
   )
   if (block.table) {
-    Row(Modifier.fillMaxWidth().then(if (block.tableHeader) Modifier.background(QuoteFill) else Modifier)) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).then(if (block.tableHeader) Modifier.background(QuoteFill) else Modifier)) {
       val cells = markdownCells(block)
-      cells.forEachIndexed { cellIndex, cell ->
-        val align = when (block.align.getOrElse(cellIndex) { "left" }) {
+      block.align.indices.forEach { cellIndex ->
+        val cell = cells.getOrNull(cellIndex).orEmpty()
+        val align = when (block.align[cellIndex]) {
           "center" -> TextAlign.Center
           "right" -> TextAlign.End
           else -> TextAlign.Start
         }
         Text(
           annotated(cell, ink, italic),
-          modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 4.dp),
+          modifier = Modifier.weight(1f).fillMaxHeight().border(1.dp, CellBorder)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
           style = blockStyle,
           textAlign = align
         )
