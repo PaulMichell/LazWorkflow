@@ -53,6 +53,15 @@ class BitmapBoundsTest {
   }
 
   @Test
+  fun previewIgnoresThePortraitColumn() {
+    val column = bitmapBoundsPlan(1920, 1080, 1080)
+    val preview = previewBitmapPlan(1920, 1080)
+    assertTrue(column.sampleSize > 1)
+    assertEquals(1, preview.sampleSize)
+    assertTrue(1920 / column.sampleSize <= 1080)
+  }
+
+  @Test
   fun zeroDimensionIsRefused() {
     assertFalse(bitmapBoundsPlan(0, 100).allocate)
     assertFalse(bitmapBoundsPlan(100, 0).allocate)

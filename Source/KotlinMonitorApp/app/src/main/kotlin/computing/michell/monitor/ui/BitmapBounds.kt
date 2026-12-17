@@ -19,7 +19,7 @@ data class BitmapBoundsPlan(
 /**
  * Decides whether a bounds pair may be decoded.
  * A non-positive edge is refused. viewWidth, when known, may sample smaller. It must not raise these caps.
- * sampleSize is a power of two and is meaningful only when allocate is true.
+ * viewWidth of 0 does not limit the width. sampleSize is a power of two and is meaningful only when allocate is true.
  */
 fun bitmapBoundsPlan(width: Int, height: Int, viewWidth: Int = 0): BitmapBoundsPlan {
   if (width <= 0 || height <= 0) return BitmapBoundsPlan(false, 0)
@@ -41,12 +41,28 @@ fun bitmapBoundsPlan(width: Int, height: Int, viewWidth: Int = 0): BitmapBoundsP
   }
 }
 
+/** Preview ignores the conversation column. A portrait column must not become the zoom source. */
+fun previewBitmapPlan(width: Int, height: Int): BitmapBoundsPlan = bitmapBoundsPlan(width, height)
+
 internal fun decodeCachedBitmap(path: String, viewWidth: Int): Bitmap? {
   val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
   BitmapFactory.decodeFile(path, bounds)
-  val plan = bitmapBoundsPlan(bounds.outWidth, bounds.outHeight, viewWidth)
+  return decodePlannedBitmap(path, bitmapBoundsPlan(bounds.outWidth, bounds.outHeight, viewWidth), scaleToDensity = true)
+}
+
+internal fun decodePreviewBitmap(path: String): Bitmap? {
+  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+  BitmapFactory.decodeFile(path, bounds)
+  // Density scaling would turn the stored file back into a screen thumbnail.
+  return decodePlannedBitmap(path, previewBitmapPlan(bounds.outWidth, bounds.outHeight), scaleToDensity = false)
+}
+
+private fun decodePlannedBitmap(path: String, plan: BitmapBoundsPlan, scaleToDensity: Boolean): Bitmap? {
   if (!plan.allocate) return null
-  return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = plan.sampleSize })
+  return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+    inSampleSize = plan.sampleSize
+    inScaled = scaleToDensity
+  })
 }
 
 /** Four bytes per pixel. Returns null when the multiply would overflow. */

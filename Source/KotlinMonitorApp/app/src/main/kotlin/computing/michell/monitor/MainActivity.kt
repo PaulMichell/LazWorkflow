@@ -101,7 +101,6 @@ import computing.michell.monitor.ui.CachedListDialog
 import computing.michell.monitor.ui.ConversationImagePreviewHost
 import computing.michell.monitor.ui.ConversationScreen
 import computing.michell.monitor.ui.LocalOpenImagePreview
-import computing.michell.monitor.ui.findCachedBitmap
 import computing.michell.monitor.ui.menuCurrentCaption
 import computing.michell.monitor.ui.MainTabs
 import computing.michell.monitor.ui.MonitorViewModel
@@ -251,11 +250,8 @@ private fun MonitorShell(model: MonitorViewModel) {
     }
   }
   val imagePreview by model.imagePreview.collectAsState()
-  ConversationImagePreviewHost(
-    imagePreview,
-    imagePreview?.let { findCachedBitmap(bitmaps, ui.hostGeneration, it.id) },
-    model::closeImagePreview
-  )
+  val previewBitmap by model.previewBitmap.collectAsState()
+  ConversationImagePreviewHost(imagePreview, previewBitmap, model::closeImagePreview)
   val offerNewPrompt by model.offerNewPrompt.collectAsState()
   if (offerNewPrompt) {
     AlertDialog(

@@ -97,6 +97,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val lagOverlay = MutableStateFlow(prompts.lagOverlay())
   /** Kept here so a configuration-change dismiss can lay the same preview out again. */
   val imagePreview = MutableStateFlow<OpenImagePreview?>(null)
+  /** Stored-file decode. Rotation must not swap this for the conversation column sample. */
+  val previewBitmap = MutableStateFlow<android.graphics.Bitmap?>(null)
+  private var previewLoad = 0
   val holdNotice = MutableStateFlow("")
   val cacheListOpen = MutableStateFlow(false)
   val storedBoard = MutableStateFlow<BoardContent?>(null)
@@ -307,11 +310,27 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
   fun openImagePreview(id: String, name: String) {
     if (id.isEmpty()) return
+    val ticket = ++previewLoad
     imagePreview.value = OpenImagePreview(id, name)
+    val generation = uiState.value.hostGeneration
+    previewBitmap.value = findCachedBitmap(bitmaps.value, generation, id)
+    viewModelScope.launch(Dispatchers.IO) {
+      val path = dao.image(id)?.localPath.orEmpty()
+      val decoded = if (path.isEmpty()) null else runCatching { decodePreviewBitmap(path) }.getOrNull()
+      withContext(Dispatchers.Main) {
+        if (ticket != previewLoad || imagePreview.value?.id != id) {
+          decoded?.recycle()
+          return@withContext
+        }
+        if (decoded != null) previewBitmap.value = decoded
+      }
+    }
   }
 
   fun closeImagePreview() {
+    previewLoad += 1
     imagePreview.value = null
+    previewBitmap.value = null
   }
 
   fun showSettings() {
