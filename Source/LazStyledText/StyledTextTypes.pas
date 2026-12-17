@@ -51,12 +51,22 @@ Type
     Start, Count, Style: Integer;
   End;
   TStyledRanges = Array Of TStyledRange;
+  { Rendered bytes that stand for a slice of the original Markdown. A soft
+    break is one rendered space whose source count is the original newline. }
+  TStyledSourceSpan = Record
+    RenderedStart, RenderedCount, SourceStart, SourceCount: Integer;
+  End;
+  TStyledSourceSpans = Array Of TStyledSourceSpan;
   TStyledParagraph = Record
     Text: UTF8String;
     Ranges: TStyledRanges;
     Revision: QWord;
     Identity: QWord;
     Box: TStyledParagraphBox;
+    { SourceCount > 0: parsed from Source[SourceStart] for SourceCount bytes,
+      including the paragraph's terminating line break. }
+    SourceStart, SourceCount: Integer;
+    Source: TStyledSourceSpans;
   End;
   TStyledParagraphPointer = ^TStyledParagraph;
   TStyledContent = Array Of TStyledParagraph;

@@ -101,6 +101,31 @@ Begin
   Check('two-space break does not paint <br', Pos('<br', LowerCase(Plain(Content))) = 0);
 End;
 
+Procedure TestSourceLayout;
+Var
+  Source, Text: UTF8String;
+  Content: TStyledContent;
+  EndPos: TStyledPosition;
+Begin
+  Source := 'hello' + #10 + 'world' + #10 + #10 + 'next';
+  Content := Parse(Source);
+  Check('soft break still renders as one paragraph', Plain(Content) = 'hello world' + #10 + 'next');
+  EndPos := StyledPosition(High(Content), Length(Content[High(Content)].Text));
+  Check('selected paragraphs restore source line breaks', TryStyledMarkdownSource(Source, Content, StyledPosition(0, 0), EndPos, Text) And
+    (Text = Source));
+  Check('a partial word stays a partial word', TryStyledMarkdownSource(Source, Content, StyledPosition(0, 0), StyledPosition(0, 5), Text) And
+    (Text = 'hello'));
+  Check('selecting the soft-break space restores the newline', TryStyledMarkdownSource(Source, Content, StyledPosition(0, 0),
+    StyledPosition(0, 6), Text) And (Text = 'hello' + #10));
+  Source := '# Title' + #10 + #10 + 'alpha' + #10 + 'beta' + #10 + #10 + '```' + #10 + 'code' + #10 + '```';
+  Content := Parse(Source);
+  EndPos := StyledPosition(High(Content), Length(Content[High(Content)].Text));
+  Check('a whole Markdown body keeps headings, wraps and fences', TryStyledMarkdownSource(Source, Content, StyledPosition(0, 0), EndPos, Text) And
+    (Text = Source));
+  Check('one complete paragraph keeps its own line break', TryStyledMarkdownSource(Source, Content, StyledPosition(0, 0),
+    StyledPosition(0, Length(Content[0].Text)), Text) And (Text = '# Title' + #10));
+End;
+
 Procedure TestInlineCodeAndPunctuation;
 Var
   Content: TStyledContent;
@@ -373,6 +398,7 @@ Begin
   Try
     TestRendererDPI;
     TestSoftAndHardBreaks;
+    TestSourceLayout;
     TestInlineCodeAndPunctuation;
     TestEmphasisAndHeading;
     TestLiteralUnsupported;

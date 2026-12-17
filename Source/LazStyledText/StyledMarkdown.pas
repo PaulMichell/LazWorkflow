@@ -16,7 +16,9 @@ Unit StyledMarkdown;
 
   Simple list indentation is visual only. Unsupported block lines retain line
   breaks; ordinary prose joins soft breaks. Unclosed fences retain their source
-  through EOF. Inline nesting beyond 16 levels is emitted literally. }
+  through EOF. Inline nesting beyond 16 levels is emitted literally.
+  Parsed paragraphs remember their source bytes so a copy can restore the
+  line breaks rendering folded. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -33,6 +35,11 @@ Uses
   box group IDs are local to this result. BaseSize is in points. }
 Function BuildStyledMarkdown(Renderer: TStyledCanvas; Const MarkdownText: UTF8String;
   BaseSize: Integer = 10): TStyledContent;
+/// Original Markdown for a selection in parsed content, including soft breaks
+/// and the blank lines between selected paragraphs. False when a paragraph has
+/// no source map, or a partial offset cannot be mapped back to the source.
+Function TryStyledMarkdownSource(Const Source: UTF8String; Const Content: TStyledContent;
+  Const First, Last: TStyledPosition; Out Text: UTF8String): Boolean;
 
 Type
   TMarkdownCancelled = Function: Boolean Of Object;
@@ -80,9 +87,13 @@ Type
     FCancelled: TMarkdownCancelled;
     FContent: TStyledContent;
     FCount: Integer;
+    FOriginFirst, FOriginLast: TStyledIntegers;
     Procedure CheckCancelled;
     Procedure NewParagraph(Indent: Integer; Background: TColor = clNone;
       Group: QWord = 0);
+    Procedure NoteParagraph;
+    Procedure TouchLine(LineIndex: Integer);
+    Procedure AssignSourceMaps(Const Value: UTF8String; Lines: TStrings);
     Procedure Append(Const Value: UTF8String; Const Style: TStyledStyle);
     Function Table(Lines: TStrings; Var Index: Integer): Boolean;
     Procedure Inline(Const Value: UTF8String; Const Style: TStyledStyle;
@@ -105,6 +116,33 @@ Begin
   If Background <> clNone Then
     FContent[FCount].Box.Style.Padding := StyledInsets(6, 8);
   Inc(FCount);
+  NoteParagraph;
+End;
+
+Procedure TMarkdownReader.NoteParagraph;
+Begin
+  If FCount > Length(FOriginFirst) Then
+    Begin
+      SetLength(FOriginFirst, Max(16, FCount * 2));
+      SetLength(FOriginLast, Length(FOriginFirst));
+    End;
+  FOriginFirst[FCount - 1] := -1;
+  FOriginLast[FCount - 1] := -1;
+End;
+
+Procedure TMarkdownReader.TouchLine(LineIndex: Integer);
+Begin
+  If (FCount < 1) Or (LineIndex < 0) Or (FCount > Length(FOriginFirst)) Then Exit;
+  If FOriginFirst[FCount - 1] < 0 Then
+    Begin
+      FOriginFirst[FCount - 1] := LineIndex;
+      FOriginLast[FCount - 1] := LineIndex;
+    End
+  Else
+    Begin
+      If LineIndex < FOriginFirst[FCount - 1] Then FOriginFirst[FCount - 1] := LineIndex;
+      If LineIndex > FOriginLast[FCount - 1] Then FOriginLast[FCount - 1] := LineIndex;
+    End;
 End;
 
 Procedure TMarkdownReader.Append(Const Value: UTF8String; Const Style: TStyledStyle);
@@ -324,6 +362,8 @@ Begin
     Header := True;
     Repeat
       NewParagraph(0);
+      TouchLine(Index);
+      If Header Then TouchLine(Index + 1);
       FContent[FCount - 1].Box.Columns := Copy(Columns);
       With FContent[FCount - 1].Box.Style Do
         Begin
@@ -361,11 +401,11 @@ Const
 Var
   Lines: TStringList;
   Line, Body, Fence: UTF8String;
-  Index, Finish, Count, Indent, Level, MarkerEnd, ListContentIndent: Integer;
+  Index, Finish, Count, Indent, Level, MarkerEnd, ListContentIndent, OpenLine: Integer;
   Style: TStyledStyle;
   Background: TColor;
   Group: QWord;
-  ParagraphOpen, HardBreak, BlockLine, Literal, ListContinuation: Boolean;
+  ParagraphOpen, HardBreak, BlockLine, Literal, ListContinuation, FirstCode: Boolean;
 Begin
   FParsed := Parsed;
   CheckCancelled;
@@ -397,6 +437,7 @@ Begin
             While Index <= Finish Do
               Begin
                 NewParagraph(0);
+                TouchLine(Index);
                 Append(Lines[Index], Style);
                 Inc(Index);
               End;
@@ -417,18 +458,25 @@ Begin
               End;
             Literal := Finish = Lines.Count;
             Group := FCount + 1;
+            OpenLine := -1;
             If Not Literal Then
               Begin
+                OpenLine := Index;
                 Inc(Index);
                 Style.FontName := 'Monospace';
                 Background := clInfoBk;
               End;
+            FirstCode := True;
             While Index < Finish Do
               Begin
                 NewParagraph(0, Background, Group);
+                If FirstCode And (OpenLine >= 0) Then TouchLine(OpenLine);
+                TouchLine(Index);
                 Append(Lines[Index], Style);
+                FirstCode := False;
                 Inc(Index);
               End;
+            If (Not Literal) And (Not FirstCode) And (Finish < Lines.Count) Then TouchLine(Finish);
             Inc(Index);
             ParagraphOpen := False;
             Continue;
@@ -450,6 +498,7 @@ Begin
         If Literal Then
           Begin
             NewParagraph(0);
+            TouchLine(Index);
             Append(Line, Style);
             ParagraphOpen := False;
             Inc(Index);
@@ -508,16 +557,146 @@ Begin
           End;
         If Not ParagraphOpen Or BlockLine Then NewParagraph(Indent, Background)
         Else Append(' ', Style);
+        TouchLine(Index);
         Inline(Body, Style);
         ParagraphOpen := Not BlockLine And Not HardBreak;
         Inc(Index);
       End;
     If FCount = 0 Then NewParagraph(0);
+    AssignSourceMaps(Value, Lines);
     SetLength(FContent, FCount);
     Result := FContent;
   Finally
     Lines.Free;
   End;
+End;
+
+Function LineOrigins(Const Value: UTF8String; Out Starts, After: TStyledIntegers): Integer;
+Var
+  Position, LineStart, Count: Integer;
+Begin
+  SetLength(Starts, 0);
+  SetLength(After, 0);
+  Position := 1;
+  Result := 0;
+  While Position <= Length(Value) Do
+    Begin
+      LineStart := Position;
+      While (Position <= Length(Value)) And Not (Value[Position] In [#10, #13]) Do Inc(Position);
+      Count := Length(Starts);
+      SetLength(Starts, Count + 1);
+      SetLength(After, Count + 1);
+      Starts[Count] := LineStart;
+      If (Position <= Length(Value)) And (Value[Position] = #13) Then Inc(Position);
+      If (Position <= Length(Value)) And (Value[Position] = #10) Then Inc(Position);
+      After[Count] := Position;
+      Inc(Result);
+    End;
+End;
+
+Procedure AddSourceSpan(Var Spans: TStyledSourceSpans; RenderedStart, RenderedCount, SourceStart, SourceCount: Integer);
+Var
+  Count: Integer;
+Begin
+  If (RenderedCount <= 0) Or (SourceCount < 0) Then Exit;
+  Count := Length(Spans);
+  SetLength(Spans, Count + 1);
+  Spans[Count].RenderedStart := RenderedStart;
+  Spans[Count].RenderedCount := RenderedCount;
+  Spans[Count].SourceStart := SourceStart;
+  Spans[Count].SourceCount := SourceCount;
+End;
+
+Procedure TMarkdownReader.AssignSourceMaps(Const Value: UTF8String; Lines: TStrings);
+Var
+  Starts, After: TStyledIntegers;
+  Index, First, Last, RenderedAt, LineIndex, BreakStart, BreakCount: Integer;
+  LineText: UTF8String;
+  Aligned: Boolean;
+  Spans: TStyledSourceSpans;
+Begin
+  If (FCount < 1) Or (LineOrigins(Value, Starts, After) <> Lines.Count) Then Exit;
+  For Index := 0 To FCount - 1 Do
+    Begin
+      If Index >= Length(FOriginFirst) Then Break;
+      First := FOriginFirst[Index];
+      Last := FOriginLast[Index];
+      If (First < 0) Or (Last < First) Or (Last >= Lines.Count) Then Continue;
+      FContent[Index].SourceStart := Starts[First];
+      FContent[Index].SourceCount := After[Last] - Starts[First];
+      RenderedAt := 0;
+      Aligned := True;
+      Spans := Nil;
+      For LineIndex := First To Last Do
+        Begin
+          If LineIndex > First Then
+            Begin
+              If (RenderedAt >= Length(FContent[Index].Text)) Or (FContent[Index].Text[RenderedAt + 1] <> ' ') Then
+                Begin
+                  Aligned := False;
+                  Break;
+                End;
+              BreakStart := Starts[LineIndex - 1] + Length(Lines[LineIndex - 1]);
+              BreakCount := After[LineIndex - 1] - BreakStart;
+              AddSourceSpan(Spans, RenderedAt, 1, BreakStart, BreakCount);
+              Inc(RenderedAt);
+            End;
+          LineText := Lines[LineIndex];
+          If Copy(FContent[Index].Text, RenderedAt + 1, Length(LineText)) <> LineText Then
+            Begin
+              Aligned := False;
+              Break;
+            End;
+          AddSourceSpan(Spans, RenderedAt, Length(LineText), Starts[LineIndex], Length(LineText));
+          Inc(RenderedAt, Length(LineText));
+        End;
+      If Aligned And (RenderedAt = Length(FContent[Index].Text)) Then FContent[Index].Source := Spans;
+    End;
+End;
+
+Function StyledSourcePosition(Const Paragraph: TStyledParagraph; Offset: Integer): Integer;
+Var
+  Span: TStyledSourceSpan;
+  Covered: Integer;
+Begin
+  Result := -1;
+  If Paragraph.SourceCount <= 0 Then Exit;
+  If Offset <= 0 Then Exit(Paragraph.SourceStart);
+  If Offset >= Length(Paragraph.Text) Then Exit(Paragraph.SourceStart + Paragraph.SourceCount);
+  Covered := 0;
+  For Span In Paragraph.Source Do
+    Begin
+      If Offset < Span.RenderedStart Then Exit;
+      If Offset < Span.RenderedStart + Span.RenderedCount Then
+        Begin
+          If (Span.RenderedCount = Span.SourceCount) And (Span.RenderedCount > 0) Then
+            Exit(Span.SourceStart + Offset - Span.RenderedStart);
+          If Offset = Span.RenderedStart Then Exit(Span.SourceStart)
+          Else Exit(Span.SourceStart + Span.SourceCount);
+        End;
+      Covered := Span.RenderedStart + Span.RenderedCount;
+    End;
+  If (Length(Paragraph.Source) > 0) And (Offset >= Covered) Then Result := Paragraph.SourceStart + Paragraph.SourceCount;
+End;
+
+Function TryStyledMarkdownSource(Const Source: UTF8String; Const Content: TStyledContent;
+  Const First, Last: TStyledPosition; Out Text: UTF8String): Boolean;
+Var
+  StartPara, EndPara, Index, FromPos, ToPos: Integer;
+Begin
+  Result := False;
+  Text := '';
+  If Length(Content) = 0 Then Exit;
+  StartPara := First.Paragraph;
+  EndPara := Last.Paragraph;
+  If (StartPara > EndPara) Or (StartPara < 0) Or (EndPara > High(Content)) Then Exit;
+  For Index := StartPara To EndPara Do
+    If Content[Index].SourceCount <= 0 Then Exit;
+  FromPos := StyledSourcePosition(Content[StartPara], First.Offset);
+  ToPos := StyledSourcePosition(Content[EndPara], Last.Offset);
+  If (FromPos < 1) Or (ToPos < FromPos) Or (ToPos > Length(Source) + 1) Then Exit;
+  Text := Copy(Source, FromPos, ToPos - FromPos);
+  Result := True;
 End;
 
 Procedure TMarkdownReader.CheckCancelled;

@@ -146,7 +146,7 @@ Implementation
 Uses
   Math, Clipbrd, Dialogs, LCLType, Forms, FPImage,
   {$IFDEF Windows}IntfGraphics, GraphType,{$ENDIF}
-  StyledCanvas, StyledTextDocument, AssistantImages, AssistantImageView;
+  StyledCanvas, StyledTextDocument, StyledMarkdown, AssistantImages, AssistantImageView;
 
 Const
   UserBubbleColor = TColor($00EFF8E5);
@@ -1243,12 +1243,59 @@ Begin
     End;
 End;
 
+Function FragmentContent(Fragment: TConversationFragment): TStyledContent;
+Var
+  Index: Integer;
+Begin
+  Result := Nil;
+  If (Not Assigned(Fragment)) Or (Not Assigned(Fragment.Document)) Then Exit;
+  SetLength(Result, Fragment.Document.Count);
+  For Index := 0 To Fragment.Document.Count - 1 Do Result[Index] := Fragment.Document[Index]^;
+End;
+
+Function MarkdownForSelection(Section: TConversationSection; Fragment: TConversationFragment; CanvasRenderer: TStyledCanvas;
+  Const StartPos, EndPos: TStyledPosition): String;
+Var
+  FirstPara, LastPara: Integer;
+  BodyStart, BodyEnd: TStyledPosition;
+  Slice: UTF8String;
+Begin
+  If (Not Assigned(Fragment)) Or (Not Assigned(Fragment.Document)) Then Exit('');
+  If Section.Collapsed Then Exit(MarkdownSlice(CanvasRenderer, Fragment.Document.Extract(StartPos, EndPos)));
+  FirstPara := 0;
+  If Section.Title <> '' Then FirstPara := 1;
+  LastPara := Fragment.Document.Count - 1;
+  If (Section.Footer <> '') And (LastPara >= FirstPara) Then Dec(LastPara);
+  BodyStart := StyledPosition(FirstPara, 0);
+  If (FirstPara <= LastPara) And (LastPara < Fragment.Document.Count) Then
+    BodyEnd := StyledPosition(LastPara, Length(Fragment.Document[LastPara]^.Text))
+  Else BodyEnd := BodyStart;
+  { Select All covers the body and not the header. Rendering has already folded
+    soft breaks, so the original body is what preserves the Markdown layout. }
+  If (FirstPara <= LastPara) And (ComparePositions(StartPos, BodyStart) <= 0) And
+    (ComparePositions(EndPos, BodyEnd) >= 0) Then
+    Begin
+      If ComparePositions(StartPos, StyledPosition(0, 0)) = 0 Then
+        Result := '### ' + Section.Title + LineEnding + LineEnding
+      Else Result := '';
+      Result += Section.Body;
+      If (Section.Footer <> '') And (ComparePositions(EndPos, Fragment.Document.EndPosition) >= 0) Then
+        Result += LineEnding + LineEnding + '*' + Section.Footer + '*';
+      Exit;
+    End;
+  If TryStyledMarkdownSource(Section.Body, FragmentContent(Fragment), StartPos, EndPos, Slice) Then Exit(Slice);
+  Result := MarkdownSlice(CanvasRenderer, Fragment.Document.Extract(StartPos, EndPos));
+End;
+
 Procedure TAssistantConversationSurface.CopySelection(AsMarkdown: Boolean);
 Var
   Value: String;
 Begin
   Value := SelectionText(AsMarkdown);
-  If Value <> '' Then Clipboard.AsText := Value;
+  If Value = '' Then Exit;
+  { Windows clipboard text is CRLF. A lone LF is dropped by several paste targets. }
+  If AsMarkdown Then Value := AdjustLineBreaks(Value);
+  Clipboard.AsText := Value;
 End;
 
 Function TAssistantConversationSurface.GetSelectedText: String;
@@ -1280,10 +1327,7 @@ Begin
       If I = B Then EndPos := Fragment.Document.Clamp(Last.Text);
       If Result <> '' Then Result += LineEnding + LineEnding;
       If Not AsMarkdown Then Result += StyledContentText(Fragment.Document.Extract(StartPos, EndPos))
-      Else If Not FLayout[I].Collapsed And (ComparePositions(StartPos, StyledPosition(0, 0)) = 0) And
-        (ComparePositions(EndPos, Fragment.Document.EndPosition) = 0) Then
-        Result += SectionMarkdown(FLayout[I])
-      Else Result += MarkdownSlice(Renderer, Fragment.Document.Extract(StartPos, EndPos));
+      Else Result += MarkdownForSelection(FLayout[I], Fragment, Renderer, StartPos, EndPos);
     End;
   FLayout.Reindex;
   FUpdating := True;

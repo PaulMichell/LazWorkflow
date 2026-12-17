@@ -58,6 +58,12 @@ Begin
   Result.Text := Copy(Paragraph.Text, Start + 1, Count);
   Result.Box := Paragraph.Box;
   Result.Box.Columns := Copy(Paragraph.Box.Columns);
+  If (Start = 0) And (Count = Length(Paragraph.Text)) Then
+    Begin
+      Result.SourceStart := Paragraph.SourceStart;
+      Result.SourceCount := Paragraph.SourceCount;
+      Result.Source := Copy(Paragraph.Source);
+    End;
   For Range In Paragraph.Ranges Do
     Begin
       Left := Max(Start, Range.Start);
@@ -70,10 +76,26 @@ Procedure JoinParagraph(Var Target: TStyledParagraph; Const Suffix: TStyledParag
 Var
   Range: TStyledRange;
   Offset: Integer;
+  KeepSource: Boolean;
 Begin
+  { An empty edge from a document replace must not drop a parsed source map. }
+  If Suffix.Text = '' Then Exit;
+  KeepSource := (Target.Text = '') And (Target.SourceCount <= 0);
   Offset := Length(Target.Text);
   For Range In Suffix.Ranges Do AddStyledRange(Target.Ranges, Offset + Range.Start, Range.Count, Range.Style);
   Target.Text += Suffix.Text;
+  If KeepSource Then
+    Begin
+      Target.SourceStart := Suffix.SourceStart;
+      Target.SourceCount := Suffix.SourceCount;
+      Target.Source := Copy(Suffix.Source);
+    End
+  Else
+    Begin
+      Target.SourceStart := 0;
+      Target.SourceCount := 0;
+      Target.Source := Nil;
+    End;
 End;
 
 Function StyledContentFromText(Const Value: UTF8String; Style: Integer): TStyledContent;

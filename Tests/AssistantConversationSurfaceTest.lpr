@@ -296,12 +296,24 @@ Begin
   SelectCardAt(0);
   Check('Select All keeps both user paragraphs', (Pos('First line', View.SelectedText) > 0) And (Pos('Second line', View.SelectedText) > 0));
   Check('Select All omits the user header', Pos('User', View.SelectedText) = 0);
+  View.PopupMenu.OnPopup(View.PopupMenu);
+  MenuByCaption('Copy Markdown').Click;
+  Check('Copy Markdown keeps the blank line', Clipboard.AsText = AdjustLineBreaks('First line' + LineEnding + LineEnding + 'Second line'));
   SelectCardAt(1);
   Check('Select All copies the reply body', View.SelectedText = 'The model reply body');
   Check('Select All omits the agent header', Pos(View.Layout[1].Title, View.SelectedText) = 0);
   SelectCardAt(2);
   Check('Select All copies the thinking body', View.SelectedText = 'Reasoning text');
   Check('Select All omits the thinking header and footer', (Pos('Thinking', View.SelectedText) = 0) And (Pos('Thought for', View.SelectedText) = 0));
+  Trace.Clear;
+  View.Clear;
+  Trace.AddUser('alpha' + #10 + 'beta' + #10 + #10 + '```' + #10 + 'code' + #10 + '```');
+  Sync;
+  SelectCardAt(0);
+  View.PopupMenu.OnPopup(View.PopupMenu);
+  MenuByCaption('Copy Markdown').Click;
+  Check('Copy Markdown keeps wrapped lines and fences', Clipboard.AsText = AdjustLineBreaks('alpha' + #10 + 'beta' + #10 + #10 + '```' + #10 +
+    'code' + #10 + '```'));
 End;
 Begin
  Application.Initialize; Host:=TForm.CreateNew(nil); Trace:=TAssistantTrace.Create;
