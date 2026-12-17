@@ -557,6 +557,7 @@ Type
     Procedure DocumentSaved(Const FileName: String);
   Protected
     Procedure Resize; Override;
+    Procedure VisibleChanged; Override;
   Public
     Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
@@ -947,6 +948,12 @@ Begin
   WorkflowEventBus.AddListener(Self);
   SyncModeUi;
   EnsurePlanFileTimer;
+End;
+
+Procedure TProjectAssistantForm.VisibleChanged;
+Begin
+  Inherited VisibleChanged;
+  AssistantSessionObserve.AssistantSessionObserve(asnSnapshot);
 End;
 
 Procedure TProjectAssistantForm.Resize;

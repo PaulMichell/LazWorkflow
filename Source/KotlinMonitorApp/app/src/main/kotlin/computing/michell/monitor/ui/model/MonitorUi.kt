@@ -30,6 +30,7 @@ data class MonitorUi(
   val banner: String = "",
   val draft: String = "",
   val disconnected: Boolean = false,
+  val assistantUnavailable: Boolean = false,
   val imageReasons: Map<String, String> = emptyMap(),
   val reachedLive: Boolean = false,
   val pairHold: Boolean = false,

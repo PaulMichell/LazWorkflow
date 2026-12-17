@@ -98,6 +98,7 @@ import computing.michell.monitor.ui.ApprovalSheet
 import computing.michell.monitor.ui.SaveQuestionDialog
 import computing.michell.monitor.ui.CachedListDialog
 import computing.michell.monitor.ui.ConversationScreen
+import computing.michell.monitor.ui.menuCurrentCaption
 import computing.michell.monitor.ui.MainTabs
 import computing.michell.monitor.ui.MonitorViewModel
 import computing.michell.monitor.ui.PlanPreviewPanel
@@ -442,7 +443,8 @@ private fun MonitorShell(model: MonitorViewModel) {
                         model::noteReading, model::noteViewWidth,
                         dictation, model::toggleDictationOn, model::toggleDictationOff,
                         permissionRequest, model::dictationPermission, model::consumeDictationPermissionRequest,
-                        model::retryUndelivered, stored, model::editPending, model::deletePending
+                        model::retryUndelivered, stored, model::editPending, model::deletePending,
+                        menuCurrentCaption(connections).ifBlank { address }
                       )
                     }
                     AppTab.Plan -> PlanScreen(

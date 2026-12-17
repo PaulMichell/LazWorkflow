@@ -27,6 +27,22 @@ import org.junit.Test
 
 class MonitorScreenTest {
   @Test
+  fun openingAssistantRestoresTheSameConversation() {
+    val engine = FakeEngine()
+    try {
+      val hidden = closedPulse().replace("\"available\":true", "\"available\":false")
+      val waiting = engine.projectJson(hidden, LiveTailSnapshot.Empty)
+      assertTrue(waiting.assistantUnavailable)
+      assertFalse(waiting.disconnected)
+      val opened = engine.projectJson(closedPulse(), LiveTailSnapshot.Empty, waiting)
+      assertFalse(opened.assistantUnavailable)
+      assertTrue(opened.view.available)
+    } finally {
+      engine.close()
+    }
+  }
+
+  @Test
   fun aLiveTurnGrowsItsThinkingText() {
     val engine = FakeEngine()
     try {
@@ -239,7 +255,8 @@ class MonitorScreenTest {
       engine.pulse(busy = true, activity = "Thinking…", liveId = null, itemKind = "thinking")
       assertEquals(ChipReconnecting, chip(engine, LinkState.Retrying(3L)))
       assertEquals(ChipOffline, chip(engine, LinkState.Stopped))
-      assertEquals(ChipUnpaired, chip(engine, LinkState.Unpaired))
+      assertEquals(ChipDisconnected, chip(engine, LinkState.Unpaired))
+      assertEquals(ChipUnpaired, chip(engine, LinkState.Unpaired, paired = false))
       assertEquals(ChipPinChanged, chip(engine, LinkState.PinMismatch))
       assertEquals(ChipUnpaired, chip(engine, LinkState.Stopped, paired = false))
     } finally {

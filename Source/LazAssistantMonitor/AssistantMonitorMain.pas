@@ -155,7 +155,7 @@ Begin
   Result := True;
   Sent := Nil;
   Form := OpenProjectAssistantForm;
-  If Not Assigned(Form) Then
+  If Not Assigned(Form) Or Not Form.Visible Then
     ClearLive(Snap)
   Else
     Begin

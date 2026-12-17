@@ -144,7 +144,8 @@ fun ConversationScreen(
   onRetry: () -> Unit = {},
   stored: BoardContent? = null,
   onEditPending: (String) -> Unit = {},
-  onDeletePending: (String) -> Unit = {}
+  onDeletePending: (String) -> Unit = {},
+  connectionCaption: String = ""
 ) {
   val shown = shownConversation(ui, stored ?: BoardContent())
   val activity = LocalContext.current as? Activity
@@ -160,7 +161,11 @@ fun ConversationScreen(
   val failedPrompt = ui.pendingPrompts.lastOrNull { it.retryable }
   val retry = retryablePrompt(ui) != null
   Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    ConversationPane(
+    if (ui.assistantUnavailable && !ui.disconnected) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Text("No Conversation Available on $connectionCaption")
+      }
+    } else ConversationPane(
       shown, phase, bitmaps, onReading, onViewWidth, onEditPending, onDeletePending,
       Modifier.weight(1f).fillMaxWidth()
     )
