@@ -182,6 +182,11 @@ Begin
  View.OpenDouble;
  Check('double-click opens the attachment', View.OpenedName = Stored.OriginalName);
  View.PopupMenu.OnPopup(View.PopupMenu);
+ Check('View Image precedes Copy Image', MenuByCaption('View Image').Visible And
+   (MenuByCaption('View Image').MenuIndex + 1 = MenuByCaption('Copy Image').MenuIndex));
+ View.OpenedName := '';
+ MenuByCaption('View Image').Click;
+ Check('View Image opens the attachment', View.OpenedName = Stored.OriginalName);
  Check('Copy Image appears on an attachment', Assigned(MenuByCaption('Copy Image')) And MenuByCaption('Copy Image').Visible);
  Check('Save Image appears on an attachment', Assigned(MenuByCaption('Save Image')) And MenuByCaption('Save Image').Visible);
  MenuByCaption('Copy Image').OnClick(MenuByCaption('Copy Image'));
@@ -204,6 +209,7 @@ Begin
  Check('empty copy preserves clipboard', Clipboard.AsText = 'Words');
  View.MoveTo(SampleX, View.ViewRect.Top + View.Layout[0].Padding + 4);
  View.PopupMenu.OnPopup(View.PopupMenu);
+ Check('View Image hides off the attachment', Not MenuByCaption('View Image').Visible);
  Check('Copy Image hides off the attachment', Assigned(MenuByCaption('Copy Image')) And Not MenuByCaption('Copy Image').Visible);
  Check('Save Image hides off the attachment', Assigned(MenuByCaption('Save Image')) And Not MenuByCaption('Save Image').Visible);
  View.OpenedName := '';
@@ -222,7 +228,17 @@ Begin
   WriteLn('viewer client ', Dialog.ClientWidth, 'x', Dialog.ClientHeight, ' image ', W, 'x', H);
   Check('viewer is 1:1 at the surface DPI', ScaledImageExtent(Stored.Width, Stored.Height, NativeW, PPI, W, H) And
     (Dialog.ClientWidth = Max(32, W)) And (Dialog.ClientHeight = Max(32, H)));
-  KeyCode := VK_ESCAPE;
+  Dialog.ImagePaint.SetBounds(0, 0, Dialog.ClientWidth + 100, Dialog.ClientHeight + 100);
+ Dialog.ImageScroll.AutoScroll := True;
+ Application.ProcessMessages;
+ With Dialog Do
+   Begin
+     ImagePaint.OnMouseDown(ImagePaint, mbLeft, [ssLeft], 25, 25);
+     ImagePaint.OnMouseMove(ImagePaint, [ssLeft], 10, 15);
+     ImagePaint.OnMouseUp(ImagePaint, mbLeft, [], 25, 25);
+     Check('drag pans both scrollbars', (ImageScroll.HorzScrollBar.Position = 15) And (ImageScroll.VertScrollBar.Position = 10));
+   End;
+ KeyCode := VK_ESCAPE;
   Dialog.FormKeyDown(Dialog, KeyCode, []);
   Check('Esc closes the image view', (KeyCode = 0) And (Dialog.ModalResult = mrCancel));
  Finally

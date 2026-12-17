@@ -70,6 +70,9 @@ object AssistantImageView: TAssistantImageView
       Top = 0
       Width = 32
       PopupMenu = ZoomPopup
+      OnMouseDown = ImagePaintMouseDown
+      OnMouseMove = ImagePaintMouseMove
+      OnMouseUp = ImagePaintMouseUp
       OnMouseWheel = PreviewMouseWheel
       OnPaint = ImagePaintPaint
     end

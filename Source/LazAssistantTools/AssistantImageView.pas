@@ -33,6 +33,9 @@ Type
     Procedure FormKeyDown(Sender: TObject; Var Key: Word; Shift: TShiftState);
     Procedure FormResize(Sender: TObject);
     Procedure FormShow(Sender: TObject);
+    Procedure ImagePaintMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    Procedure ImagePaintMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    Procedure ImagePaintMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     Procedure ImagePaintPaint(Sender: TObject);
     Procedure ZoomOutActionExecute(Sender: TObject);
     Procedure ZoomInActionExecute(Sender: TObject);
@@ -40,6 +43,8 @@ Type
     Procedure ZoomPopupPopup(Sender: TObject);
     Procedure PreviewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; Var Handled: Boolean);
   Private
+    Panning: Boolean;
+    PanOrigin, ScrollOrigin: TPoint;
     Picture: TPortableNetworkGraphic;
     FMissingCaption: String;
     FZoom: Double;
@@ -567,6 +572,41 @@ Begin
       FWheelRemain := FWheelRemain + 120;
       ZoomOutActionExecute(Sender);
     End;
+End;
+
+Procedure TAssistantImageView.ImagePaintMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+Begin
+  If Button <> mbLeft Then Exit;
+  Panning := ImageScroll.AutoScroll And ((ImagePaint.Width > ImageScroll.ClientWidth) Or (ImagePaint.Height > ImageScroll.ClientHeight));
+  If Not Panning Then Exit;
+  PanOrigin := ImagePaint.ClientToScreen(Point(X, Y));
+  ScrollOrigin := Point(ImageScroll.HorzScrollBar.Position, ImageScroll.VertScrollBar.Position);
+  SetCaptureControl(ImagePaint);
+End;
+
+Procedure TAssistantImageView.ImagePaintMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+Var
+  CursorPoint: TPoint;
+Begin
+  If Not Panning Then Exit;
+  If Not (ssLeft In Shift) Or (GetCaptureControl <> ImagePaint) Then
+    Begin
+      Panning := False;
+      Exit;
+    End;
+  { The paint box moves as we scroll, so measure the drag in screen coordinates. }
+  CursorPoint := ImagePaint.ClientToScreen(Point(X, Y));
+  If ImagePaint.Width > ImageScroll.ClientWidth Then
+    ImageScroll.HorzScrollBar.Position := ScrollOrigin.X + PanOrigin.X - CursorPoint.X;
+  If ImagePaint.Height > ImageScroll.ClientHeight Then
+    ImageScroll.VertScrollBar.Position := ScrollOrigin.Y + PanOrigin.Y - CursorPoint.Y;
+End;
+
+Procedure TAssistantImageView.ImagePaintMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+Begin
+  If Button <> mbLeft Then Exit;
+  Panning := False;
+  If GetCaptureControl = ImagePaint Then SetCaptureControl(Nil);
 End;
 
 Procedure TAssistantImageView.ImagePaintPaint(Sender: TObject);

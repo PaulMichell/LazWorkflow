@@ -62,7 +62,7 @@ Type
     HasPendingAnchor: Boolean;
     FocusedKey: String;
     PointerPosition: TPoint;
-    CopyImageItem, SaveImageItem, ImageSeparator, ContextSummaryItem: TMenuItem;
+    ViewImageItem, CopyImageItem, SaveImageItem, ImageSeparator, ContextSummaryItem: TMenuItem;
     MenuImage: TTraceImageRef;
     MenuImageValid: Boolean;
     MenuCardIndex: Integer;
@@ -77,6 +77,7 @@ Type
     Procedure SelectConversationClick(Sender: TObject);
     Function CardIndexAt(X, Y: Integer): Integer;
     Procedure SelectCard(Index: Integer);
+    Procedure ViewImageClick(Sender: TObject);
     Procedure CopyImageClick(Sender: TObject);
     Procedure SaveImageClick(Sender: TObject);
     Function AttachmentUnder(X, Y: Integer; Out Ref: TTraceImageRef): Boolean;
@@ -376,6 +377,11 @@ Begin
   Timer.OnTimer := @Tick;
   PopupMenu := TPopupMenu.Create(Self);
   PopupMenu.OnPopup := @MenuPopup;
+  ViewImageItem := TMenuItem.Create(PopupMenu);
+  ViewImageItem.Caption := 'View Image';
+  ViewImageItem.OnClick := @ViewImageClick;
+  ViewImageItem.Visible := False;
+  PopupMenu.Items.Add(ViewImageItem);
   CopyImageItem := TMenuItem.Create(PopupMenu);
   CopyImageItem.Caption := 'Copy Image';
   CopyImageItem.OnClick := @CopyImageClick;
@@ -1437,6 +1443,7 @@ Var
   Item: TMenuItem;
 Begin
   MenuImageValid := AttachmentUnder(PointerPosition.X, PointerPosition.Y, MenuImage);
+  ViewImageItem.Visible := MenuImageValid;
   CopyImageItem.Visible := MenuImageValid;
   SaveImageItem.Visible := MenuImageValid;
   ImageSeparator.Visible := MenuImageValid;
@@ -1463,6 +1470,11 @@ End;
 Procedure TAssistantConversationSurface.SelectConversationClick(Sender: TObject);
 Begin
   SelectConversation;
+End;
+
+Procedure TAssistantConversationSurface.ViewImageClick(Sender: TObject);
+Begin
+  If MenuImageValid Then OpenAttachment(MenuImage);
 End;
 
 Procedure TAssistantConversationSurface.CopyImageClick(Sender: TObject);
