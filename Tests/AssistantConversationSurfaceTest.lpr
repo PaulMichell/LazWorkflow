@@ -265,6 +265,44 @@ Begin
  Check('missing file is a tile, not the stored picture', Not IsRed(Color));
  DeleteDirectory(Root, False);
 End;
+Procedure SelectCardAt(Index: Integer);
+Var
+  X, Y: Integer;
+  Item: TMenuItem;
+Begin
+  View.JumpToStart;
+  X := View.ViewRect.Left + View.Layout[Index].Left + View.Layout[Index].Padding + 8;
+  Y := View.ViewRect.Top + Integer(View.Layout.Top(Index) - View.ScrollTop) + View.Layout[Index].Padding + 4;
+  View.MoveTo(X, Y);
+  View.PopupMenu.OnPopup(View.PopupMenu);
+  Item := MenuByCaption('Select All');
+  Check('Select All is available on a message', Assigned(Item) And Item.Enabled);
+  Item.Click;
+End;
+Procedure CheckSelectAllBody;
+Var
+  Block: TTraceBlock;
+Begin
+  Trace.Clear;
+  View.Clear;
+  View.ShowThinking := True;
+  Trace.AddUser('First line' + LineEnding + LineEnding + 'Second line');
+  Trace.EnsureAnswer.Body := 'The model reply body';
+  Block := Trace.StartThinking(0);
+  Block.Body := 'Reasoning text';
+  Block.Collapsed := False;
+  Trace.FinishCurrentThinking;
+  Sync;
+  SelectCardAt(0);
+  Check('Select All keeps both user paragraphs', (Pos('First line', View.SelectedText) > 0) And (Pos('Second line', View.SelectedText) > 0));
+  Check('Select All omits the user header', Pos('User', View.SelectedText) = 0);
+  SelectCardAt(1);
+  Check('Select All copies the reply body', View.SelectedText = 'The model reply body');
+  Check('Select All omits the agent header', Pos(View.Layout[1].Title, View.SelectedText) = 0);
+  SelectCardAt(2);
+  Check('Select All copies the thinking body', View.SelectedText = 'Reasoning text');
+  Check('Select All omits the thinking header and footer', (Pos('Thinking', View.SelectedText) = 0) And (Pos('Thought for', View.SelectedText) = 0));
+End;
 Begin
  Application.Initialize; Host:=TForm.CreateNew(nil); Trace:=TAssistantTrace.Create;
  Try
@@ -331,6 +369,7 @@ Begin
  View.Clear; Check('clear resets extent and offset',(View.ContentHeight=0) And (View.ScrollTop=0));
  CheckImages;
  CheckPainted;
+ CheckSelectAllBody;
  Trace.Clear; View.ShowToolUse:=True;
  For I:=1 To 10000 Do Trace.AddTool(IntToStr(I),'read_file','{}');
  Started:=GetTickCount64; Sync;

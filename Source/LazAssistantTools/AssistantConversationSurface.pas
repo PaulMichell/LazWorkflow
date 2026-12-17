@@ -1137,14 +1137,39 @@ Begin
 End;
 
 Procedure TAssistantConversationSurface.SelectCard(Index: Integer);
+Var
+  Section: TConversationSection;
+  Fragment: TConversationFragment;
+  StartParagraph, EndParagraph: Integer;
 Begin
   If (Index < 0) Or (Index >= FLayout.Count) Or (Not FLayout[Index].Visible) Then
     Exit;
-  SelectionStart.Key := FLayout[Index].Key;
-  SelectionStart.Text := StyledPosition(0, 0);
-  SelectionEnd.Key := FLayout[Index].Key;
-  SelectionEnd.Text := StyledPosition(High(Integer), High(Integer));
-  FocusedKey := FLayout[Index].Key;
+  Section := FLayout[Index];
+  FocusedKey := Section.Key;
+  FLayout.PrepareSection(Index, 0, 0);
+  Fragment := Section.Fragment;
+  { The title is the User, Assistant, or agent header. Select All is the body only. }
+  StartParagraph := 0;
+  If Section.Title <> '' Then StartParagraph := 1;
+  EndParagraph := -1;
+  If Assigned(Fragment) And (Fragment.Document.Count > 0) Then
+    Begin
+      EndParagraph := Fragment.Document.Count - 1;
+      If (Section.Footer <> '') And (Not Section.Collapsed) And (EndParagraph >= StartParagraph) Then
+        Dec(EndParagraph);
+    End;
+  If (Not Assigned(Fragment)) Or (StartParagraph > EndParagraph) Then
+    Begin
+      SelectionStart.Key := Section.Key;
+      SelectionStart.Text := StyledPosition(0, 0);
+      SelectionEnd := SelectionStart;
+      Invalidate;
+      Exit;
+    End;
+  SelectionStart.Key := Section.Key;
+  SelectionStart.Text := StyledPosition(StartParagraph, 0);
+  SelectionEnd.Key := Section.Key;
+  SelectionEnd.Text := StyledPosition(EndParagraph, Length(Fragment.Document[EndParagraph]^.Text));
   Invalidate;
 End;
 
