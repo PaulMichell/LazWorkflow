@@ -17,6 +17,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toSize
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -386,7 +397,11 @@ private fun MonitorShell(model: MonitorViewModel) {
               },
               menuEnabled = menuMayOpenDrawer(ui.approvalOpen)
             )
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            var lagBounds by remember { mutableStateOf(Rect.Zero) }
+            var lagPosition by rememberSaveable(stateSaver = lagPositionSaver) { mutableStateOf(Offset.Unspecified) }
+            val page = Modifier.weight(1f).fillMaxWidth()
+            val movable = lagOverlay && !planPreviewOpen && sectionPreview == null
+            Box(if (!movable) page else page.dragLagOverlay({ lagBounds }) { lagPosition = it }) {
               Column(Modifier.fillMaxSize()) {
                 MonitorTabs(pagerState.currentPage) { item ->
                   planPreviewOpen = false
@@ -440,7 +455,7 @@ private fun MonitorShell(model: MonitorViewModel) {
                 }
               }
               // Above both pages. A plan preview, drawn after it, covers it while open.
-              if (lagOverlay) LagOverlay(model::lagFigures, Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 8.dp))
+              if (lagOverlay) LagOverlay(model::lagFigures, lagPosition, Modifier.matchParentSize()) { lagBounds = it }
               val shownSection = sectionPreview
               var planWindow by remember { mutableStateOf("") }
               LaunchedEffect(planPreviewOpen, shownSection, ui.planPath, ui.planBody, ui.planTotal) {
@@ -542,8 +557,40 @@ private fun DrawerScrimClose(drawerState: DrawerState, hostWidthPx: Int, sheetWi
   )
 }
 
+private val lagPositionSaver = androidx.compose.runtime.saveable.Saver<Offset, FloatArray>(
+  save = { if (it == Offset.Unspecified) null else floatArrayOf(it.x, it.y) },
+  restore = { Offset(it[0], it[1]) }
+)
+
+private fun Offset.clampedTo(limit: Offset) = Offset(x.coerceIn(0f, limit.x), y.coerceIn(0f, limit.y))
+
+private fun IntSize.travel(content: IntSize) =
+  Offset((width - content.width).coerceAtLeast(0).toFloat(), (height - content.height).coerceAtLeast(0).toFloat())
+
+// Observe before the pager and lists, leaving taps alone until movement exceeds touch slop.
+private fun Modifier.dragLagOverlay(bounds: () -> Rect, move: (Offset) -> Unit) = pointerInput(Unit) {
+  awaitEachGesture {
+    val down = awaitFirstDown(pass = PointerEventPass.Initial)
+    if (down.position !in bounds()) return@awaitEachGesture
+    var target = bounds().topLeft
+    var dragging = false
+    while (true) {
+      val event = awaitPointerEvent(PointerEventPass.Initial)
+      val change = event.changes.firstOrNull { it.id == down.id } ?: break
+      if (change.isConsumed || !change.pressed) break
+      if (!dragging && (change.position - down.position).getDistance() <= viewConfiguration.touchSlop) continue
+      val delta = change.position - if (dragging) change.previousPosition else down.position
+      dragging = true
+      change.consume()
+      val rect = bounds()
+      target = (target + delta).clampedTo(size.travel(IntSize(rect.width.roundToInt(), rect.height.roundToInt())))
+      move(target)
+    }
+  }
+}
+
 @Composable
-private fun LagOverlay(figures: () -> LagFigures, modifier: Modifier = Modifier) {
+private fun LagOverlay(figures: () -> LagFigures, position: Offset, modifier: Modifier, reportBounds: (Rect) -> Unit) {
   // Developer lag figures, read twice a second while shown. Plain text, so taps reach the page underneath.
   var text by remember { mutableStateOf(figures().describe()) }
   LaunchedEffect(figures) {
@@ -552,13 +599,26 @@ private fun LagOverlay(figures: () -> LagFigures, modifier: Modifier = Modifier)
       delay(500L)
     }
   }
-  Text(
-    text,
-    modifier = modifier.background(Color(0xCC000000)).padding(horizontal = 6.dp, vertical = 4.dp),
-    color = Color.White,
-    fontFamily = FontFamily.Monospace,
-    style = MaterialTheme.typography.labelSmall
-  )
+  var pageSize by remember { mutableStateOf(IntSize.Zero) }
+  var labelSize by remember { mutableStateOf(IntSize.Zero) }
+  Box(modifier.onSizeChanged { pageSize = it }, contentAlignment = androidx.compose.ui.AbsoluteAlignment.TopLeft) {
+    Text(
+      text,
+      modifier = Modifier
+        .absoluteOffset {
+          val limit = pageSize.travel(labelSize)
+          val desired = if (position == Offset.Unspecified) Offset(limit.x - 8.dp.toPx(), 52.dp.toPx()) else position
+          val origin = desired.clampedTo(limit)
+          IntOffset(origin.x.roundToInt(), origin.y.roundToInt())
+        }
+        .onSizeChanged { labelSize = it }
+        .onPlaced { reportBounds(Rect(it.positionInParent(), it.size.toSize())) }
+        .background(Color(0xCC000000)).padding(horizontal = 6.dp, vertical = 4.dp),
+      color = Color.White,
+      fontFamily = FontFamily.Monospace,
+      style = MaterialTheme.typography.labelSmall
+    )
+  }
 }
 
 @Composable
