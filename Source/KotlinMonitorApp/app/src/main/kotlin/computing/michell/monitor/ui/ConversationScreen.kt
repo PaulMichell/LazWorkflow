@@ -12,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
@@ -851,8 +849,9 @@ private fun ImageTile(
 ) {
   val bitmap = findCachedBitmap(bitmaps, hostGeneration, image.id)
   val label = imageTileLabel(bitmap != null, reasons[image.id], image.missing, fetchImages)
-  if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = image.name)
-  else if (label.isNotEmpty()) Text(label)
+  if (bitmap != null) {
+    ConversationImage(bitmap, image.name, hostGeneration, image.id)
+  } else if (label.isNotEmpty()) Text(label)
 }
 
 fun findCachedBitmap(bitmaps: Map<String, Bitmap>, hostGeneration: Int, imageId: String): Bitmap? {
