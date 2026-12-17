@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,8 +92,7 @@ fun SettingsScreen(
   connectionName: String = "",
   nameFeedback: String = "",
   onConnection: (String) -> Unit = {},
-  onName: (String) -> Unit = {},
-  onSaveName: () -> Unit = {}
+  onName: (String) -> Unit = {}
 ) {
   val shownError = settingsErrorText(errorText, failureReason)
   Column(modifier = Modifier.fillMaxSize()) {
@@ -129,15 +127,12 @@ fun SettingsScreen(
           }
         }
       }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-          connectionName, onName, modifier = Modifier.weight(1f),
-          label = { Text("Connection name") },
-          placeholder = { Text("Optional") },
-          singleLine = true
-        )
-        TextButton(onClick = onSaveName) { Text("Save name") }
-      }
+      OutlinedTextField(
+        connectionName, onName, modifier = Modifier.fillMaxWidth(),
+        label = { Text("Connection name") },
+        placeholder = { Text("Optional") },
+        singleLine = true
+      )
       if (nameFeedback.isNotBlank()) Text(nameFeedback, style = MaterialTheme.typography.bodySmall)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         OutlinedTextField(

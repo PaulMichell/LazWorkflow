@@ -168,16 +168,12 @@ class MonitorSession internal constructor(
     pairing?.selected()?.let { monitorEndpoint(it.address, it.port) }
   }.getOrNull()
 
-  fun connectionName(host: String, port: Int) = pairing?.nameFor(host, port).orEmpty()
+  fun connectionSettings() = pairing?.settings().orEmpty()
 
-  fun connectionPin(host: String, port: Int) = pairing?.lookup(host, port)?.pin.orEmpty()
+  fun selectedProfile() = pairing?.selectedProfile()
 
-  fun saveConnectionName(host: String, port: Int, name: String) = checkNotNull(pairing).setName(host, port, name)
-
-  fun savedConnections() = pairing?.connections().orEmpty()
-
-  fun selectConnection(connection: computing.michell.monitor.net.SavedConnection) =
-    checkNotNull(pairing).select(connection)
+  fun saveSettings(settings: computing.michell.monitor.net.ConnectionSettings, select: Boolean) =
+    checkNotNull(pairing).saveSettings(settings, select)
 
   fun savedPin(): String = runCatching { pairing?.selected()?.pin.orEmpty() }.getOrDefault("")
 

@@ -365,8 +365,7 @@ private fun MonitorShell(model: MonitorViewModel) {
           connectionName = model.connectionName.collectAsState().value,
           nameFeedback = model.nameFeedback.collectAsState().value,
           onConnection = model::editConnection,
-          onName = model::changeConnectionName,
-          onSaveName = model::saveName
+          onName = model::changeConnectionName
         )
       }
     } else {

@@ -34,7 +34,15 @@ data class SavedConnection(val address: String, val port: Int, val name: String 
   val label: String get() = if (':' in address) "[$address]:$port" else "$address:$port"
 }
 
+/** Keep incomplete form values separate from the credentials of a verified endpoint. */
+data class ConnectionSettings(val id: String, val address: String, val port: String, val name: String, val pin: String) {
+  val endpoint get() = monitorEndpoint(address, port.trim().ifEmpty { MonitorLimits.ListenPort.toString() }.toIntOrNull() ?: 0)
+  val endpointId get() = endpoint?.let { SavedConnection(it.host, it.port).label }
+  val caption get() = name.trim().ifEmpty { address.trim().ifEmpty { "New connection" } }
+}
+
 internal interface PairingMap {
+  fun applySettings(fields: Map<String, String>) = update(fields)
   fun entries(): Map<String, *>
   fun get(key: String): String?
   fun update(values: Map<String, String>, remove: Set<String> = emptySet())
@@ -85,6 +93,41 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
     val host = path.substringAfter('/', "")
     if (host.isBlank() || port !in 1..65535) null else SavedConnection(host, port, nameFor(host, port))
   }.sortedWith(compareBy({ it.address }, { it.port }))
+
+  @Synchronized
+  fun saveSettings(settings: ConnectionSettings, select: Boolean = false) {
+    val fields = mutableMapOf<String, String>()
+    fun add(record: ConnectionSettings) {
+      val key = "settings/${record.id}/"
+      fields[key + "address"] = record.address
+      fields[key + "port"] = record.port
+      fields[key + KeyName] = record.name
+      fields[key + KeyPin] = record.pin
+    }
+    // Import legacy endpoints once. A later address edit must not resurrect the old pairing as a second row.
+    if (values.get(KeyProfiles) == null) {
+      settings().forEach(::add)
+      fields[KeyProfiles] = "1"
+    }
+    add(settings)
+    if (select) fields[KeyProfile] = settings.id
+    values.applySettings(fields)
+  }
+
+  @Synchronized
+  fun selectedProfile() = values.get(KeyProfile)
+
+  @Synchronized
+  fun settings(): List<ConnectionSettings> {
+    val entries = values.entries()
+    val edits = entries.keys.filter { it.startsWith("settings/") && it.endsWith("/address") }.map { key ->
+      val prefix = key.removeSuffix("address")
+      fun field(name: String) = (entries[prefix + name] as? String).orEmpty()
+      ConnectionSettings(prefix.removePrefix("settings/").dropLast(1), field("address"), field("port"), field(KeyName), field(KeyPin))
+    }
+    if (entries.containsKey(KeyProfiles)) return edits.sortedBy { it.id }
+    return connections().map { ConnectionSettings(it.label, it.address, it.port.toString(), it.name, lookup(it.address, it.port).pin) }
+  }
 
   @Synchronized
   fun nameFor(address: String, port: Int) = values.get(prefix(address, port) + KeyName).orEmpty()
@@ -143,6 +186,8 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
     private const val KeyInstallationId = "installation_id"
     private const val KeySelectedAddress = "selected_address"
     private const val KeySelectedPort = "selected_port"
+    private const val KeyProfiles = "profiles_imported"
+    private const val KeyProfile = "selected_profile"
     private const val KeyName = "name"
     private const val KeyPin = "pin"
     private const val KeyClientId = "client_id"
@@ -156,6 +201,12 @@ private class EncryptedPairingMap(context: Context) : PairingMap {
   private var preferences: SharedPreferences = encryptedPreferences(appContext)
 
   override fun entries() = preferences.all
+
+  override fun applySettings(fields: Map<String, String>) {
+    val editor = preferences.edit()
+    fields.forEach { (key, value) -> editor.putString(key, value) }
+    editor.apply()
+  }
 
   override fun get(key: String): String? {
     return try {

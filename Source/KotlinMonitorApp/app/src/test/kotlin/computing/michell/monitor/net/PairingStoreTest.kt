@@ -9,6 +9,30 @@ import org.junit.Test
 
 class PairingStoreTest {
   @Test
+  fun editsSurviveRestartWithoutMovingTokensOrDuplicatingEndpoints() {
+    val map = MemoryPairingMap()
+    val store = PairingStore(map)
+    val original = EndpointPairing("linux", 1, "pin", "client", "secret")
+    store.save(original)
+    store.save(original.copy(address = "windows", token = "other"))
+    val linux = store.settings().first { it.address == "linux" }
+    store.saveSettings(linux.copy(name = "Laptop"))
+    assertEquals("Laptop", PairingStore(map).settings().first { it.id == linux.id }.caption)
+    val unfinished = linux.copy(address = "office", port = "", pin = "abc", name = "")
+    store.saveSettings(unfinished)
+    assertEquals(unfinished, PairingStore(map).settings().first { it.id == linux.id })
+    assertEquals("office", unfinished.caption)
+    val edited = unfinished.copy(port = "1234")
+    store.saveSettings(edited, select = true)
+    val reopened = PairingStore(map)
+    assertEquals(linux.id, reopened.selectedProfile())
+    assertEquals(2, reopened.settings().size)
+    assertEquals(original, reopened.lookup("linux", 1))
+    assertEquals("", reopened.lookup("office", 1234).token)
+    assertEquals("other", reopened.lookup("windows", 1).token)
+  }
+
+  @Test
   fun namesSurviveCredentialRefreshAndCanBeClearedWithoutChangingSelection() {
     val map = MemoryPairingMap()
     val store = PairingStore(map)
