@@ -219,6 +219,7 @@ private fun MonitorShell(model: MonitorViewModel) {
   val link by model.link.collectAsState()
   val incidentRing by model.incidentRingText.collectAsState()
   val bitmaps by model.bitmaps.collectAsState()
+  val connections by model.connections.collectAsState()
   val address by model.pairAddress.collectAsState()
   val port by model.pairPort.collectAsState()
   val pairCode by model.pairCode.collectAsState()
@@ -372,6 +373,7 @@ private fun MonitorShell(model: MonitorViewModel) {
               windowInsets = WindowInsets(0, 0, 0, 0)
             ) {
               AppMenu(
+                connections, model::chooseConnection,
                 ui, shownFlyout, { menuFlyout = it }, dismissDrawer,
                 model::setMode, model::selectPlanPath, model::selectConversation,
                 model::setShowThinking, model::setShowTools

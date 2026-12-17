@@ -168,6 +168,11 @@ class MonitorSession internal constructor(
     pairing?.selected()?.let { monitorEndpoint(it.address, it.port) }
   }.getOrNull()
 
+  fun savedConnections() = pairing?.connections().orEmpty()
+
+  fun selectConnection(connection: computing.michell.monitor.net.SavedConnection) =
+    checkNotNull(pairing).select(connection)
+
   fun savedPin(): String = runCatching { pairing?.selected()?.pin.orEmpty() }.getOrDefault("")
 
   /** Unit tests call this. A radio change is not required. */
@@ -218,10 +223,16 @@ class MonitorSession internal constructor(
       if (request.expiredToken != null) pollingAllowed.first { it }
       var failures = 0
       while (true) {
-        when (val result = connectEndpoint(
+        val result = connectEndpoint(
           store, url.host, url.port, request.code, request.settingsPin, request.replacementPin,
           request.applyPin && failures == 0, request.expiredToken
-        ) { pins, presented -> MonitorHttp(pins, sockets, presented) }) {
+        ) { pins, presented -> MonitorHttp(pins, sockets, presented) }
+        // A blocking hello can finish after the user has switched desktops.
+        if (synchronized(publication) { attempt != publicationId }) {
+          if (result is ConnectResult.Ready) result.http.close()
+          return@launch
+        }
+        when (result) {
           is ConnectResult.Ready -> {
             feedbackState.value = ""
             capabilities = result.capabilities

@@ -113,6 +113,7 @@ fun conversationSelectedId(choices: List<ConversationChoice>, current: String): 
 }
 
 enum class MenuSectionKind {
+  Connection,
   Mode,
   Conversation,
   Plan
@@ -319,6 +320,7 @@ private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
   val historyEnabled = conversationRowsEnabled(ui.disconnected, ui.view.sending)
   val historyNote = if (ui.conversationsTruncated) OlderConversationsSentence else ""
   return when (slot.kind) {
+    MenuSectionKind.Connection -> error("Connections are local to the phone")
     MenuSectionKind.Mode -> MenuSectionModel(
       slot.kind, slot.command, slot.label, ModeChoices.map { MenuRow(it.first, modeCaption(it.first)) }, ui.view.mode, canSend
     )
@@ -334,8 +336,17 @@ private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
   }
 }
 
+const val AddConnection = "add"
+
+fun connectionSection(labels: List<String>, current: String) = MenuSectionModel(
+  MenuSectionKind.Connection, "connection", "Connection",
+  labels.map { MenuRow(it, it) } + MenuRow(AddConnection, "Add connection…"), current, true
+)
+
 @Composable
 fun AppMenu(
+  connections: MenuSectionModel,
+  onConnection: (String) -> Unit,
   ui: MonitorUi,
   openCommand: String?,
   onOpenCommand: (String?) -> Unit,
@@ -360,16 +371,19 @@ fun AppMenu(
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
     )
-    appMenuSections(ui).forEach { section ->
+    (listOf(connections) + appMenuSections(ui)).forEach { section ->
       MenuHeading(
         section,
         open = openCommand == section.command,
         onToggle = { onOpenCommand(menuFlyoutAfterTap(openCommand, section.command)) },
         onDismissFlyout = { onOpenCommand(null) },
         onClose = onClose,
-        onMode = onMode,
-        onPlan = onPlan,
-        onConversation = onConversation
+        onPick = when (section.kind) {
+          MenuSectionKind.Connection -> onConnection
+          MenuSectionKind.Mode -> onMode
+          MenuSectionKind.Plan -> onPlan
+          MenuSectionKind.Conversation -> onConversation
+        }
       )
     }
     // Display choices on this phone. Nothing is sent to the desktop, so they stay on during a running turn.
@@ -401,9 +415,7 @@ private fun MenuHeading(
   onToggle: () -> Unit,
   onDismissFlyout: () -> Unit,
   onClose: () -> Unit,
-  onMode: (String) -> Unit,
-  onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit
+  onPick: (String) -> Unit
 ) {
   val density = LocalDensity.current
   val host = LocalView.current
@@ -479,9 +491,7 @@ private fun MenuHeading(
           with(density) { maxHeightPx.toDp() },
           onDismissFlyout,
           onClose,
-          onMode,
-          onPlan,
-          onConversation
+          onPick
         )
       }
     }
@@ -495,9 +505,7 @@ private fun MenuFlyout(
   maxHeight: Dp,
   onDismissFlyout: () -> Unit,
   onClose: () -> Unit,
-  onMode: (String) -> Unit,
-  onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit
+  onPick: (String) -> Unit
 ) {
   val scroll = rememberScrollState()
   val density = LocalDensity.current
@@ -538,8 +546,8 @@ private fun MenuFlyout(
             val tap = menuTap(row.id, section.currentId, section.enabled) ?: return@MenuRowLine
             onDismissFlyout()
             onClose()
-            if (tap == MenuTap.CloseAndSend) {
-              sendMenuCommand(section.kind, row.id, onMode, onPlan, onConversation)
+            if (tap == MenuTap.CloseAndSend || section.kind == MenuSectionKind.Connection) {
+              onPick(row.id)
             }
           }
         }
@@ -577,21 +585,6 @@ private class MenuFlyoutPositionProvider(
       marginPx
     )
     return IntOffset(point.x, point.y)
-  }
-}
-
-/** Host refusals stay on the status banner. This does not open a dialog. */
-private fun sendMenuCommand(
-  kind: MenuSectionKind,
-  id: String,
-  onMode: (String) -> Unit,
-  onPlan: (String) -> Unit,
-  onConversation: (String) -> Unit
-) {
-  when (kind) {
-    MenuSectionKind.Mode -> onMode(id)
-    MenuSectionKind.Plan -> onPlan(id)
-    MenuSectionKind.Conversation -> onConversation(id)
   }
 }
 

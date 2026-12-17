@@ -30,7 +30,12 @@ fun interface PinSource {
   fun pinFor(host: String, port: Int): String
 }
 
+data class SavedConnection(val address: String, val port: Int) {
+  val label: String get() = if (':' in address) "[$address]:$port" else "$address:$port"
+}
+
 internal interface PairingMap {
+  fun entries(): Map<String, *>
   fun get(key: String): String?
   fun update(values: Map<String, String>, remove: Set<String> = emptySet())
 }
@@ -38,6 +43,7 @@ internal interface PairingMap {
 internal class MemoryPairingMap : PairingMap {
   val values = linkedMapOf<String, String>()
 
+  override fun entries() = values.toMap()
   override fun get(key: String): String? = values[key]
 
   override fun update(values: Map<String, String>, remove: Set<String>) {
@@ -67,6 +73,25 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
     val address = values.get(KeySelectedAddress).orEmpty()
     val port = values.get(KeySelectedPort)?.toIntOrNull() ?: MonitorLimits.ListenPort
     return lookup(address, port)
+  }
+
+  /** Discover existing pairings without a second index or exposing secrets to Compose. */
+  @Synchronized
+  fun connections(): List<SavedConnection> = values.entries().mapNotNull { (key, value) ->
+    if (!key.startsWith("endpoint/") || !key.endsWith("/$KeyClientId") || value !is String || value.isBlank())
+      return@mapNotNull null
+    val path = key.removePrefix("endpoint/").removeSuffix("/$KeyClientId")
+    val port = path.substringBefore('/').toIntOrNull() ?: return@mapNotNull null
+    val host = path.substringAfter('/', "")
+    if (host.isBlank() || port !in 1..65535) null else SavedConnection(host, port)
+  }.sortedWith(compareBy({ it.address }, { it.port }))
+
+  @Synchronized
+  fun select(connection: SavedConnection): String {
+    val record = lookup(connection.address, connection.port)
+    require(record.clientId.isNotBlank())
+    values.update(selection(record))
+    return record.pin
   }
 
   @Synchronized
@@ -118,6 +143,8 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
 private class EncryptedPairingMap(context: Context) : PairingMap {
   private val appContext = context.applicationContext
   private var preferences: SharedPreferences = encryptedPreferences(appContext)
+
+  override fun entries() = preferences.all
 
   override fun get(key: String): String? {
     return try {

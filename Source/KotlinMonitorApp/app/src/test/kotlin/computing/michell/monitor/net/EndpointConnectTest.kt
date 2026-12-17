@@ -163,6 +163,7 @@ private const val ValidPulse =
 private class FailingTokenMap : PairingMap {
   private val memory = MemoryPairingMap()
 
+  override fun entries() = memory.entries()
   override fun get(key: String): String? = memory.get(key)
 
   override fun update(values: Map<String, String>, remove: Set<String>) {

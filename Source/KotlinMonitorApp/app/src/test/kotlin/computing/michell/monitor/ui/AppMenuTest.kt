@@ -15,6 +15,16 @@ import org.junit.Test
 
 class AppMenuTest {
   @Test
+  fun connectionChoicesStayAvailableWithoutHostCapabilities() {
+    val section = connectionSection(listOf("linux:1", "windows:2"), "windows:2")
+    assertTrue(section.enabled)
+    assertEquals("Connection", section.label)
+    assertEquals("windows:2", menuCurrentCaption(section))
+    assertEquals(listOf("linux:1", "windows:2", AddConnection), section.rows.map { it.id })
+    assertEquals(AddConnection, connectionSection(emptyList(), "").rows.single().id)
+  }
+
+  @Test
   fun menuChoicesWaitForAnEmptyConversationAndALiveLink() {
     val empty = sample()
     assertTrue(menuListStillEmpty(empty))
