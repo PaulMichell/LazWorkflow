@@ -9,6 +9,28 @@ import org.junit.Test
 
 class PairingStoreTest {
   @Test
+  fun namesSurviveCredentialRefreshAndCanBeClearedWithoutChangingSelection() {
+    val map = MemoryPairingMap()
+    val store = PairingStore(map)
+    val laptop = EndpointPairing("linux", 1, "pin", "client", "secret")
+    val other = laptop.copy(port = 2)
+    store.save(laptop)
+    store.setName("linux", 1, " Laptop ")
+    store.save(laptop.copy(token = "renewed"))
+    store.save(other)
+    assertEquals(listOf("Laptop", ""), PairingStore(map).connections().map { it.name })
+    store.setName("linux", 1, "Work")
+    assertEquals("Work", store.nameFor("linux", 1))
+    store.setName("linux", 1, "  ")
+    assertEquals("", store.nameFor("linux", 1))
+    assertEquals(other, store.selected())
+    assertEquals("renewed", store.lookup("linux", 1).token)
+    store.setName("linux", 1, "Work")
+    store.forget("linux", 1)
+    assertEquals("", store.nameFor("linux", 1))
+  }
+
+  @Test
   fun selectingAnExistingEndpointPreservesBothPairingsAcrossRestart() {
     val map = MemoryPairingMap()
     val store = PairingStore(map)

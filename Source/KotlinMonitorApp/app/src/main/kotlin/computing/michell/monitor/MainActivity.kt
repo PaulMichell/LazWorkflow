@@ -360,7 +360,13 @@ private fun MonitorShell(model: MonitorViewModel) {
           onCancelPairing = model::cancelPairing,
           onConfirmCertificate = model::confirmPairCertificate,
           lagOverlay = lagOverlay,
-          onLagOverlay = model::setLagOverlay
+          onLagOverlay = model::setLagOverlay,
+          connections = connections.rows,
+          connectionName = model.connectionName.collectAsState().value,
+          nameFeedback = model.nameFeedback.collectAsState().value,
+          onConnection = model::editConnection,
+          onName = model::changeConnectionName,
+          onSaveName = model::saveName
         )
       }
     } else {

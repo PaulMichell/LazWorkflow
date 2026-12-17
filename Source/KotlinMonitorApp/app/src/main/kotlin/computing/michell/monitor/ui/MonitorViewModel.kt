@@ -80,6 +80,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val pairingFeedback = session.feedback
   val pairingCertificate = session.certificate
   val pairCode = MutableStateFlow("")
+  val connectionName = MutableStateFlow(savedEndpoint?.let { session.connectionName(it.host, it.port) }.orEmpty())
+  val nameFeedback = MutableStateFlow("")
   val pairPin = MutableStateFlow(session.savedPin())
   val conversationCapText = MutableStateFlow(prompts.conversationCapText())
   val imageBudgetText = MutableStateFlow(prompts.imageBudgetText())
@@ -121,6 +123,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
     viewModelScope.launch(Dispatchers.IO) {
       session.link.distinctUntilChanged { previous, next -> previous::class == next::class }.collect { state ->
+        if (state is LinkState.Connected && uiState.value.settingsOpen) requestMenuChoices(true)
         if (tabState.value == AppTab.Plan) session.planOpen(state is LinkState.Connected)
         publish()
       }
@@ -151,7 +154,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   fun enterForeground() {
     appVisible = true
     session.foreground()
-    if (wakeShouldReconnect(session.link.value, session.connecting.value)) {
+    if (restoreOnBack == null && wakeShouldReconnect(session.link.value, session.connecting.value)) {
       session.connect(pairAddress.value, savedMonitorPort(pairPort.value))
     }
     MonitorWatchService.stop(getApplication())
@@ -201,11 +204,12 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       connections.value = withContext(Dispatchers.IO) {
         runCatching {
-          val labels = session.savedConnections().map { it.label }
+          val saved = session.savedConnections()
+          val names = saved.associate { it.label to it.name.ifBlank { it.address } }
           val current = session.savedEndpoint()?.let {
             computing.michell.monitor.net.SavedConnection(it.host, it.port).label
           }.orEmpty()
-          connectionSection(labels, current)
+          connectionSection(names.keys.toList(), current, names)
         }.getOrElse {
           holdNotice.value = "Could not read saved connections."
           connectionSection(emptyList(), "")
@@ -220,6 +224,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       changePairAddress("")
       pairPort.value = computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()
       pairPin.value = ""
+      changeConnectionName("")
       showSettings()
       return
     }
@@ -238,6 +243,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       pairAddress.value = connection.address
       pairPort.value = connection.port.toString()
       pairPin.value = pin
+      changeConnectionName(connection.name)
+      loadedName = true
       pairCode.value = ""
       if (id == connections.value.currentId && session.link.value is LinkState.Connected) return@launch
       pendingMode = ""
@@ -251,7 +258,62 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  private var loadedName = savedEndpoint != null
+
+  fun changeConnectionName(value: String) {
+    loadedName = false
+    connectionName.value = value
+    nameFeedback.value = ""
+  }
+
+  fun editConnection(id: String) {
+    if (id == AddConnection) return chooseConnection(id)
+    val record = runCatching { session.savedConnections().first { it.label == id } }.getOrNull()
+    if (record == null) {
+      nameFeedback.value = "Could not load the saved connection."
+      return
+    }
+    restoreOnBack = connections.value.currentId.takeIf { it.isNotEmpty() }
+    changePairAddress(record.address)
+    pairPort.value = record.port.toString()
+    pairPin.value = session.connectionPin(record.address, record.port)
+    changeConnectionName(record.name)
+    loadedName = true
+  }
+
+  fun saveName() {
+    val port = savedMonitorPort(pairPort.value)
+    if (pairPort.value.isNotBlank() && pairPort.value.trim().toIntOrNull() != port) {
+      nameFeedback.value = "Enter a valid port."
+      return
+    }
+    val url = computing.michell.monitor.net.monitorEndpoint(pairAddress.value, port)
+    if (url == null || connections.value.rows.none {
+        it.id == computing.michell.monitor.net.SavedConnection(url.host, url.port).label
+      }) {
+      nameFeedback.value = "Use Connect to save a new connection."
+      return
+    }
+    if (storeName(url.host, url.port)) {
+      nameFeedback.value = "Name saved."
+      requestMenuChoices(false)
+    }
+  }
+
+  private fun storeName(host: String, port: Int): Boolean {
+    return try {
+      session.saveConnectionName(host, port, connectionName.value)
+      loadedName = true
+      true
+    } catch (error: Exception) {
+      nameFeedback.value = "Could not save the connection name."
+      false
+    }
+  }
+
   fun showSettings() {
+    requestMenuChoices(false)
+    nameFeedback.value = ""
     uiState.update { it.copy(settingsOpen = true) }
   }
 
@@ -278,15 +340,30 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     cacheBackToList.value = true
   }
 
+  private fun refreshEndpointName() {
+    val url = computing.michell.monitor.net.monitorEndpoint(pairAddress.value, savedMonitorPort(pairPort.value))
+    val saved = url?.let { computing.michell.monitor.net.SavedConnection(it.host, it.port) }
+    if (saved != null && connections.value.rows.any { it.id == saved.label }) {
+      changeConnectionName(session.connectionName(saved.address, saved.port))
+      loadedName = true
+      pairPin.value = session.connectionPin(saved.address, saved.port)
+    } else {
+      if (loadedName) changeConnectionName("")
+      pairPin.value = ""
+    }
+  }
+
   fun changePairAddress(value: String) {
     session.clearConnectionInput()
     pairAddress.value = value
+    refreshEndpointName()
     pairCode.value = ""
   }
 
   fun changePairPort(value: String) {
     session.clearConnectionInput()
     pairPort.value = value
+    refreshEndpointName()
     pairCode.value = ""
   }
 
@@ -315,6 +392,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     val port = pairPort.value.trim().ifEmpty {
       computing.michell.monitor.ui.model.MonitorLimits.ListenPort.toString()
     }.toIntOrNull() ?: 0
+    val url = computing.michell.monitor.net.monitorEndpoint(pairAddress.value, port)
+    if (url != null && !storeName(url.host, url.port)) return
     restoreOnBack = null
     session.connect(pairAddress.value, port, pairCode.value.trim(), confirmedPin, pairPin.value.trim(), true)
     pairCode.value = ""

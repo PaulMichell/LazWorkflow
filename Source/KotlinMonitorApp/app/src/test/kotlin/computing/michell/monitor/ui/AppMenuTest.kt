@@ -15,6 +15,17 @@ import org.junit.Test
 
 class AppMenuTest {
   @Test
+  fun connectionNamesOnlyChangeCaptions() {
+    val ids = listOf("linux:1", "windows:2", "10.0.0.4:3")
+    val named = connectionSection(ids, ids.first(), mapOf(ids.first() to "Laptop"))
+    assertEquals("Laptop", menuCurrentCaption(named))
+    assertEquals(ids.last(), named.rows[2].caption)
+    val duplicate = connectionSection(ids, ids.first(), ids.associateWith { "Work" })
+    assertEquals(ids, duplicate.rows.take(3).map { it.id })
+    assertEquals("Work (linux:1)", menuCurrentCaption(duplicate))
+  }
+
+  @Test
   fun connectionChoicesStayAvailableWithoutHostCapabilities() {
     val section = connectionSection(listOf("linux:1", "windows:2"), "windows:2")
     assertTrue(section.enabled)

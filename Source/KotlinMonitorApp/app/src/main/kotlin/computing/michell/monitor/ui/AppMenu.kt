@@ -338,9 +338,13 @@ private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
 
 const val AddConnection = "add"
 
-fun connectionSection(labels: List<String>, current: String) = MenuSectionModel(
+fun connectionSection(labels: List<String>, current: String, names: Map<String, String> = emptyMap()) = MenuSectionModel(
   MenuSectionKind.Connection, "connection", "Connection",
-  labels.map { MenuRow(it, it) } + MenuRow(AddConnection, "Add connection…"), current, true
+  labels.map { id ->
+    val caption = names[id].orEmpty().ifBlank { id }
+    val duplicate = labels.any { it != id && names[it].orEmpty().ifBlank { it } == caption }
+    MenuRow(id, if (duplicate && caption != id) "$caption ($id)" else caption)
+  } + MenuRow(AddConnection, "Add connection…"), current, true
 )
 
 @Composable

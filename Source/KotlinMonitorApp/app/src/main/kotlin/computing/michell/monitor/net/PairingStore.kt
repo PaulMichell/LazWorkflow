@@ -30,7 +30,7 @@ fun interface PinSource {
   fun pinFor(host: String, port: Int): String
 }
 
-data class SavedConnection(val address: String, val port: Int) {
+data class SavedConnection(val address: String, val port: Int, val name: String = "") {
   val label: String get() = if (':' in address) "[$address]:$port" else "$address:$port"
 }
 
@@ -83,8 +83,18 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
     val path = key.removePrefix("endpoint/").removeSuffix("/$KeyClientId")
     val port = path.substringBefore('/').toIntOrNull() ?: return@mapNotNull null
     val host = path.substringAfter('/', "")
-    if (host.isBlank() || port !in 1..65535) null else SavedConnection(host, port)
+    if (host.isBlank() || port !in 1..65535) null else SavedConnection(host, port, nameFor(host, port))
   }.sortedWith(compareBy({ it.address }, { it.port }))
+
+  @Synchronized
+  fun nameFor(address: String, port: Int) = values.get(prefix(address, port) + KeyName).orEmpty()
+
+  @Synchronized
+  fun setName(address: String, port: Int, name: String) {
+    val key = prefix(address, port) + KeyName
+    if (name.isBlank()) values.update(emptyMap(), setOf(key))
+    else values.update(mapOf(key to name.trim()))
+  }
 
   @Synchronized
   fun select(connection: SavedConnection): String {
@@ -110,7 +120,7 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
 
   @Synchronized
   fun forget(address: String, port: Int) {
-    values.update(emptyMap(), fields(EndpointPairing(address.trim(), port)).keys)
+    values.update(emptyMap(), fields(EndpointPairing(address.trim(), port)).keys + (prefix(address.trim(), port) + KeyName))
   }
 
   override fun pinFor(host: String, port: Int): String = lookup(host, port).pin
@@ -133,6 +143,7 @@ class PairingStore internal constructor(private val values: PairingMap) : PinSou
     private const val KeyInstallationId = "installation_id"
     private const val KeySelectedAddress = "selected_address"
     private const val KeySelectedPort = "selected_port"
+    private const val KeyName = "name"
     private const val KeyPin = "pin"
     private const val KeyClientId = "client_id"
     private const val KeyToken = "token"

@@ -21,6 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,7 +88,13 @@ fun SettingsScreen(
   onCancelPairing: () -> Unit = {},
   onConfirmCertificate: () -> Unit = {},
   lagOverlay: Boolean = false,
-  onLagOverlay: (Boolean) -> Unit = {}
+  onLagOverlay: (Boolean) -> Unit = {},
+  connections: List<MenuRow> = emptyList(),
+  connectionName: String = "",
+  nameFeedback: String = "",
+  onConnection: (String) -> Unit = {},
+  onName: (String) -> Unit = {},
+  onSaveName: () -> Unit = {}
 ) {
   val shownError = settingsErrorText(errorText, failureReason)
   Column(modifier = Modifier.fillMaxSize()) {
@@ -98,6 +112,33 @@ fun SettingsScreen(
         !pairingActive && phase == LinkPhase.Live && !disconnected
       )
       Text("Connection", style = MaterialTheme.typography.titleMedium)
+      var expanded by remember { mutableStateOf(false) }
+      Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+          Text("Saved connections ▾")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+          connections.forEach { row ->
+            DropdownMenuItem(
+              text = { Text(row.caption) },
+              onClick = {
+                expanded = false
+                onConnection(row.id)
+              }
+            )
+          }
+        }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+          connectionName, onName, modifier = Modifier.weight(1f),
+          label = { Text("Connection name") },
+          placeholder = { Text("Optional") },
+          singleLine = true
+        )
+        TextButton(onClick = onSaveName) { Text("Save name") }
+      }
+      if (nameFeedback.isNotBlank()) Text(nameFeedback, style = MaterialTheme.typography.bodySmall)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         OutlinedTextField(
           address,
@@ -271,4 +312,3 @@ private fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> U
     Switch(checked = checked, onCheckedChange = null)
   }
 }
-
