@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -97,7 +98,10 @@ import computing.michell.monitor.ui.menuFlyoutConsumesBack
 import computing.michell.monitor.ui.ApprovalSheet
 import computing.michell.monitor.ui.SaveQuestionDialog
 import computing.michell.monitor.ui.CachedListDialog
+import computing.michell.monitor.ui.ConversationImagePreviewHost
 import computing.michell.monitor.ui.ConversationScreen
+import computing.michell.monitor.ui.LocalOpenImagePreview
+import computing.michell.monitor.ui.findCachedBitmap
 import computing.michell.monitor.ui.menuCurrentCaption
 import computing.michell.monitor.ui.MainTabs
 import computing.michell.monitor.ui.MonitorViewModel
@@ -246,6 +250,12 @@ private fun MonitorShell(model: MonitorViewModel) {
       model.holdNotice.compareAndSet(holdNotice, "")
     }
   }
+  val imagePreview by model.imagePreview.collectAsState()
+  ConversationImagePreviewHost(
+    imagePreview,
+    imagePreview?.let { findCachedBitmap(bitmaps, ui.hostGeneration, it.id) },
+    model::closeImagePreview
+  )
   val offerNewPrompt by model.offerNewPrompt.collectAsState()
   if (offerNewPrompt) {
     AlertDialog(
@@ -438,14 +448,16 @@ private fun MonitorShell(model: MonitorViewModel) {
                           }
                         )
                     ) {
-                      ConversationScreen(
-                        ui, link.phase, bitmaps, model::changePrompt, model::sendOrSteer, model::stop, model::newConversation,
-                        model::noteReading, model::noteViewWidth,
-                        dictation, model::toggleDictationOn, model::toggleDictationOff,
-                        permissionRequest, model::dictationPermission, model::consumeDictationPermissionRequest,
-                        model::retryUndelivered, stored, model::editPending, model::deletePending,
-                        menuCurrentCaption(connections).ifBlank { address }
-                      )
+                      CompositionLocalProvider(LocalOpenImagePreview provides model::openImagePreview) {
+                        ConversationScreen(
+                          ui, link.phase, bitmaps, model::changePrompt, model::sendOrSteer, model::stop, model::newConversation,
+                          model::noteReading, model::noteViewWidth,
+                          dictation, model::toggleDictationOn, model::toggleDictationOff,
+                          permissionRequest, model::dictationPermission, model::consumeDictationPermissionRequest,
+                          model::retryUndelivered, stored, model::editPending, model::deletePending,
+                          menuCurrentCaption(connections).ifBlank { address }
+                        )
+                      }
                     }
                     AppTab.Plan -> PlanScreen(
                       ui, model::selectPlan, model::runPlan, model::stopPlan, model::newPlan,

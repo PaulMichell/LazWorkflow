@@ -95,6 +95,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
   val imageBudgetText = MutableStateFlow(prompts.imageBudgetText())
   /** Developer lag overlay. Kept out of [MonitorUi], so the projection never has to carry it. */
   val lagOverlay = MutableStateFlow(prompts.lagOverlay())
+  /** Kept here so a configuration-change dismiss can lay the same preview out again. */
+  val imagePreview = MutableStateFlow<OpenImagePreview?>(null)
   val holdNotice = MutableStateFlow("")
   val cacheListOpen = MutableStateFlow(false)
   val storedBoard = MutableStateFlow<BoardContent?>(null)
@@ -301,6 +303,15 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
       nameFeedback.value = "Could not save connection settings."
       false
     }
+  }
+
+  fun openImagePreview(id: String, name: String) {
+    if (id.isEmpty()) return
+    imagePreview.value = OpenImagePreview(id, name)
+  }
+
+  fun closeImagePreview() {
+    imagePreview.value = null
   }
 
   fun showSettings() {

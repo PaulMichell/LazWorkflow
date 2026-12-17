@@ -1,8 +1,16 @@
 package computing.michell.monitor.ui
 
-/* Full-screen preview of a cached conversation image (c) 2026 Michell Computing. */
+/* Full-screen preview of a cached conversation image (c) 2026 Michell Computing.
 
+   Rotation is handled by the activity, so the preview stays up. The dialog
+   window is fitted to the new screen, and a dismiss during a configuration
+   change is not a close. */
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.view.WindowManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,34 +28,78 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+
+data class OpenImagePreview(val id: String, val name: String)
+
+/** Screen frame the preview fits. A change means the window must be laid out again. */
+data class PreviewFrame(val orientation: Int, val widthDp: Int, val heightDp: Int)
+
+/** Long press opens the hosted preview. The default does nothing until the shell provides one. */
+internal val LocalOpenImagePreview = staticCompositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
+
+/** A configuration change dismisses the dialog window. The preview stays and lays out again. */
+fun imagePreviewSurvivesDismiss(changingConfigurations: Boolean): Boolean = changingConfigurations
 
 @Composable
 internal fun ConversationImage(bitmap: Bitmap, name: String, hostGeneration: Int, imageId: String) {
-  var open by remember(hostGeneration, imageId) { mutableStateOf(false) }
+  val openPreview = LocalOpenImagePreview.current
   Image(
     bitmap.asImageBitmap(), contentDescription = name,
     modifier = Modifier.pointerInput(hostGeneration, imageId) {
-      detectTapGestures(onLongPress = { open = true })
-    }.semantics { onLongClick("Preview image") { open = true; true } }
+      detectTapGestures(onLongPress = { openPreview(imageId, name) })
+    }.semantics { onLongClick("Preview image") { openPreview(imageId, name); true } }
   )
-  if (open) {
-    Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-      ImagePreview(bitmap, name) { open = false }
+}
+
+@Composable
+internal fun ConversationImagePreviewHost(preview: OpenImagePreview?, bitmap: Bitmap?, onDismiss: () -> Unit) {
+  if (preview == null) return
+  val context = LocalContext.current
+  // Read the activity configuration. The dialog's own view may not be told it changed.
+  val configuration = LocalConfiguration.current
+  val frame = PreviewFrame(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp)
+  Dialog(
+    onDismissRequest = {
+      if (!imagePreviewSurvivesDismiss(activityChangingConfigurations(context))) onDismiss()
+    },
+    properties = DialogProperties(usePlatformDefaultWidth = false)
+  ) {
+    RefitPreviewWindow(frame)
+    if (bitmap != null) ImagePreview(bitmap, preview.name, frame, onDismiss)
+    else {
+      Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+        Button(onClick = onDismiss) { Text("Close") }
+      }
     }
   }
 }
 
 @Composable
-private fun ImagePreview(bitmap: Bitmap, name: String, onClose: () -> Unit) {
+private fun RefitPreviewWindow(frame: PreviewFrame) {
+  val view = LocalView.current
+  LaunchedEffect(frame) {
+    val window = ((view as? DialogWindowProvider) ?: (view.parent as? DialogWindowProvider))?.window ?: return@LaunchedEffect
+    window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+    view.requestLayout()
+  }
+}
+
+@Composable
+private fun ImagePreview(bitmap: Bitmap, name: String, frame: PreviewFrame, onClose: () -> Unit) {
+  // A new orientation changes the window. Fit again instead of keeping the old pan.
   var viewport by remember { mutableStateOf(IntSize.Zero) }
-  var scale by remember(bitmap, viewport) { mutableFloatStateOf(1f) }
-  var offset by remember(bitmap, viewport) { mutableStateOf(Offset.Zero) }
+  var scale by remember(bitmap, viewport, frame) { mutableFloatStateOf(1f) }
+  var offset by remember(bitmap, viewport, frame) { mutableStateOf(Offset.Zero) }
 
   fun transform(factor: Float, pan: Offset = Offset.Zero, focus: Offset = Offset.Zero) {
     val next = (scale * factor).coerceIn(1f, 8f)
@@ -87,4 +139,13 @@ private fun ImagePreview(bitmap: Bitmap, name: String, onClose: () -> Unit) {
       Button(onClick = onClose) { Text("Close") }
     }
   }
+}
+
+private fun activityChangingConfigurations(context: Context): Boolean {
+  var current = context
+  while (current is ContextWrapper) {
+    if (current is Activity) return current.isChangingConfigurations
+    current = current.baseContext
+  }
+  return false
 }
