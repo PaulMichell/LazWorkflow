@@ -4972,7 +4972,7 @@ End;
 
 Procedure TProjectAssistantForm.FinishAssistantReply(Const ErrorText: String);
 Var
-  ResolvedError, TraceNote, Settlement, AskedNote: String;
+  ResolvedError, TraceNote, Settlement, AskedNote, LimitNote: String;
   WorkedMs: Integer;
   Truncated, ToolRoundCap, HadTools: Boolean;
   FinishFacts: TAssistantTurnFinishFacts;
@@ -5031,6 +5031,14 @@ Begin
         TraceNote := TraceNote + LineEnding + LineEnding + AskedNote
       Else
         TraceNote := AskedNote;
+    End;
+  LimitNote := AssistantModelOutputLimitNote(Truncated);
+  If LimitNote <> '' Then
+    Begin
+      If TraceNote <> '' Then
+        TraceNote := TraceNote + LineEnding + LineEnding + LimitNote
+      Else
+        TraceNote := LimitNote;
     End;
   If TraceNote <> '' Then
     FDisplaySystemNote := TraceNote;

@@ -108,6 +108,8 @@ Function AssistantInspectionStalled(Const Streak: TAssistantInspectionStreak): B
 Function AssistantNoteInspectionCall(Var Streak: TAssistantInspectionStreak; Const ToolName, Arguments: String): TAssistantInspectionDecision;
 Function AssistantInspectionStopText: String;
 Function AssistantTurnFinishRemains(Reason: TAssistantTurnFinishReason; Const ItemTitle: String): String;
+{ Shown when the provider cut the reply. Truncated is finish_reason length or response.incomplete. }
+Function AssistantModelOutputLimitNote(Truncated: Boolean): String;
 
 Type
   { One tool or subagent the summary may name. Detail is optional and may be long; it is shortened. }
@@ -285,6 +287,14 @@ Begin
   Result := 'Resume from the last tool results. Do not stop until the task is done or a real block is written. ' +
     'Do not repeat a tool call whose result is already in the history. Do not read a tool''s source to learn its schema. ' +
     'Call the tool. If the remaining work is a Git commit, call run_git; do not open AssistantGit.pas.';
+End;
+
+Function AssistantModelOutputLimitNote(Truncated: Boolean): String;
+Begin
+  If Truncated Then
+    Result := 'The model output limit was reached, so this reply stopped early.'
+  Else
+    Result := '';
 End;
 
 Function StoppedPhrase(Reason: TAssistantTurnFinishReason; Const ItemTitle: String): String;
