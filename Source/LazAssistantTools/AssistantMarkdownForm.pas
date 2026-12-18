@@ -374,6 +374,9 @@ End;
 
 Procedure TAssistantMarkdownForm.FormCreate(Sender: TObject);
 Begin
+  { Long source lines wrap in the window. Vertical bar only, same as preview. }
+  SourceMemo.WordWrap := True;
+  SourceMemo.ScrollBars := ssAutoVertical;
   EnsurePreview;
   ApplyViewMode;
   UpdateCaption;

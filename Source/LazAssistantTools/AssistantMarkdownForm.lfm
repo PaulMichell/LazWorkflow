@@ -131,7 +131,7 @@ object AssistantMarkdownForm: TAssistantMarkdownForm
       ScrollBars = ssAutoVertical
       TabOrder = 0
       Visible = False
-      WordWrap = False
+      WordWrap = True
       OnChange = SourceMemoChange
     end
     object PreviewHost: TPanel
