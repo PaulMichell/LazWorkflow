@@ -39,8 +39,9 @@ Type
 
   TAssistantCapabilitySet = Array[TAssistantCapability] Of TAssistantSupport;
 
-  { How a registered engine becomes connected. erNone is not a turn engine. }
-  TAssistantEngineReady = (erNone, erSignedIn, erRuntimeAndModel);
+  { How a registered engine becomes connected. erNone is not a turn engine.
+    erModel is a saved endpoint whose chat model is set. The key is checked when the turn starts. }
+  TAssistantEngineReady = (erNone, erSignedIn, erRuntimeAndModel, erModel);
 
   { How a turn keeps earlier messages. A backend sets this when it registers.
     Message history is the service array. It is not a session id. }
@@ -346,6 +347,7 @@ Begin
   Case Info.ReadyKind Of
     erSignedIn: Result := SignedIn;
     erRuntimeAndModel: Result := (Trim(RuntimePath) <> '') And (Trim(Model) <> '');
+    erModel: Result := Trim(Model) <> '';
   Else
     Result := False;
   End;

@@ -460,19 +460,48 @@ Begin
   Result := Result + '}';
 End;
 
+{ Consecutive function calls are one assistant message. A single call keeps the previous JSON. }
+Function NextChatCompletionsMessage(Const Items: TSamplerInputItemArray; Var Index: Integer; Const ProjectRoot: String): String;
+Var
+  Calls, Content: String;
+Begin
+  Result := '';
+  If (Index < 0) Or (Index > High(Items)) Then
+    Exit;
+  If Items[Index].Kind <> sikFunctionCall Then
+    Begin
+      Result := ItemToChatCompletionsJson(Items[Index], ProjectRoot);
+      Inc(Index);
+      Exit;
+    End;
+  Content := Items[Index].Content;
+  Calls := '';
+  While (Index <= High(Items)) And (Items[Index].Kind = sikFunctionCall) Do
+    Begin
+      If Calls <> '' Then
+        Calls := Calls + ',';
+      Calls := Calls + '{"id":"' + JsonEscapeText(Items[Index].CallId) +
+        '","type":"function","function":{"name":"' + JsonEscapeText(Items[Index].FunctionName) +
+        '","arguments":"' + JsonEscapeText(Items[Index].Arguments) + '"}}';
+      Inc(Index);
+    End;
+  Result := '{"role":"assistant","content":"' + JsonEscapeText(Content) + '","tool_calls":[' + Calls + ']}';
+End;
+
 Function BuildChatCompletionsRequestJson(Const Items: TSamplerInputItemArray;
   Const Options: TSamplerRequestOptions): String;
 Var
   Parts: Array Of String;
-  I, Count: Integer;
+  Index, Count: Integer;
   { Messages stay in caller order. Tools follow them. Do not reshuffle that for an unchanged configuration. }
   Effort, Mode: String;
 Begin
   SetLength(Parts, Length(Items));
   Count := 0;
-  For I := 0 To High(Items) Do
+  Index := 0;
+  While Index <= High(Items) Do
     Begin
-      Parts[Count] := ItemToChatCompletionsJson(Items[I], Options.ProjectRoot);
+      Parts[Count] := NextChatCompletionsMessage(Items, Index, Options.ProjectRoot);
       If Parts[Count] <> '' Then
         Inc(Count);
     End;

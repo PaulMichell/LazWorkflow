@@ -2,10 +2,8 @@ Program AssistantCapabilityTest;
 
 { Checks the turn-backend capability registry against today's matrix (c) 2026 Michell Computing.
 
-  Lookup by grok, codex, and claude returns a set. openai-compatible is registered for the image adapter
-  and the usage query only. Context compaction for that id is Absent: the old flag was true, and there is
-  no history array to compact. Item 8.1 goldens do not mention that flag, so they are unchanged.
-  No send path is called. }
+  Lookup by grok, codex, claude, and openai-compatible returns a set. Context compaction for the
+  compatible id stays Absent. No send path is called. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -75,7 +73,12 @@ Begin
     End
   Else If BackendId = 'openai-compatible' Then
     Begin
+      Result[acHarnessPrompt] := asNative;
+      Result[acSkillsAndAgents] := asNative;
+      Result[acTodoWrite] := asNative;
       Result[acImageOutput] := asNative;
+      Result[acPhoneApproval] := asNative;
+      Result[acEventsJSONL] := asNative;
       Result[acAccountUsage] := asNative;
     End;
 End;
@@ -116,7 +119,7 @@ Begin
   Check(BackendId + ' continuity', Info.Continuity = ExpectContinuity(BackendId));
   Check(BackendId + ' continuity query', AssistantBackendContinuity(BackendId) = ExpectContinuity(BackendId));
   Check(BackendId + ' effort footer query', AssistantShowsEffort(BackendId) = ExpectShowsEffort(BackendId));
-  If (BackendId = 'grok') Or (BackendId = 'codex') Or (BackendId = 'claude') Then
+  If (BackendId = 'grok') Or (BackendId = 'codex') Or (BackendId = 'claude') Or (BackendId = 'openai-compatible') Then
     Check(BackendId + ' has a turn engine', Info.ReadyKind <> erNone)
   Else
     Check(BackendId + ' has no turn engine', Info.ReadyKind = erNone);
@@ -147,7 +150,8 @@ Begin
   Check('codex without a runtime cannot send', Not AssistantTurnEngineReady('codex', '', 'gpt-5', True));
   Check('claude with a runtime can send', AssistantTurnEngineReady('claude', 'claude', 'opus', False));
   Check('claude without a model cannot send', Not AssistantTurnEngineReady('claude', 'claude', '', True));
-  Check('openai-compatible cannot send', Not AssistantTurnEngineReady('openai-compatible', '', 'gpt-4o', True));
+  Check('openai-compatible with a model can send', AssistantTurnEngineReady('openai-compatible', '', 'gpt-4o', False));
+  Check('openai-compatible without a model cannot send', Not AssistantTurnEngineReady('openai-compatible', '', '  ', True));
   Check('no selection cannot send', Not AssistantTurnEngineReady('', '', '', True));
   Check('unknown backend cannot send', Not AssistantTurnEngineReady('mystery', 'runtime', 'model', True));
   Check('openai-compatible sentence', AssistantTurnUnavailableSentence('openai-compatible') =

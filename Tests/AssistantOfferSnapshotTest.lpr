@@ -5,7 +5,7 @@ Program AssistantOfferSnapshotTest;
   Plan item 8.1. For Grok, ChatGPT and Claude, and for each conversation mode, the names actually
   offered and the system or developer text actually attached are compared with Tests/Fixtures/Grok,
   Tests/Fixtures/ChatGPT and Tests/Fixtures/Claude. A catalogue or prompt change fails until that
-  file is updated on purpose. OpenAI-compatible has no turn, so it has no snapshot.
+  file is updated on purpose. OpenAI-compatible is not in these goldens.
 
   The fixture project is empty of a saved profile, so image output is off. One skill is tagged for
   every mode, and AGENTS.md is one fixed line. OS, project root and compiler lines are replaced

@@ -125,10 +125,17 @@ Begin
   Recorder := TRecorder.Create;
   Sink := Recorder;
   Gateway := Recorder;
-  Check(FindAssistantBackend('openai-compatible', Info) And Not HasAssistantTurnFactory(Info.Id), 'compatible remains noninteractive');
+  Check(FindAssistantBackend('openai-compatible', Info) And (Info.ReadyKind = erModel) And Not HasAssistantTurnFactory(Info.Id),
+    'compatible factory is linked by its turn unit');
+  Info := Default(TAssistantBackendInfo);
+  Info.Id := 'noninteractive-test';
+  Info.DisplayName := 'Noninteractive';
+  Info.ReadyKind := erNone;
+  Info.Support := AbsentCapabilitySet;
+  RegisterAssistantBackend(Info);
   Rejected := False;
   Try
-    RegisterAssistantTurnFactory('openai-compatible', TFakeBackend);
+    RegisterAssistantTurnFactory('noninteractive-test', TFakeBackend);
   Except
     On E: EAssistantTurnUnavailable Do Rejected := True;
   End;

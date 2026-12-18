@@ -224,6 +224,10 @@
         <UnitName Value="AssistantCompatibleBackend"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantCompatibleTurn.pas"/>
+        <UnitName Value="AssistantCompatibleTurn"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantXaiProvider.pas"/>
         <UnitName Value="AssistantXaiProvider"/>
       </Item>

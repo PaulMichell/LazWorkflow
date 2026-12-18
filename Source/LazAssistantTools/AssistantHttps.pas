@@ -712,8 +712,7 @@ Var
   Client: TFPHTTPClient;
   BodyStream: TStringStream;
   OutStream: TStream;
-  SslErr, Auth: String;
-  ColonPos: Integer;
+  SslErr: String;
 Begin
   Result := False;
   StatusCode := 0;
@@ -749,14 +748,7 @@ Begin
       Client.AllowRedirect := False;
       Client.AddHeader('Content-Type', 'application/json');
       Client.AddHeader('Accept', 'text/event-stream');
-      Auth := Trim(ExtraHeaders);
-      If Auth <> '' Then
-        Begin
-          ColonPos := Pos(':', Auth);
-          If ColonPos > 1 Then
-            Client.AddHeader(Trim(Copy(Auth, 1, ColonPos - 1)),
-              Trim(Copy(Auth, ColonPos + 1, MaxInt)));
-        End;
+      ApplyExtraHeaders(Client, ExtraHeaders);
       Client.RequestBody := BodyStream;
       Client.HTTPMethod('POST', Url, OutStream, []);
       StatusCode := Client.ResponseStatusCode;

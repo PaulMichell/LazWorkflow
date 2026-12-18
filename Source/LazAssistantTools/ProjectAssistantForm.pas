@@ -3640,7 +3640,7 @@ Var
   Pct: Integer;
   StatusText, CentreText, ModelText, EffortText, PermissionText, ModelHint, EffortHint, BlockReason: String;
 Begin
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantClient) And (Not FSending) Then
+  If (FActiveBackend = 'grok') And Assigned(AssistantClient) And (Not FSending) Then
     Begin
       FContextUsed := AssistantClient.EstimatedPromptTokens;
       If AssistantClient.MaxPromptTokens > 0 Then
@@ -3658,9 +3658,7 @@ Begin
         FStatusPhase := AssistantPhaseWaiting;
       StatusText := FormatElapsedStatus(AssistantProgressPhase(FStatusPhase));
     End
-  Else If ((FActiveBackend = 'codex') And (FCodexRuntime <> '') And (FCodexModel <> '')) Or
-    ((FActiveBackend = 'claude') And (FClaudeRuntime <> '') And (FClaudeModel <> '')) Or
-    ((FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantChatConfig) And AssistantChatConfig.IsSignedIn) Then
+  Else If TurnEngineReady Then
     StatusText := AssistantStatusReady + PlanRunElapsedSuffix { Between plan items the run total stays in view. }
   Else
     StatusText := AssistantStatusOffline;
@@ -3716,7 +3714,7 @@ Begin
     FContextStatusHint := 'Estimated context. Click for the estimate. Provider allowance is on Credits.';
   RefreshCentreStatus;
   ApplySkillStatus;
-  If (FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And (Not FSending) And (Pct >= PlanContextThreshold) Then
+  If (FActiveBackend = 'grok') And (Not FSending) And (Pct >= PlanContextThreshold) Then
     MaybeWarnHighContextUsage;
   AssistantSessionObserve.AssistantSessionObserve(asnStatus);
 End;
@@ -7558,9 +7556,7 @@ Begin
       View.StartedAt := FTurnStartedAt;
       View.StatusText := FormatElapsedStatus(View.Phase);
     End
-  Else If ((FActiveBackend = 'codex') And (FCodexRuntime <> '') And (FCodexModel <> '')) Or
-    ((FActiveBackend = 'claude') And (FClaudeRuntime <> '') And (FClaudeModel <> '')) Or
-    ((FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantChatConfig) And AssistantChatConfig.IsSignedIn) Then
+  Else If TurnEngineReady Then
     View.StatusText := AssistantStatusReady
   Else
     View.StatusText := AssistantStatusOffline;
@@ -7570,9 +7566,7 @@ Begin
   If View.Model = '' Then
     View.Model := 'Model';
   View.Backend := FActiveBackend;
-  View.SignedIn := ((FActiveBackend = 'codex') And (FCodexRuntime <> '') And (FCodexModel <> '')) Or
-    ((FActiveBackend = 'claude') And (FClaudeRuntime <> '') And (FClaudeModel <> '')) Or
-    ((FActiveBackend <> 'codex') And (FActiveBackend <> 'claude') And Assigned(AssistantChatConfig) And AssistantChatConfig.IsSignedIn);
+  View.SignedIn := TurnEngineReady;
   View.ApprovalCaption := ApprovalModeCaption(StrToApprovalMode(FActiveApproval));
   If AssistantShowsEffort(FActiveBackend) Then
     View.Effort := EffortBarCaption(FActiveEffort)

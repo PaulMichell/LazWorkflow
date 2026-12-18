@@ -176,6 +176,8 @@ Begin
           FErrorText := 'Incomplete tool identity in response.';
           Exit;
         End;
+      If FTools[I].Arguments = '' Then
+        FTools[I].Arguments := '{}';
       For J := 0 To I - 1 Do
         If FTools[J].Id = FTools[I].Id Then
           Begin
@@ -885,6 +887,28 @@ Begin
             UpdateText(True, '', ThinkingDelta, True);
           If ContentDelta <> '' Then
             UpdateText(False, '', ContentDelta, True);
+          ToolArr := MessageObj.Find('tool_calls') As TJSONArray;
+          If Assigned(ToolArr) Then
+            For I := 0 To ToolArr.Count - 1 Do
+              If ToolArr.Items[I] Is TJSONObject Then
+                Begin
+                  ToolItem := TJSONObject(ToolArr.Items[I]);
+                  Idx := ToolItem.Get('index', I);
+                  EnsureToolIndex(Idx);
+                  Id := JsonStringField(ToolItem, 'id');
+                  If Id <> '' Then
+                    FTools[Idx].Id := Id;
+                  Func := ToolItem.Find('function') As TJSONObject;
+                  If Assigned(Func) Then
+                    Begin
+                      Name := JsonStringField(Func, 'name');
+                      If Name <> '' Then
+                        FTools[Idx].Name := Name;
+                      Args := JsonStringField(Func, 'arguments');
+                      If Args <> '' Then
+                        FTools[Idx].Arguments := Args;
+                    End;
+                End;
         End;
       Finish := JsonStringField(Choice, 'finish_reason');
       If Finish <> '' Then

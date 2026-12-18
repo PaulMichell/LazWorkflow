@@ -57,6 +57,8 @@ Type
 Function ParseCompatibleModelList(Const Body: String; ModelIds: TStrings; Out ErrorText: String): Boolean;
 Function ParseCompatibleCompletion(Const Body: String; Out Completion: TCompatibleCompletion;
   Out ErrorText: String): Boolean;
+/// Bearer header for a chat request. Does not log the key.
+Function CompatibleRequestHeaders(Connection: TAssistantConnection; Out Headers, ErrorText: String): Boolean;
 
 Implementation
 
@@ -309,6 +311,22 @@ Begin
   Finally
     Data.Free;
   End;
+End;
+
+Function CompatibleRequestHeaders(Connection: TAssistantConnection; Out Headers, ErrorText: String): Boolean;
+Var
+  Key: String;
+Begin
+  Result := False;
+  Headers := '';
+  ErrorText := '';
+  If Not RequestReady(Connection, ErrorText) Then
+    Exit;
+  If Not ResolveKey(Connection, Key, ErrorText) Then
+    Exit;
+  Headers := RequestHeaders(Connection.Preset, Key);
+  Key := '';
+  Result := True;
 End;
 
 Function ParseCompatibleCompletion(Const Body: String; Out Completion: TCompatibleCompletion;

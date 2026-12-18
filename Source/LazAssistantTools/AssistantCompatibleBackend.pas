@@ -2,9 +2,8 @@ Unit AssistantCompatibleBackend;
 
 { OpenAI-compatible capability row (c) 2026 Michell Computing.
 
-  Not a turn backend. The image adapter exists, and the account-usage query is registered.
-  Context compaction is Absent: there is no history array to compact. That corrects the old flag,
-  which was true only because the id was grouped with Grok. }
+  AssistantCompatibleTurn registers the chat-completions factory. Send is ready when a model is set.
+  The key is checked when the turn starts. Context compaction stays Absent. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -45,7 +44,12 @@ End;
 Function CompatibleCapabilitySet: TAssistantCapabilitySet;
 Begin
   Result := AbsentCapabilitySet;
+  Result[acHarnessPrompt] := asNative;
+  Result[acSkillsAndAgents] := asNative;
+  Result[acTodoWrite] := asNative;
   Result[acImageOutput] := asNative;
+  Result[acPhoneApproval] := asNative;
+  Result[acEventsJSONL] := asNative;
   Result[acAccountUsage] := asNative;
 End;
 
@@ -57,8 +61,8 @@ Begin
   Info.DisplayName := 'OpenAI-compatible';
   Info.Support := CompatibleCapabilitySet;
   Info.ShowsEffort := False;
-  Info.ReadyKind := erNone;
-  { Not a turn engine. Message history is the unused default, not a session id. }
+  Info.ReadyKind := erModel;
+  { The turn sends the stored conversation. There is no provider session id. }
   Info.Continuity := acoMessageHistory;
   Info.PromptDelivery := apdSystemMessage;
   Info.SkillBodyBudgetBytes := 0;
