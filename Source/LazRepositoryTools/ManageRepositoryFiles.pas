@@ -101,6 +101,8 @@ Type
     Function ContentReadsBytes: Boolean;
     Function FileSelected: Boolean;
     Function TextPreviewActive: Boolean;
+    { True when the visible text preview is the file or its diff, not a loading placeholder. }
+    Function DisplayedTextReady: Boolean;
     Function CanWriteDisplayedFile: Boolean;
     Function DisplayedFileStatus: String;
     Function SuggestedSaveName: String;
@@ -456,6 +458,15 @@ End;
 Function TManageFilesPane.TextPreviewActive: Boolean;
 Begin
   Result := FTextReady And (Not FRemovedRevision);
+End;
+
+Function TManageFilesPane.DisplayedTextReady: Boolean;
+Begin
+  Result := TextPreviewActive;
+  If Not Result Then
+    Exit;
+  If FShowChanges Then
+    Result := FDiffReady And FDiffOk And (FDiffSha = FSelectedSha) And (FDiffPath = FContentPath);
 End;
 
 Function TManageFilesPane.CanWriteDisplayedFile: Boolean;

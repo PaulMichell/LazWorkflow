@@ -129,12 +129,15 @@ Type
     FileSelectLineAction: TAction;
     FileSelectAllAction: TAction;
     FileCopyAction: TAction;
+    FileEditAction: TAction;
     FilePreviewPopup: TPopupMenu;
     FileSelectWordMenuItem: TMenuItem;
     FileSelectLineMenuItem: TMenuItem;
     FileSelectAllMenuItem: TMenuItem;
     FilePreviewCopySeparator: TMenuItem;
     FileCopyMenuItem: TMenuItem;
+    FileEditMenuItem: TMenuItem;
+    FileEditSeparator: TMenuItem;
     Procedure FormCreate(Sender: TObject);
     Procedure FormDestroy(Sender: TObject);
     Procedure FormShow(Sender: TObject);
@@ -196,6 +199,8 @@ Type
     Procedure FileSelectLineActionExecute(Sender: TObject);
     Procedure FileSelectAllActionExecute(Sender: TObject);
     Procedure FileCopyActionExecute(Sender: TObject);
+    Procedure FileEditActionExecute(Sender: TObject);
+    Procedure FileEditActionUpdate(Sender: TObject);
     Procedure FilePreviewActionUpdate(Sender: TObject);
     Procedure FilePreviewPopupPopup(Sender: TObject);
   Private
@@ -300,6 +305,9 @@ Type
     Function FilePreviewEditor: TSynEdit;
     Procedure ApplyOpenedEditorScroll(Editor: TSourceEditorInterface; TopLine, LeftChar: Integer);
     Procedure ApplyOpenScrollAsync(Data: PtrInt);
+    Procedure RevealOpenedEditor(Const FullPath: String; TopLine, LeftChar: Integer);
+    Function PreviewEditPath(Out RelativePath, FullPath: String): Boolean;
+    Procedure PreviewEditScroll(Editor: TSynEdit; Out TopLine, LeftChar: Integer);
   Public
     Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
@@ -2312,6 +2320,97 @@ Begin
   ApplyOpenedEditorScroll(Editor, OpenScrollTop, OpenScrollLeft);
 End;
 
+Procedure TManageRepositoryForm.RevealOpenedEditor(Const FullPath: String; TopLine, LeftChar: Integer);
+Var
+  CursorPos: TPoint;
+  Editor: TSourceEditorInterface;
+Begin
+  If TopLine < 1 Then
+    TopLine := 1;
+  If LeftChar < 1 Then
+    LeftChar := 1;
+  CursorPos.X := LeftChar;
+  CursorPos.Y := TopLine;
+  If LazarusIDE.DoOpenFileAndJumpToPos(FullPath, CursorPos, TopLine, -1, -1,
+    [ofOnlyIfExists, ofRegularFile, ofDoNotLoadResource]) <> mrOk Then
+    Begin
+      MessageDlg('Could not open ' + FullPath + ' in the source editor.', mtError, [mbOK], 0);
+      Exit;
+    End;
+  Editor := SourceEditorManagerIntf.ActiveEditor;
+  If Not Assigned(Editor) Or
+    (CompareFilenames(ExpandFileName(Editor.FileName), ExpandFileName(FullPath)) <> 0) Then
+    Editor := SourceEditorManagerIntf.SourceEditorIntfWithFilename(FullPath);
+  If Assigned(Editor) Then
+    SourceEditorManagerIntf.ActiveEditor := Editor;
+  SourceEditorManagerIntf.ShowActiveWindowOnTop(True);
+  If Assigned(Editor) Then
+    ApplyOpenedEditorScroll(Editor, TopLine, LeftChar);
+  OpenScrollPath := FullPath;
+  OpenScrollTop := TopLine;
+  OpenScrollLeft := LeftChar;
+  Application.QueueAsyncCall(@ApplyOpenScrollAsync, 0);
+End;
+
+Function WorkingTreeCandidate(Const RelativePath: String; Out FullPath: String): Boolean;
+Begin
+  FullPath := '';
+  Result := False;
+  If Trim(RelativePath) = '' Then
+    Exit;
+  FullPath := GitClient.WorkingTreeFullPath(RelativePath);
+  Result := (FullPath <> '') And FileExistsUTF8(FullPath) And (Not DirectoryExistsUTF8(FullPath));
+  If Not Result Then
+    FullPath := '';
+End;
+
+Function TManageRepositoryForm.PreviewEditPath(Out RelativePath, FullPath: String): Boolean;
+Var
+  SavedRepo: String;
+Begin
+  Result := False;
+  RelativePath := '';
+  FullPath := '';
+  If (Not Assigned(FFiles)) Or (Not FFiles.DisplayedTextReady) Or (FRepoPath = '') Or (Not Assigned(GitClient)) Then
+    Exit;
+  If (Not Assigned(FilePreviewEditor)) Or (FilePreviewEditor.Lines.Count = 0) Then
+    Exit;
+  SavedRepo := GitClient.RepoPath;
+  GitClient.RepoPath := FRepoPath;
+  Try
+    RelativePath := FFiles.ContentPath;
+    If Not WorkingTreeCandidate(RelativePath, FullPath) Then
+      Begin
+        RelativePath := FFiles.SelectedPath;
+        If Not WorkingTreeCandidate(RelativePath, FullPath) Then
+          Begin
+            RelativePath := '';
+            Exit;
+          End;
+      End;
+  Finally
+    GitClient.RepoPath := SavedRepo;
+  End;
+  Result := True;
+End;
+
+Procedure TManageRepositoryForm.PreviewEditScroll(Editor: TSynEdit; Out TopLine, LeftChar: Integer);
+Begin
+  TopLine := 1;
+  LeftChar := 1;
+  If Not Assigned(Editor) Then
+    Exit;
+  If Assigned(FileChangesView) And (Editor = FileChangesView.DiffEditor) And
+    FileChangesView.TryPreviewSourceScroll(TopLine, LeftChar) Then
+    Exit;
+  TopLine := Editor.TopLine;
+  LeftChar := Editor.LeftChar;
+  If TopLine < 1 Then
+    TopLine := 1;
+  If LeftChar < 1 Then
+    LeftChar := 1;
+End;
+
 Procedure TManageRepositoryForm.OpenActionUpdate(Sender: TObject);
 Var
   CurrentAction: TAction;
@@ -2324,8 +2423,6 @@ Procedure TManageRepositoryForm.OpenActionExecute(Sender: TObject);
 Var
   RelativePath, FullPath, SavedRepo, ErrorText: String;
   TopLine, LeftChar: Integer;
-  CursorPos: TPoint;
-  Editor: TSourceEditorInterface;
 Begin
   If Not Assigned(FChanges) Then
     Exit;
@@ -2361,27 +2458,33 @@ Begin
   LeftChar := 1;
   If Assigned(ChangesDiffView) Then
     ChangesDiffView.TryPreviewSourceScroll(TopLine, LeftChar);
-  CursorPos.X := LeftChar;
-  CursorPos.Y := TopLine;
-  If LazarusIDE.DoOpenFileAndJumpToPos(FullPath, CursorPos, TopLine, -1, -1,
-    [ofOnlyIfExists, ofRegularFile, ofDoNotLoadResource]) <> mrOk Then
+  RevealOpenedEditor(FullPath, TopLine, LeftChar);
+End;
+
+Procedure TManageRepositoryForm.FileEditActionUpdate(Sender: TObject);
+Var
+  RelativePath, FullPath: String;
+Begin
+  (Sender As TAction).Enabled := PreviewEditPath(RelativePath, FullPath);
+End;
+
+Procedure TManageRepositoryForm.FileEditActionExecute(Sender: TObject);
+Var
+  RelativePath, FullPath: String;
+  TopLine, LeftChar: Integer;
+Begin
+  If Not PreviewEditPath(RelativePath, FullPath) Then
     Begin
-      MessageDlg('Could not open ' + FullPath + ' in the source editor.', mtError, [mbOK], 0);
+      MessageDlg('The previewed file is not in the working tree.', mtInformation, [mbOK], 0);
       Exit;
     End;
-  Editor := SourceEditorManagerIntf.ActiveEditor;
-  If Not Assigned(Editor) Or
-    (CompareFilenames(ExpandFileName(Editor.FileName), ExpandFileName(FullPath)) <> 0) Then
-    Editor := SourceEditorManagerIntf.SourceEditorIntfWithFilename(FullPath);
-  If Assigned(Editor) Then
-    SourceEditorManagerIntf.ActiveEditor := Editor;
-  SourceEditorManagerIntf.ShowActiveWindowOnTop(True);
-  If Assigned(Editor) Then
-    ApplyOpenedEditorScroll(Editor, TopLine, LeftChar);
-  OpenScrollPath := FullPath;
-  OpenScrollTop := TopLine;
-  OpenScrollLeft := LeftChar;
-  Application.QueueAsyncCall(@ApplyOpenScrollAsync, 0);
+  If Not Assigned(LazarusIDE) Or Not Assigned(SourceEditorManagerIntf) Then
+    Begin
+      MessageDlg('The IDE source editor is not available.', mtError, [mbOK], 0);
+      Exit;
+    End;
+  PreviewEditScroll(FilePreviewEditor, TopLine, LeftChar);
+  RevealOpenedEditor(FullPath, TopLine, LeftChar);
 End;
 
 Procedure TManageRepositoryForm.PathActionUpdate(Sender: TObject);
