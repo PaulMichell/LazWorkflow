@@ -171,6 +171,13 @@ object GitDiffView: TGitDiffView
     Left = 360
     Top = 120
     OnPopup = PopupPopup
+    object EditFileMenuItem: TMenuItem
+      Caption = 'Edit File'
+      OnClick = PopupEditFileClick
+    end
+    object EditFileSeparator: TMenuItem
+      Caption = '-'
+    end
     object CopyMenuItem: TMenuItem
       Caption = 'Copy'
       ShortCut = 16451

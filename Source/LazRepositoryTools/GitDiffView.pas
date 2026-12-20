@@ -49,6 +49,8 @@ Type
     ImagePaintBox: TPaintBox;
     DiffHighlighter: TSynDiffSyn;
     Popup: TPopupMenu;
+    EditFileMenuItem: TMenuItem;
+    EditFileSeparator: TMenuItem;
     CopyMenuItem: TMenuItem;
     CopySeparator: TMenuItem;
     StageMenuItem: TMenuItem;
@@ -67,12 +69,14 @@ Type
     Procedure PopupUnstageHunkClick(Sender: TObject);
     Procedure PopupSelectHunkClick(Sender: TObject);
     Procedure PopupCopyClick(Sender: TObject);
+    Procedure PopupEditFileClick(Sender: TObject);
     Procedure PopupPopup(Sender: TObject);
     Procedure EditDblClick(Sender: TObject);
     Procedure EditStatusChange(Sender: TObject; Changes: TSynStatusChanges);
     Procedure ImagePaintBoxPaint(Sender: TObject);
   Private
     FDiffText: String;
+    FPreviewPath: String;
     FRepoPath: String;
     FReadGeneration: PtrInt;
     FReadTitle, FReadIdentity, FReadLastText: String;
@@ -87,6 +91,7 @@ Type
     FScrollGeneration: PtrInt;
     FOnStatusChanged: TNotifyEvent;
     FOnSelectionChanged: TNotifyEvent;
+    FOnEditFile: TNotifyEvent;
     OverviewGutter: TSynGutterLineOverview;
     FDisplayedLines: TGitDiffLines;
     DiffOverviewProvider: TObject; { TGitDiffOverviewProvider – avoid circular iface }
@@ -223,6 +228,9 @@ Type
     { Map the visible preview onto the new/working file. False when the preview is not text.
       TopLine and LeftChar are 1-based source coordinates matching the preview viewport. }
     Function TryPreviewSourceScroll(Out TopLine, LeftChar: Integer): Boolean;
+    { True when the visible preview is a working-tree file that can be opened.
+      RelativePath is the path that exists. TopLine and LeftChar match the preview viewport. }
+    Function TryPreviewEdit(Out RelativePath: String; Out TopLine, LeftChar: Integer): Boolean;
     { Reassert right overview gutter size/visibility (e.g. after notebook page show). }
     Procedure RefreshOverviewGutter;
     Property Mode: TGitDiffViewMode Read FMode;
@@ -231,6 +239,7 @@ Type
     Property ShowChunkMarkers: Boolean Read FShowChunkMarkers Write SetShowChunkMarkers;
     Property OnStatusChanged: TNotifyEvent Read FOnStatusChanged Write FOnStatusChanged;
     Property OnSelectionChanged: TNotifyEvent Read FOnSelectionChanged Write FOnSelectionChanged;
+    Property OnEditFile: TNotifyEvent Read FOnEditFile Write FOnEditFile;
   End;
 
 /// Copy Source Editor font, pitch, and cell spacing onto Editor. True when a font was applied.
@@ -1017,6 +1026,64 @@ Begin
   Result := True;
 End;
 
+Function TGitDiffView.TryPreviewEdit(Out RelativePath: String; Out TopLine, LeftChar: Integer): Boolean;
+Var
+  CurrentPath, PreviousPath, FullPath, SavedRepo, FirstLine: String;
+
+  Function ExistsInTree(Const Path: String): Boolean;
+  Begin
+    Result := False;
+    If (Trim(Path) = '') Or (FRepoPath = '') Or Not Assigned(GitClient) Then
+      Exit;
+    SavedRepo := GitClient.RepoPath;
+    GitClient.RepoPath := FRepoPath;
+    Try
+      FullPath := GitClient.WorkingTreeFullPath(Path);
+    Finally
+      GitClient.RepoPath := SavedRepo;
+    End;
+    Result := (FullPath <> '') And FileExistsUTF8(FullPath) And (Not DirectoryExistsUTF8(FullPath));
+  End;
+
+Begin
+  Result := False;
+  RelativePath := '';
+  TopLine := 1;
+  LeftChar := 1;
+  If Not Assigned(DiffEditor) Or Not DiffEditor.Visible Then
+    Exit;
+  If Assigned(PreviewPanel) And PreviewPanel.Visible Then
+    Exit;
+  If DiffEditor.Lines.Count = 0 Then
+    Exit;
+  FirstLine := DiffEditor.Lines[0];
+  If (FirstLine = 'Loading…') Or (Copy(FirstLine, 1, 20) = 'Preview unavailable:') Then
+    Exit;
+  CurrentPath := FPreviewPath;
+  If CurrentPath = '' Then
+    CurrentPath := SelectedPath;
+  PreviousPath := '';
+  If (FMode = dvmBrowse) And Assigned(FileList) And (FileList.ItemIndex >= 0) And
+    (FileList.ItemIndex < Length(BrowseChanges)) Then
+    PreviousPath := BrowseChanges[FileList.ItemIndex].OldPath;
+  If ExistsInTree(CurrentPath) Then
+    RelativePath := CurrentPath
+  Else If (PreviousPath <> CurrentPath) And ExistsInTree(PreviousPath) Then
+    RelativePath := PreviousPath
+  Else
+    Exit;
+  If Not TryPreviewSourceScroll(TopLine, LeftChar) Then
+    Begin
+      TopLine := DiffEditor.TopLine;
+      LeftChar := DiffEditor.LeftChar;
+    End;
+  If TopLine < 1 Then
+    TopLine := 1;
+  If LeftChar < 1 Then
+    LeftChar := 1;
+  Result := True;
+End;
+
 Function TGitDiffView.FullLineIsSelected(FullLineNo: Integer): Boolean;
 Var
   I, Disp: Integer;
@@ -1665,7 +1732,9 @@ End;
 
 Procedure TGitDiffView.UpdateActionEnabled;
 Var
-  CanStage, CanUnstage, HasSel: Boolean;
+  CanStage, CanUnstage, HasSel, CanEdit: Boolean;
+  EditPath: String;
+  EditTop, EditLeft: Integer;
 Begin
   CanStage := CanStageFromPreview;
   CanUnstage := CanUnstageFromPreview;
@@ -1710,6 +1779,14 @@ Begin
     End;
   If Assigned(CopySeparator) Then
     CopySeparator.Visible := (FMode = dvmStaging) Or (FMode = dvmEditorOnly);
+  If Assigned(EditFileMenuItem) Then
+    Begin
+      EditFileMenuItem.Visible := True;
+      CanEdit := Assigned(FOnEditFile) And TryPreviewEdit(EditPath, EditTop, EditLeft);
+      EditFileMenuItem.Enabled := CanEdit;
+    End;
+  If Assigned(EditFileSeparator) Then
+    EditFileSeparator.Visible := Assigned(EditFileMenuItem) And EditFileMenuItem.Visible;
 End;
 
 Procedure TGitDiffView.DoStatusChanged;
@@ -1974,6 +2051,7 @@ Begin
   If Assigned(GitJobs) Then GitJobs.CancelIfHandler(@ReadFinished);
   CancelPendingScroll;
   FDiffText := '';
+  FPreviewPath := '';
   FBrowseSha := '';
   ClearDisplayMap;
   ClearLineSelection(False);
@@ -2509,6 +2587,12 @@ Begin
     DiffEditor.CopyToClipboard;
 End;
 
+Procedure TGitDiffView.PopupEditFileClick(Sender: TObject);
+Begin
+  If Assigned(FOnEditFile) Then
+    FOnEditFile(Self);
+End;
+
 Procedure TGitDiffView.PopupPopup(Sender: TObject);
 Begin
   UpdateActionEnabled;
@@ -2710,6 +2794,8 @@ Procedure TGitDiffView.LoadEmbeddedDiff(Const Title, DiffText: String; Const Sou
 Begin
   If Not IsAlive Then
     Exit;
+  If SourceFileName <> '' Then
+    FPreviewPath := SourceFileName;
   EnsureAppearanceReady;
   SetViewMode(dvmEditorOnly);
   CancelPendingScroll;
@@ -2775,6 +2861,7 @@ Procedure TGitDiffView.LoadPlainText(Const Title, Content: String; Const SourceF
 Begin
   EnsureAppearanceReady;
   Clear;
+  FPreviewPath := SourceFileName;
   If Title <> '' Then
     TitleLabel.Caption := Title;
   { Preserve editor-only mode when used from the Changes tab. }
@@ -2818,6 +2905,7 @@ Procedure TGitDiffView.RequestPreview(Const Title, Path, Sha: String; Staged: Bo
 Var Job: TGitJob; Identity: String;
 Begin
   FReadTitle := Title;
+  FPreviewPath := Path;
   Identity := FRepoPath + #0 + Path + #0 + Sha + #0 + BoolToStr(Staged, True);
   If Identity <> FReadIdentity Then
     Begin

@@ -308,6 +308,7 @@ Type
     Procedure RevealOpenedEditor(Const FullPath: String; TopLine, LeftChar: Integer);
     Function PreviewEditPath(Out RelativePath, FullPath: String): Boolean;
     Procedure PreviewEditScroll(Editor: TSynEdit; Out TopLine, LeftChar: Integer);
+    Procedure DiffEditFile(Sender: TObject);
   Public
     Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
@@ -423,7 +424,12 @@ Begin
   Destroying;
   Application.RemoveAsyncCalls(Self);
   If Assigned(WorkflowEventBus) Then WorkflowEventBus.RemoveListener(Self);
-  If Assigned(ChangesDiffView) Then ChangesDiffView.OnStatusChanged := Nil;
+  If Assigned(DiffView) Then DiffView.OnEditFile := Nil;
+  If Assigned(ChangesDiffView) Then
+    Begin
+      ChangesDiffView.OnStatusChanged := Nil;
+      ChangesDiffView.OnEditFile := Nil;
+    End;
   If Assigned(FDetailTimer) Then
     FDetailTimer.Enabled := False;
   If Assigned(FAutoRefreshTimer) Then
@@ -489,11 +495,15 @@ Begin
       End;
 
     If Assigned(DiffView) Then
-      DiffView.SetViewMode(dvmBrowse);
+      Begin
+        DiffView.SetViewMode(dvmBrowse);
+        DiffView.OnEditFile := @DiffEditFile;
+      End;
     If Assigned(ChangesDiffView) Then
       Begin
         ChangesDiffView.SetViewMode(dvmEditorOnly);
         ChangesDiffView.OnStatusChanged := @ChangesDiffStatusChanged;
+        ChangesDiffView.OnEditFile := @DiffEditFile;
       End;
     If Assigned(GraphHost) Then
       Begin
@@ -2484,6 +2494,48 @@ Begin
       Exit;
     End;
   PreviewEditScroll(FilePreviewEditor, TopLine, LeftChar);
+  RevealOpenedEditor(FullPath, TopLine, LeftChar);
+End;
+
+Procedure TManageRepositoryForm.DiffEditFile(Sender: TObject);
+Var
+  View: TGitDiffView;
+  RelativePath, FullPath, SavedRepo, ErrorText: String;
+  TopLine, LeftChar: Integer;
+Begin
+  If Not (Sender Is TGitDiffView) Then
+    Exit;
+  View := TGitDiffView(Sender);
+  If Not View.TryPreviewEdit(RelativePath, TopLine, LeftChar) Then
+    Begin
+      MessageDlg('The previewed file is not in the working tree.', mtInformation, [mbOK], 0);
+      Exit;
+    End;
+  If Not Assigned(LazarusIDE) Or Not Assigned(SourceEditorManagerIntf) Then
+    Begin
+      MessageDlg('The IDE source editor is not available.', mtError, [mbOK], 0);
+      Exit;
+    End;
+  If (FRepoPath = '') Or Not Assigned(GitClient) Then
+    Begin
+      MessageDlg('No repository is bound to this window.', mtInformation, [mbOK], 0);
+      Exit;
+    End;
+  SavedRepo := GitClient.RepoPath;
+  GitClient.RepoPath := FRepoPath;
+  Try
+    FullPath := GitClient.WorkingTreeFullPath(RelativePath);
+    ErrorText := GitClient.LastError;
+  Finally
+    GitClient.RepoPath := SavedRepo;
+  End;
+  If (FullPath = '') Or Not FileExistsUTF8(FullPath) Then
+    Begin
+      If ErrorText = '' Then
+        ErrorText := 'The previewed file is not in the working tree.';
+      MessageDlg('Could not open ' + RelativePath + '.' + LineEnding + ErrorText, mtError, [mbOK], 0);
+      Exit;
+    End;
   RevealOpenedEditor(FullPath, TopLine, LeftChar);
 End;
 
