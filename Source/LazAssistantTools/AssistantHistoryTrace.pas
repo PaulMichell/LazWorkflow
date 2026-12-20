@@ -161,6 +161,15 @@ Begin
       Turn.Prompt := FDisplayUser;
     If Assigned(FTrace) And (Trim(Turn.AttachmentsJson) <> '') Then
       ApplyTurnAttachmentsToTrace(FTrace, Turn.AttachmentsJson);
+    Turn.Attribution := TurnResult.Attribution;
+    If Assigned(FTrace) Then
+      Turn.Attribution := MergeAttribution(Turn.Attribution, FTrace.Attribution);
+    If Trim(Turn.Attribution.ConnectionId) = '' Then Turn.Attribution.ConnectionId := FActiveConnectionId;
+    If Trim(Turn.Attribution.ConnectionName) = '' Then Turn.Attribution.ConnectionName := ActiveConnectionName;
+    If Trim(Turn.Attribution.RequestedModel) = '' Then Turn.Attribution.RequestedModel := FActiveModel;
+    Turn.PromptOrigins := Copy(TurnResult.PromptOrigins);
+    If Assigned(FTrace) Then
+      FTrace.SetTurnIdentity(Turn.Attribution, Turn.PromptOrigins);
     If Assigned(FTrace) And (FTrace.Count > 0) Then
       Begin
         Turn.TraceJson := FTrace.SaveToJson;
@@ -194,8 +203,6 @@ Begin
       Turn.ThinkingMs := FTrace.ThinkingDurationMs
     Else
       Turn.ThinkingMs := 0;
-    Turn.Attribution := TurnResult.Attribution;
-    Turn.PromptOrigins := Copy(TurnResult.PromptOrigins);
     Turn.Model := Turn.Attribution.RequestedModel;
     If Assigned(AssistantClient) Then
       Turn.Skill := AssistantClient.ActiveSkill

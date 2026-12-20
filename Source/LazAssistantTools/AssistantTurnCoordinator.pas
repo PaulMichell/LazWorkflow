@@ -55,8 +55,11 @@ Type
     Active, Closed, Settling, UsedTool, Steered, HostRecordsTurn: Boolean;
     AttemptPromptIndex: Integer;
     Current: TAssistantTurnUpdate;
+    { Identity captured at Start. A credit wait, retry, or continuation must not drop it. }
+    TurnAttribution: TAssistantAttribution;
     Notify: TAssistantTurnNotify;
     ContinueTurn: TContinuationQuery;
+    Procedure StampTurnAttribution;
     Procedure Launch(Resume: Boolean);
     Procedure ReleaseAttempt(Cancel: Boolean);
     Procedure Receive(Const Event: TAssistantEvent; Const Final: TAssistantTurnSnapshot);
@@ -278,10 +281,17 @@ Begin
   Inherited Destroy;
 End;
 
+Procedure TAssistantTurnCoordinator.StampTurnAttribution;
+Begin
+  Current.Snapshot.Attribution := MergeAttribution(TurnAttribution, Current.Snapshot.Attribution);
+  TurnAttribution := Current.Snapshot.Attribution;
+End;
+
 Procedure TAssistantTurnCoordinator.Changed;
 Var
   Update: TAssistantTurnUpdate;
 Begin
+  StampTurnAttribution;
   Update := Current;
   If Assigned(Notify) Then Notify(Update);
 End;
@@ -313,6 +323,7 @@ Begin
   AttemptPromptIndex := 0;
   Current.Snapshot.PromptOrigins := [Input.PromptOrigin];
   Current.Snapshot.Attribution := Input.Attribution;
+  TurnAttribution := Input.Attribution;
   Current.Snapshot.EventsFile := Input.EventsFile;
   UsedTool := False;
   Steered := False;
@@ -421,9 +432,8 @@ Begin
     End;
   Previous := Current.Snapshot;
   Current.Snapshot := Final;
-  Current.Snapshot.Attribution := Previous.Attribution;
-  If Trim(Final.Attribution.ReportedModel) <> '' Then
-    Current.Snapshot.Attribution.ReportedModel := Final.Attribution.ReportedModel;
+  { The worker snapshot names only the served model. Keep the connection that started this turn. }
+  Current.Snapshot.Attribution := MergeAttribution(TurnAttribution, Final.Attribution);
   If Current.Snapshot.EventsFile = '' Then Current.Snapshot.EventsFile := Previous.EventsFile;
   { A worker can issue its own continuation. Replace only this attempt's entries. }
   If Length(Final.PromptOrigins) > 0 Then
@@ -456,7 +466,7 @@ Begin
       Previous := Current.Snapshot;
       Current.Snapshot := Default(TAssistantTurnSnapshot);
       Current.Snapshot.PromptOrigins := Previous.PromptOrigins;
-      Current.Snapshot.Attribution := Previous.Attribution;
+      Current.Snapshot.Attribution := MergeAttribution(TurnAttribution, Previous.Attribution);
       Current.Snapshot.EventsFile := Previous.EventsFile;
       Current.Snapshot.Usage := Previous.Usage;
       If Current.Snapshot.Usage.Requests = 0 Then Current.Snapshot.Usage.Requests := 1;
@@ -509,6 +519,7 @@ Var
   Metadata: TAssistantEvent;
 Begin
   If Current.Snapshot.EventsFile = '' Then Exit;
+  StampTurnAttribution;
   Metadata := Default(TAssistantEvent);
   Metadata.Kind := aekAttribution;
   Metadata.Ok := True;

@@ -1020,7 +1020,7 @@ Begin
       If Length(PromptOrigins) = 0 Then
         Begin
           PromptOrigins := [Event.PromptOrigin];
-          Attribution := Event.Attribution;
+          Attribution := MergeAttribution(Attribution, Event.Attribution);
           If Attribution.RequestedModel = '' Then Attribution.RequestedModel := Event.Text;
           ApplyRecordedIdentity;
         End;
@@ -1157,11 +1157,17 @@ End;
 Procedure TAssistantTrace.SetTurnIdentity(Const Identity: TAssistantAttribution; Const Origins: TAssistantPromptOrigins);
 Var
   RefreshTitles: Boolean;
+  Merged: TAssistantAttribution;
+  KeptOrigins: TAssistantPromptOrigins;
 Begin
-  RefreshTitles := (RecordedReplyName(Identity) <> RecordedReplyName(Attribution)) Or
-    (OpeningPromptOrigin(Origins) <> OpeningPromptOrigin(PromptOrigins)) Or ((Length(PromptOrigins) = 0) And (Length(Origins) > 0));
-  Attribution := Identity;
-  PromptOrigins := Origins;
+  { A suspended or resumed snapshot often arrives without the connection. Do not let that blank the card. }
+  Merged := MergeAttribution(Attribution, Identity);
+  If Length(Origins) = 0 Then KeptOrigins := PromptOrigins Else KeptOrigins := Origins;
+  RefreshTitles := (RecordedReplyName(Merged) <> RecordedReplyName(Attribution)) Or
+    (OpeningPromptOrigin(KeptOrigins) <> OpeningPromptOrigin(PromptOrigins)) Or
+    ((Length(PromptOrigins) = 0) And (Length(KeptOrigins) > 0));
+  Attribution := Merged;
+  PromptOrigins := KeptOrigins;
   If RefreshTitles Then ApplyRecordedIdentity;
 End;
 

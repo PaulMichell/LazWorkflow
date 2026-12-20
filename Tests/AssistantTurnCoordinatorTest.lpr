@@ -389,6 +389,10 @@ Begin
   Sink.Finish('mixed', Final);
   CheckSynchronize;
   Check((Captured.PromptOrigin = poHarness) And (Captured.ModelInput = AssistantContinuationInstruction), 'generated continuation');
+  Check((Coordinator.LastUpdate.Snapshot.Attribution.ConnectionId = 'next-id') And
+    (Coordinator.LastUpdate.Snapshot.Attribution.ConnectionName = 'Renamed') And
+    (Coordinator.LastUpdate.Snapshot.Attribution.RequestedModel = Input.Model),
+    'suspended continuation keeps the running identity');
   Deliver(Sink, 'mixed');
   CheckSynchronize;
   Origins := Coordinator.LastUpdate.Snapshot.PromptOrigins;

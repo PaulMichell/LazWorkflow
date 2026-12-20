@@ -3322,9 +3322,16 @@ End;
 Procedure TProjectAssistantForm.TurnUpdated(Const Change: TAssistantTurnUpdate);
 Var
   Batch: TAssistantEventArray;
+  Kept: TAssistantAttribution;
 Begin
   If (csDestroying In ComponentState) Or Not FSending Or (Change.RunId <> LiveTurnId) Then Exit;
+  Kept := TurnResult.Attribution;
   TurnResult := Change.Snapshot;
+  { A credit wait or continuation can publish a snapshot that names only the served model, or nothing. }
+  TurnResult.Attribution := MergeAttribution(Kept, Change.Snapshot.Attribution);
+  If Trim(TurnResult.Attribution.ConnectionId) = '' Then TurnResult.Attribution.ConnectionId := FActiveConnectionId;
+  If Trim(TurnResult.Attribution.ConnectionName) = '' Then TurnResult.Attribution.ConnectionName := ActiveConnectionName;
+  If Trim(TurnResult.Attribution.RequestedModel) = '' Then TurnResult.Attribution.RequestedModel := FActiveModel;
   If Assigned(FTrace) Then
     Begin
       FTrace.SetTurnIdentity(TurnResult.Attribution, TurnResult.PromptOrigins);

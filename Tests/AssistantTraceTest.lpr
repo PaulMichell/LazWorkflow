@@ -478,6 +478,38 @@ Begin
   End;
 End;
 
+Procedure TestIdentitySurvivesBlank;
+Var
+  Trace: TAssistantTrace;
+  Identity: TAssistantAttribution;
+  Answer: TTraceBlock;
+Begin
+  Trace := TAssistantTrace.Create;
+  Try
+    Identity := Default(TAssistantAttribution);
+    Identity.ConnectionId := 'grok';
+    Identity.ConnectionName := 'Grok';
+    Identity.RequestedModel := 'grok-4.7';
+    Trace.SetTurnIdentity(Identity, [poHarness]);
+    Trace.EnsureUser('work');
+    Answer := Trace.EnsureAnswer;
+    Answer.Body := 'partial';
+    Check('named answer', Answer.Title = 'Grok');
+    Trace.SetTurnIdentity(Default(TAssistantAttribution), Nil);
+    Check('blank update keeps the name', (Trace.Attribution.ConnectionName = 'Grok') And
+      (Trace.Attribution.RequestedModel = 'grok-4.7') And (Answer.Title = 'Grok'));
+    Trace.FinishCurrentAnswer;
+    Trace.AddTool('call', 'read_file', '{}');
+    Answer := Trace.EnsureAnswer;
+    Check('card after suspension keeps the name', Answer.Title = 'Grok');
+    Identity.ReportedModel := 'grok-4.7';
+    Trace.SetTurnIdentity(Identity, [poHarness]);
+    Check('reported model fills in', (Trace.Attribution.ReportedModel = 'grok-4.7') And (Answer.Title = 'Grok'));
+  Finally
+    Trace.Free;
+  End;
+End;
+
 Procedure TestTraceMarkdownExport;
 Var
   Trace: TAssistantTrace;
@@ -642,6 +674,7 @@ Begin
   TestReplayEvents;
   TestRecordedAttribution;
   TestLiveTitles;
+  TestIdentitySurvivesBlank;
   TestTraceMarkdownExport;
   If FailCount = 0 Then
     Begin

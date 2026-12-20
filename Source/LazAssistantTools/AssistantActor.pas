@@ -697,6 +697,7 @@ Begin
     Result.Content := FContent;
     Result.Thinking := FThinking;
     Result.PromptOrigins := Copy(PromptOrigins);
+    Result.Attribution.RequestedModel := FModel;
     Result.Attribution.ReportedModel := ReportedModel;
     Result.EventsFile := FEventsFile;
     Result.ReplaySafe := Not FToolRan;

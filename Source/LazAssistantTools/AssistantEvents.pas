@@ -135,6 +135,8 @@ Type
   End;
 
 Function RecordedReplyName(Const Identity: TAssistantAttribution): String;
+/// Keeps a known connection or model when a later snapshot omits it. A non-empty incoming field still wins.
+Function MergeAttribution(Const Kept, Incoming: TAssistantAttribution): TAssistantAttribution;
 Function PromptOriginName(Origin: TAssistantPromptOrigin): String;
 Function ReadPromptOrigin(Const Value: String): TAssistantPromptOrigin;
 Function OpeningPromptOrigin(Const Origins: TAssistantPromptOrigins): TAssistantPromptOrigin;
@@ -356,6 +358,15 @@ Begin
       Else If Pos('Claude / ', Result) = 1 Then Result := 'Claude';
     End;
   If Result = '' Then Result := 'Unknown model';
+End;
+
+Function MergeAttribution(Const Kept, Incoming: TAssistantAttribution): TAssistantAttribution;
+Begin
+  Result := Kept;
+  If Trim(Incoming.ConnectionId) <> '' Then Result.ConnectionId := Incoming.ConnectionId;
+  If Trim(Incoming.ConnectionName) <> '' Then Result.ConnectionName := Incoming.ConnectionName;
+  If Trim(Incoming.RequestedModel) <> '' Then Result.RequestedModel := Incoming.RequestedModel;
+  If Trim(Incoming.ReportedModel) <> '' Then Result.ReportedModel := Incoming.ReportedModel;
 End;
 
 Function PromptOriginName(Origin: TAssistantPromptOrigin): String;
