@@ -791,7 +791,7 @@ End;
 
 Procedure TestClaudeDesktopDetect;
 Var
-  Temporary, Root, DirectRoot, PartialRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
+  Temporary, Root, DirectRoot, PartialRoot, NativeRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
   Moved: Boolean;
 
   Function Join(Const Parts: Array Of String): String;
@@ -922,7 +922,9 @@ Begin
     Check('the profile is the folder above claude-code',
       ClaudeDesktopProfileOf(Winner) = Join([Root, 'claude_app']));
     Found := ResolveClaudeRuntime(Winner, Moved);
-    Check('a runtime that is still there is kept', (Not Moved) And (Found = Winner));
+    Check('a newer finished build in the same profile replaces the saved copy', Moved And (Found = Newer));
+    Found := ResolveClaudeRuntime(Newer, Moved);
+    Check('the newest finished build in the profile is kept', (Not Moved) And (Found = Newer));
     Found := ResolveClaudeRuntime(Join([Root, 'elsewhere', BinaryName]), Moved);
     Check('a browsed path outside the desktop data is never replaced', (Not Moved) And
       (Found = Join([Root, 'elsewhere', BinaryName])));
@@ -933,6 +935,26 @@ Begin
     RemoveTree(Root);
     RemoveTree(DirectRoot);
     RemoveTree(PartialRoot);
+  End;
+  NativeRoot := Temporary + 'ClaudeNativeVersions';
+  RemoveTree(NativeRoot);
+  Try
+    Plant(Join([NativeRoot, 'claude', 'versions', '2.1.9']), False);
+    Winner := Join([NativeRoot, 'claude', 'versions', '2.1.330']);
+    Plant(Winner, False);
+    Plant(Join([NativeRoot, 'claude', 'versions', 'readme.txt']), False);
+    Check('native versions search prefers 2.1.330 over 2.1.9',
+      FindClaudeInNativeVersions(Join([NativeRoot, 'claude', 'versions'])) = Winner);
+    Check('a native versions file reports its version', ClaudeVersionOfExecutable(Winner) = '2.1.330');
+    Found := ResolveClaudeRuntime(Join([NativeRoot, 'claude', 'versions', '2.1.9']), Moved);
+    Check('a saved older native binary is replaced by the newer file', Moved And (Found = Winner));
+    Found := ResolveClaudeRuntime(Winner, Moved);
+    Check('the newest native binary is kept', (Not Moved) And (Found = Winner));
+    Check('a native versions file is a managed install', ClaudeInstallIsManaged(Winner));
+    Check('a path chosen outside an install is not managed',
+      Not ClaudeInstallIsManaged(Join([NativeRoot, 'elsewhere', BinaryName])));
+  Finally
+    RemoveTree(NativeRoot);
   End;
   {$IFDEF WINDOWS}
   Root := GetEnvironmentVariable('LOCALAPPDATA');

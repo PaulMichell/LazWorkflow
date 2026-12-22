@@ -1046,8 +1046,23 @@ Begin
 End;
 
 Procedure TAssistantSettingsForm.LoadClaudeConnection(Item: TAssistantConnection);
+Var
+  Found, Version, SavedVersion: String;
 Begin
+  ClaudeStatusLabel.Caption := '';
   ClaudeRuntimeEdit.Text := Item.Runtime;
+  If (Item.Runtime = '') Or ClaudeInstallIsManaged(Item.Runtime) Then
+    Begin
+      Found := LocateClaudeExecutable(Version);
+      SavedVersion := ClaudeVersionOfExecutable(Item.Runtime);
+      If (Found <> '') And ((Item.Runtime = '') Or (Not FileIsExecutable(Item.Runtime)) Or
+        ((Version <> '') And ((SavedVersion = '') Or (CompareClaudeVersions(Version, SavedVersion) > 0)))) Then
+        Begin
+          ClaudeRuntimeEdit.Text := Found;
+          If Version <> '' Then
+            ClaudeStatusLabel.Caption := 'Claude Code ' + Version + ' is the newest install. ' + ClaudeKeepsSessionText;
+        End;
+    End;
   ClaudeModelsJson := Item.CachedModelsJson;
   If Item.Model = '' Then
     FillClaudeModels(ClaudeDefaultModel)
@@ -1055,7 +1070,8 @@ Begin
     FillClaudeModels(Item.Model);
   FillClaudeEffort(Item.ReasoningEffort);
   ClaudeApprovalCombo.ItemIndex := ApprovalIndex(Item.ApprovalMode);
-  ClaudeStatusLabel.Caption := ClaudeKeepsSessionText;
+  If Pos('newest install', ClaudeStatusLabel.Caption) = 0 Then
+    ClaudeStatusLabel.Caption := ClaudeKeepsSessionText;
   ShowConnectionUsage(Item, ClaudeUsageLabel);
 End;
 
@@ -1341,16 +1357,21 @@ End;
 
 Procedure TAssistantSettingsForm.ClaudeDetectClick(Sender: TObject);
 Var
-  Found: String;
+  Found, Version: String;
 Begin
-  Found := DetectClaudeExecutable;
+  Found := LocateClaudeExecutable(Version);
   If Found = '' Then
-    ClaudeStatusLabel.Caption := 'Claude Code was not found in the Claude app or on PATH. Use Browse to select the installed executable. ' +
-      ClaudeKeepsSessionText
+    ClaudeStatusLabel.Caption := 'Claude Code was not found in a native install, the Claude app, a package, or on PATH. ' +
+      'Use Browse to select the installed executable. ' + ClaudeKeepsSessionText
   Else
     Begin
       ClaudeRuntimeEdit.Text := Found;
-      ClaudeStatusLabel.Caption := 'Installed executable detected. ' + ClaudeKeepsSessionText;
+      If Version <> '' Then
+        ClaudeStatusLabel.Caption := 'Claude Code ' + Version + ' detected. ' + ClaudeKeepsSessionText
+      Else
+        ClaudeStatusLabel.Caption := 'Installed executable detected. ' + ClaudeKeepsSessionText;
+      { The new program's model list, not the list cached for the previous version. }
+      ClaudeRefreshModelsClick(Sender);
     End;
 End;
 
@@ -1473,10 +1494,22 @@ End;
 
 Procedure TAssistantSettingsForm.ClaudeRefreshModelsClick(Sender: TObject);
 Var
-  ModelsJson, ErrorText, Effort: String;
+  ModelsJson, ErrorText, Effort, Found, Version, SavedVersion: String;
   Values: TStringList;
 Begin
   ClaudeRuntimeEdit.Text := Trim(ClaudeRuntimeEdit.Text);
+  Version := ClaudeVersionOfExecutable(ClaudeRuntimeEdit.Text);
+  { A managed install follows a newer native, desktop, or package copy. A path chosen with Browse stays. }
+  If (ClaudeRuntimeEdit.Text = '') Or ClaudeInstallIsManaged(ClaudeRuntimeEdit.Text) Then
+    Begin
+      Found := LocateClaudeExecutable(Version);
+      SavedVersion := ClaudeVersionOfExecutable(ClaudeRuntimeEdit.Text);
+      If (Found <> '') And ((ClaudeRuntimeEdit.Text = '') Or (Not FileIsExecutable(ClaudeRuntimeEdit.Text)) Or
+        ((Version <> '') And ((SavedVersion = '') Or (CompareClaudeVersions(Version, SavedVersion) > 0)))) Then
+        ClaudeRuntimeEdit.Text := Found;
+      If Version = '' Then
+        Version := ClaudeVersionOfExecutable(ClaudeRuntimeEdit.Text);
+    End;
   If Not FileIsExecutable(ClaudeRuntimeEdit.Text) Then
     Begin
       ClaudeStatusLabel.Caption := 'Claude Code was not found. Browse to the installed executable.';
@@ -1488,7 +1521,10 @@ Begin
   Try
     If Not ReadClaudeModels(ClaudeRuntimeEdit.Text, ModelsJson, ErrorText) Then
       Begin
-        ClaudeStatusLabel.Caption := ErrorText;
+        If Version <> '' Then
+          ClaudeStatusLabel.Caption := 'Claude Code ' + Version + ' did not list its models. ' + ErrorText
+        Else
+          ClaudeStatusLabel.Caption := ErrorText;
         Exit;
       End;
   Finally
@@ -1503,7 +1539,10 @@ Begin
   Values := TStringList.Create;
   Try
     CollectClaudeModels(ModelsJson, Values);
-    ClaudeStatusLabel.Caption := Format('Claude Code offers %d models for this sign-in.', [Values.Count]);
+    If Version <> '' Then
+      ClaudeStatusLabel.Caption := Format('Claude Code %s offers %d models for this sign-in.', [Version, Values.Count])
+    Else
+      ClaudeStatusLabel.Caption := Format('Claude Code offers %d models for this sign-in.', [Values.Count]);
   Finally
     Values.Free;
   End;

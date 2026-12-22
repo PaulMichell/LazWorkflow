@@ -12,8 +12,8 @@ Unit AssistantClaudeClient;
   command line, which Windows limits to 32,767 characters. Claude Code stores that prompt and reuses it on resume. This client does not receive the assistant's own tool list or transcript
   compactor, and it never reads Claude sign-in files or sets a billing flag.
 
-  Size note: over the 1000 line preference. The turn runner and the desktop-app executable
-  search are one client. Reviewed 2026-11-24. }
+  Size note: over the 1000 line preference. The turn runner and the executable search are one
+  client. Reviewed 2026-12-22: native version files, package paths and PATH copies stay in this search. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -159,16 +159,31 @@ Const
   { The option that names the system prompt file. The prompt text is never an argument. }
   ClaudeSystemPromptFileOption = '--append-system-prompt-file=';
 
-/// The claude program on PATH, the native install, or the copy kept by the Claude desktop app. Empty when none is there.
+/// The newest installed Claude Code, compared by the version in its path. Does not start the program. Empty when
+/// none is there. A package binary whose path does not name a version is used only when no versioned install exists.
 Function DetectClaudeExecutable: String;
+/// Every known install, including a package or PATH program whose path does not name a version. That program is
+/// started with --version. Version is the number of the program returned, or empty.
+Function LocateClaudeExecutable(Out Version: String): String;
+/// Newest executable in a native versions directory. The installer stores one file per version, and may also use
+/// <version>/<build>/claude. Empty when none is there.
+Function FindClaudeInNativeVersions(Const VersionsDir: String): String;
 /// Newest Claude Code binary under a desktop data directory, or empty. The app stores it at
 /// <profile>/claude-code/<version>/<build>/claude, which is not on PATH.
 Function FindClaudeInDesktopData(Const DataRoot: String): String;
 /// The desktop-app profile that holds RuntimePath (the folder above claude-code), or empty when the path is not a
 /// copy kept by the desktop app.
 Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
-/// Saved while it is still there. A desktop-app copy that an update removed is found again in the same profile,
-/// and Moved is then true. A path the user chose anywhere else is returned unchanged, missing or not.
+/// True for a native launcher, a native versions file, a desktop-app copy, or a known package path. A path the user
+/// chose anywhere else is not managed.
+Function ClaudeInstallIsManaged(Const RuntimePath: String): Boolean;
+/// Version encoded in a native versions file name, a desktop claude-code folder, or the file a launcher symlink
+/// names. Empty when the path does not name one. Does not start the program.
+Function ClaudeVersionOfExecutable(Const Executable: String): String;
+/// Negative when Left is older, zero when equal, positive when Left is newer. Text with no number sorts as empty.
+Function CompareClaudeVersions(Const Left, Right: String): Integer;
+/// A newer native binary, or a newer finished desktop-app build in the same profile, replaces a managed path, and
+/// Moved is then true. A path the user chose anywhere else is returned unchanged, missing or not.
 Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
 /// The expanded path when it names an executable file, otherwise empty.
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;
@@ -459,22 +474,145 @@ Begin
   Result := Best.Path;
 End;
 
-Function FindClaudeNativeExecutable: String;
+Function LooksLikeClaudeVersion(Const Text: String): Boolean;
+Begin
+  Result := (Text <> '') And (Text[1] In ['0'..'9']) And (Pos('.', Text) > 1);
+End;
+
+Function VersionFileName(Const FileName: String): String;
+Begin
+  Result := FileName;
+  {$IFDEF WINDOWS}
+  If SameText(ExtractFileExt(Result), '.exe') Then
+    Result := ChangeFileExt(Result, '');
+  {$ENDIF}
+End;
+
+Function UserNativeVersionsDir: String;
+Begin
+  Result := IncludeTrailingPathDelimiter(GetUserDir) + '.local' + PathDelim + 'share' + PathDelim + 'claude' +
+    PathDelim + 'versions';
+End;
+
+Function NativeLauncherPath: String;
+Begin
+  Result := IncludeTrailingPathDelimiter(GetUserDir) + '.local' + PathDelim + 'bin' + PathDelim + ClaudeProgramFileName;
+End;
+
+{ .../claude/versions, or empty. A launcher symlink is not itself inside that directory. }
+Function NativeVersionsDirOf(Const RuntimePath: String): String;
 Var
-  Candidate: String;
+  Directory, Parent: String;
 Begin
   Result := '';
-  Candidate := IncludeTrailingPathDelimiter(GetUserDir) + '.local' + PathDelim + 'bin' + PathDelim + ClaudeProgramFileName;
-  If FileIsExecutable(Candidate) Then
-    Exit(Candidate);
-  {$IFDEF WINDOWS}
-  Candidate := GetEnvironmentVariable('LOCALAPPDATA');
-  If Candidate = '' Then
+  Directory := ExcludeTrailingPathDelimiter(ExtractFilePath(RuntimePath));
+  While Directory <> '' Do
+    Begin
+      If SameText(ExtractFileName(Directory), 'versions') And
+        SameText(ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFilePath(Directory))), 'claude') Then
+        Exit(Directory);
+      Parent := ExcludeTrailingPathDelimiter(ExtractFilePath(Directory));
+      If (Parent = '') Or (CompareFilenames(Parent, Directory) = 0) Then
+        Exit;
+      Directory := Parent;
+    End;
+End;
+
+Function DesktopVersionSegment(Const RuntimePath: String): String;
+Var
+  Marker, Rest: String;
+  At: Integer;
+Begin
+  Result := '';
+  Marker := PathDelim + ClaudeDesktopCodeDirectory + PathDelim;
+  At := 0;
+  While Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt))) > 0 Do
+    At := At + Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt)));
+  If At < 1 Then
     Exit;
-  Candidate := IncludeTrailingPathDelimiter(Candidate) + 'Microsoft' + PathDelim + 'WinGet' + PathDelim + 'Links' +
+  Rest := Copy(RuntimePath, At + Length(Marker), MaxInt);
+  If Pos(PathDelim, Rest) > 1 Then
+    Rest := Copy(Rest, 1, Pos(PathDelim, Rest) - 1);
+  If LooksLikeClaudeVersion(Rest) Then
+    Result := Rest;
+End;
+
+Function InstallPathNamesVersion(Const Executable: String): Boolean;
+Var
+  Name: String;
+Begin
+  Name := VersionFileName(ExtractFileName(Executable));
+  Result := (SameText(ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFilePath(Executable))), 'versions') And
+    LooksLikeClaudeVersion(Name)) Or (DesktopVersionSegment(Executable) <> '');
+End;
+
+Function ClaudeVersionOfExecutable(Const Executable: String): String;
+Var
+  Name, Physical: String;
+Begin
+  Result := '';
+  If Executable = '' Then
+    Exit;
+  Name := VersionFileName(ExtractFileName(Executable));
+  If SameText(ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFilePath(Executable))), 'versions') And
+    LooksLikeClaudeVersion(Name) Then
+    Exit(Name);
+  Result := DesktopVersionSegment(Executable);
+  If Result <> '' Then
+    Exit;
+  Physical := GetPhysicalFilename(Executable, pfeOriginal);
+  If (Physical <> '') And (CompareFilenames(Physical, Executable) <> 0) Then
+    Result := ClaudeVersionOfExecutable(Physical);
+End;
+
+Function FindClaudeInNativeVersions(Const VersionsDir: String): String;
+Var
+  Best: TClaudeDesktopHit;
+  Files, Versions: TStringList;
+  I: Integer;
+  Name: String;
+Begin
+  Best := Default(TClaudeDesktopHit);
+  If (VersionsDir = '') Or (Not DirectoryExistsUTF8(VersionsDir)) Then
+    Exit('');
+  Files := TStringList.Create;
+  Try
+    CollectMatchingFiles(VersionsDir, '*', False, Files);
+    For I := 0 To Files.Count - 1 Do
+      Begin
+        Name := VersionFileName(ExtractFileName(Files[I]));
+        If LooksLikeClaudeVersion(Name) And FileIsExecutable(Files[I]) Then
+          NoteClaudeDesktopHit(Name, Files[I], True, Best);
+      End;
+  Finally
+    Files.Free;
+  End;
+  Versions := TStringList.Create;
+  Try
+    CollectChildDirectories(VersionsDir, Versions);
+    For I := 0 To Versions.Count - 1 Do
+      ScanClaudeVersionDirectory(Versions[I], Best);
+  Finally
+    Versions.Free;
+  End;
+  Result := Best.Path;
+End;
+
+Function FindClaudeNativeExecutable: String;
+Begin
+  Result := FindClaudeInNativeVersions(UserNativeVersionsDir);
+  If Result <> '' Then
+    Exit;
+  If FileIsExecutable(NativeLauncherPath) Then
+    Exit(NativeLauncherPath);
+  {$IFDEF WINDOWS}
+  Result := GetEnvironmentVariable('LOCALAPPDATA');
+  If Result = '' Then
+    Exit;
+  Result := IncludeTrailingPathDelimiter(Result) + 'Microsoft' + PathDelim + 'WinGet' + PathDelim + 'Links' +
     PathDelim + 'claude.exe';
-  If FileIsExecutable(Candidate) Then
-    Result := Candidate;
+  If Not FileIsExecutable(Result) Then
+    Result := '';
   {$ENDIF}
 End;
 
@@ -495,19 +633,191 @@ Begin
   {$ENDIF}
 End;
 
-Function DetectClaudeExecutable: String;
+Function IsPackageClaudePath(Const RuntimePath: String): Boolean;
 Begin
-  { A command the user installed comes first. The desktop app does not put its copy on PATH. }
-  Result := FindDefaultExecutablePath('claude');
-  If Result <> '' Then
+  Result := False;
+  {$IFDEF LINUX}
+  Result := (CompareFilenames(RuntimePath, '/usr/bin/claude') = 0) Or
+    (CompareFilenames(RuntimePath, '/usr/local/bin/claude') = 0) Or
+    (CompareFilenames(RuntimePath, '/opt/claude-code/bin/claude') = 0) Or
+    (CompareFilenames(RuntimePath, '/usr/lib/claude-code/bin/claude') = 0);
+  {$ENDIF}
+  {$IFDEF DARWIN}
+  Result := Result Or (CompareFilenames(RuntimePath, '/opt/homebrew/bin/claude') = 0) Or
+    (CompareFilenames(RuntimePath, '/usr/local/bin/claude') = 0);
+  {$ENDIF}
+End;
+
+Function ClaudeInstallIsManaged(Const RuntimePath: String): Boolean;
+Begin
+  Result := (RuntimePath <> '') And ((NativeVersionsDirOf(RuntimePath) <> '') Or
+    (CompareFilenames(RuntimePath, NativeLauncherPath) = 0) Or (ClaudeDesktopProfileOf(RuntimePath) <> '') Or
+    IsPackageClaudePath(RuntimePath));
+End;
+
+Procedure AddClaudeInstall(Installs: TStrings; Const Path: String);
+Var
+  I: Integer;
+Begin
+  If (Not Assigned(Installs)) Or (Path = '') Or (Not FileIsExecutable(Path)) Then
     Exit;
-  Result := FindClaudeNativeExecutable;
-  If Result <> '' Then
+  For I := 0 To Installs.Count - 1 Do
+    If CompareFilenames(Installs[I], Path) = 0 Then
+      Exit;
+  Installs.Add(Path);
+End;
+
+Procedure AddPathClaudeInstalls(Installs: TStrings);
+Var
+  PathEnv, Directory: String;
+  Separator: Integer;
+Begin
+  PathEnv := GetEnvironmentVariable('PATH');
+  While PathEnv <> '' Do
+    Begin
+      Separator := Pos(PathSeparator, PathEnv);
+      If Separator = 0 Then
+        Begin
+          Directory := PathEnv;
+          PathEnv := '';
+        End
+      Else
+        Begin
+          Directory := Copy(PathEnv, 1, Separator - 1);
+          Delete(PathEnv, 1, Separator);
+        End;
+      Directory := ExcludeTrailingPathDelimiter(Trim(Directory));
+      If Directory = '' Then
+        Continue;
+      AddClaudeInstall(Installs, Directory + PathDelim + ClaudeProgramFileName);
+      {$IFDEF WINDOWS}
+      AddClaudeInstall(Installs, Directory + PathDelim + 'claude.cmd');
+      {$ENDIF}
+    End;
+End;
+
+Procedure AddPackageClaudeInstalls(Installs: TStrings);
+Begin
+  {$IFDEF LINUX}
+  AddClaudeInstall(Installs, '/usr/bin/claude');
+  AddClaudeInstall(Installs, '/usr/local/bin/claude');
+  AddClaudeInstall(Installs, '/opt/claude-code/bin/claude');
+  AddClaudeInstall(Installs, '/usr/lib/claude-code/bin/claude');
+  {$ENDIF}
+  {$IFDEF DARWIN}
+  AddClaudeInstall(Installs, '/opt/homebrew/bin/claude');
+  AddClaudeInstall(Installs, '/usr/local/bin/claude');
+  {$ENDIF}
+End;
+
+Procedure CollectClaudeInstalls(Installs: TStrings);
+Begin
+  If Not Assigned(Installs) Then
     Exit;
-  Result := FindClaudeDesktopExecutable;
-  If Result <> '' Then
+  { Version files first. A launcher of the same version is preferred later, when the numbers match. }
+  AddClaudeInstall(Installs, FindClaudeInNativeVersions(UserNativeVersionsDir));
+  AddClaudeInstall(Installs, NativeLauncherPath);
+  AddClaudeInstall(Installs, FindClaudeNativeExecutable);
+  {$IFDEF WINDOWS}
+  AddClaudeInstall(Installs, IncludeTrailingPathDelimiter(GetEnvironmentVariable('LOCALAPPDATA')) + 'Microsoft' +
+    PathDelim + 'WinGet' + PathDelim + 'Links' + PathDelim + 'claude.exe');
+  {$ENDIF}
+  AddClaudeInstall(Installs, FindClaudeDesktopExecutable);
+  AddClaudeInstall(Installs, FindClaudeNpmExecutable);
+  AddPackageClaudeInstalls(Installs);
+  AddPathClaudeInstalls(Installs);
+  AddClaudeInstall(Installs, FindDefaultExecutablePath('claude'));
+  {$IFDEF WINDOWS}
+  AddClaudeInstall(Installs, FindDefaultExecutablePath('claude.exe'));
+  {$ENDIF}
+End;
+
+Function ClaudeVersionText(Const Text: String): String;
+Var
+  I, Start: Integer;
+Begin
+  Result := '';
+  I := 1;
+  While I <= Length(Text) Do
+    If Text[I] In ['0'..'9'] Then
+      Begin
+        Start := I;
+        While (I <= Length(Text)) And (Text[I] In ['0'..'9', '.']) Do
+          Inc(I);
+        Result := Copy(Text, Start, I - Start);
+        If LooksLikeClaudeVersion(Result) Then
+          Exit;
+        Result := '';
+      End
+    Else
+      Inc(I);
+End;
+
+Function ReadClaudeProgramVersion(Const Executable: String): String; Forward;
+
+Function BestClaudeInstall(Installs: TStrings; ReadProgramVersion: Boolean; Out Version: String): String;
+Var
+  I: Integer;
+  Path, PathVersion, BestVersion: String;
+Begin
+  Result := '';
+  Version := '';
+  BestVersion := '';
+  If Not Assigned(Installs) Then
     Exit;
-  Result := FindClaudeNpmExecutable;
+  For I := 0 To Installs.Count - 1 Do
+    Begin
+      Path := Installs[I];
+      PathVersion := ClaudeVersionOfExecutable(Path);
+      If (PathVersion = '') And ReadProgramVersion Then
+        PathVersion := ReadClaudeProgramVersion(Path);
+      If PathVersion = '' Then
+        Begin
+          If Result = '' Then
+            Result := Path;
+          Continue;
+        End;
+      If (BestVersion = '') Or (CompareClaudeVersions(PathVersion, BestVersion) > 0) Then
+        Begin
+          Result := Path;
+          BestVersion := PathVersion;
+          Version := PathVersion;
+        End
+      Else If (CompareClaudeVersions(PathVersion, BestVersion) = 0) And (Not InstallPathNamesVersion(Path)) And
+        InstallPathNamesVersion(Result) Then
+        Begin
+          { Same version: keep the launcher, not the version file it names. }
+          Result := Path;
+          Version := PathVersion;
+        End;
+    End;
+End;
+
+Function DetectClaudeExecutable: String;
+Var
+  Installs: TStringList;
+  Version: String;
+Begin
+  Installs := TStringList.Create;
+  Try
+    CollectClaudeInstalls(Installs);
+    Result := BestClaudeInstall(Installs, False, Version);
+  Finally
+    Installs.Free;
+  End;
+End;
+
+Function LocateClaudeExecutable(Out Version: String): String;
+Var
+  Installs: TStringList;
+Begin
+  Installs := TStringList.Create;
+  Try
+    CollectClaudeInstalls(Installs);
+    Result := BestClaudeInstall(Installs, True, Version);
+  Finally
+    Installs.Free;
+  End;
 End;
 
 Function ClaudeDesktopProfileOf(Const RuntimePath: String): String;
@@ -527,24 +837,50 @@ Begin
     Result := Copy(RuntimePath, 1, At - 1);
 End;
 
-Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
+Function ReplaceWithNewerInstall(Const Saved, Found: String; Out Moved: Boolean): String;
 Var
-  Profile, Found: String;
+  SavedVersion, FoundVersion: String;
 Begin
   Moved := False;
   Result := Saved;
-  If (Saved = '') Or FileIsExecutable(Saved) Then
+  If (Found = '') Or (CompareFilenames(Found, Saved) = 0) Then
     Exit;
-  Profile := ClaudeDesktopProfileOf(Saved);
-  If Profile = '' Then
-    Exit;
-  { Only the same profile: another install or another user's copy is not a silent replacement. }
-  Found := FindClaudeInDesktopData(Profile);
-  If (Found <> '') And (CompareFilenames(Found, Saved) <> 0) Then
+  If Not FileIsExecutable(Saved) Then
+    Begin
+      Result := Found;
+      Moved := True;
+      Exit;
+    End;
+  SavedVersion := ClaudeVersionOfExecutable(Saved);
+  FoundVersion := ClaudeVersionOfExecutable(Found);
+  If (FoundVersion <> '') And ((SavedVersion = '') Or (CompareClaudeVersions(FoundVersion, SavedVersion) > 0)) Then
     Begin
       Result := Found;
       Moved := True;
     End;
+End;
+
+Function ResolveClaudeRuntime(Const Saved: String; Out Moved: Boolean): String;
+Var
+  Profile, VersionsDir: String;
+Begin
+  Moved := False;
+  Result := Saved;
+  If Saved = '' Then
+    Exit;
+  VersionsDir := NativeVersionsDirOf(Saved);
+  If (VersionsDir = '') And (CompareFilenames(Saved, NativeLauncherPath) = 0) Then
+    VersionsDir := UserNativeVersionsDir;
+  If VersionsDir <> '' Then
+    Begin
+      { Only this install's versions directory. Another user's copy is not a silent replacement. }
+      Result := ReplaceWithNewerInstall(Saved, FindClaudeInNativeVersions(VersionsDir), Moved);
+      Exit;
+    End;
+  Profile := ClaudeDesktopProfileOf(Saved);
+  If Profile = '' Then
+    Exit;
+  Result := ReplaceWithNewerInstall(Saved, FindClaudeInDesktopData(Profile), Moved);
 End;
 
 Function ClaudeRuntimeFromBrowsedPath(Const BrowsedPath: String): String;
@@ -1132,6 +1468,32 @@ Begin
     If PromptFile <> '' Then
       DeleteFile(PromptFile);
     {$ENDIF}
+  End;
+End;
+
+Function ReadClaudeProgramVersion(Const Executable: String): String;
+Var
+  Args, Environment: TStringList;
+  StdoutText, StderrText, ErrorText: String;
+  ExitCode: Integer;
+Begin
+  Result := '';
+  If Not FileIsExecutable(Executable) Then
+    Exit;
+  Args := TStringList.Create;
+  Environment := TStringList.Create;
+  Try
+    Args.Add('--version');
+    BuildClaudeEnvironment(Environment);
+    If Not RunCaptured(Executable, '', Args, Environment, '', ClaudeStatusTimeoutMs, StdoutText, StderrText, ExitCode,
+      ErrorText) Then
+      Exit;
+    Result := ClaudeVersionText(StdoutText);
+    If Result = '' Then
+      Result := ClaudeVersionText(StderrText);
+  Finally
+    Environment.Free;
+    Args.Free;
   End;
 End;
 

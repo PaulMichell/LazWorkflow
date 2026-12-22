@@ -218,7 +218,7 @@ Type
     TurnTarget, TurnConnection, ActiveRuntime, PlanSessionKey: String;
     TurnResult: TAssistantTurnSnapshot;
     FTurnEventsFile: String;
-    FClaudeRuntime, FClaudeModel, FClaudeEffort, FClaudeRateLimitJson: String;
+    FClaudeRuntime, FClaudeModel, FClaudeEffort, FClaudeRateLimitJson, FClaudeModelsJson: String;
     FPublishedUsage: TAssistantTurnUsage;
     FPlanItemUsage: String;
     FIDEWorkspace: TAssistantIDEWorkspace;
@@ -1476,7 +1476,9 @@ Begin
         AddModel('grok-3');
       End
     Else If (FActiveBackend = 'codex') Then
-      CollectCodexModelIds(FCodexModelsJson, Models);
+      CollectCodexModelIds(FCodexModelsJson, Models)
+    Else If FActiveBackend = 'claude' Then
+      CollectClaudeModels(FClaudeModelsJson, Models);
     AddModel(FActiveModel);
     Beyond := False;
     For Index := 0 To Models.Count - 1 Do
@@ -2851,6 +2853,7 @@ Var
   Item: TAssistantConnection;
   PreviousId: String;
   RuntimeMoved: Boolean;
+  Located, LocatedVersion, SavedVersion: String;
 Begin
   PreviousId := FActiveConnectionId;
   ActiveRuntime := '';
@@ -2872,6 +2875,7 @@ Begin
     FClaudeRuntime := '';
     FClaudeModel := '';
     FClaudeEffort := '';
+    FClaudeModelsJson := '';
     FActiveEffort := '';
     FActiveApproval := '';
     If Not Assigned(LazarusIDE) Then Exit;
@@ -2914,12 +2918,26 @@ Begin
         End
       Else If (FActiveBackend = 'claude') Then
         Begin
-          { A desktop-app update replaces the versioned folder the saved path names. }
+          { A native update keeps the old binary, and a package update may live on another path. }
           FClaudeRuntime := ResolveClaudeRuntime(Item.Runtime, RuntimeMoved);
+          FClaudeModelsJson := Item.CachedModelsJson;
+          If (Item.Runtime = '') Or ClaudeInstallIsManaged(Item.Runtime) Or ClaudeInstallIsManaged(FClaudeRuntime) Then
+            Begin
+              Located := LocateClaudeExecutable(LocatedVersion);
+              SavedVersion := ClaudeVersionOfExecutable(FClaudeRuntime);
+              If (Located <> '') And (LocatedVersion <> '') And ((FClaudeRuntime = '') Or
+                (Not FileIsExecutable(FClaudeRuntime)) Or (SavedVersion = '') Or
+                (CompareClaudeVersions(LocatedVersion, SavedVersion) > 0)) And
+                (CompareFilenames(Located, FClaudeRuntime) <> 0) Then
+                Begin
+                  RuntimeMoved := True;
+                  FClaudeRuntime := Located;
+                End;
+            End;
           If RuntimeMoved Then
             Begin
               WorkflowLogger.Info('ProjectAssistant', 'Claude Code moved from ' + Item.Runtime + ' to ' + FClaudeRuntime +
-                ' after a desktop app update. The connection now uses the new path.');
+                ' after an update. The connection now uses the new path.');
               Item.Runtime := FClaudeRuntime;
               Connections.Save;
             End;
@@ -2948,7 +2966,8 @@ Begin
         FCodexModelsJson := '';
         FClaudeRuntime := '';
         FClaudeModel := '';
-    FClaudeEffort := '';
+        FClaudeEffort := '';
+        FClaudeModelsJson := '';
         FActiveEffort := '';
         FActiveApproval := '';
         WorkflowLogger.Error('PluginBoundary', 'TProjectAssistantForm.LoadConnectionSettings: ' + E.Message);
@@ -5491,7 +5510,9 @@ Begin
         AddModel('grok-3');
       End
     Else If (FActiveBackend = 'codex') Then
-      CollectCodexModelIds(FCodexModelsJson, Models);
+      CollectCodexModelIds(FCodexModelsJson, Models)
+    Else If FActiveBackend = 'claude' Then
+      CollectClaudeModels(FClaudeModelsJson, Models);
     AddModel(FActiveModel);
     If Models.Count = 0 Then
       Begin

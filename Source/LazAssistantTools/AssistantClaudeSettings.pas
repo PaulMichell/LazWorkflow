@@ -58,9 +58,11 @@ Begin
 End;
 
 Procedure TClaudeSettingsPage.ApplyNew(Host: TComponent; Item: TAssistantConnection);
+Var
+  Version: String;
 Begin
   If Assigned(Item) And (Item.Backend = 'claude') Then
-    Item.Runtime := DetectClaudeExecutable;
+    Item.Runtime := LocateClaudeExecutable(Version);
 End;
 
 Function TClaudeSettingsPage.ModelText(Host: TComponent): String;
