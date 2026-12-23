@@ -40,7 +40,7 @@ Implementation
 Uses
   Classes, SysUtils, SyncObjs, AssistantCompatibleBackend, AssistantCompatibleClient, AssistantConnections,
   AssistantConversation, AssistantEvents, AssistantHttps, AssistantImages, AssistantProtocol, AssistantSampler,
-  AssistantToolSpecs, AssistantToolWire, WorkflowSettings;
+  AssistantToolSpecs, AssistantToolWire, AssistantTools, WorkflowLog, WorkflowSettings;
 
 Const
   MaxInspectRounds = 12;
@@ -68,6 +68,8 @@ Type
     Flag: Boolean;
     Stream: THttpsStreamControl;
   Public
+    { Read by the IDE-thread wait so Stop does not sit until the compile timeout. }
+    StopFlag: LongInt;
     Constructor Create;
     Destructor Destroy; Override;
     Procedure RequestCancel;
@@ -79,6 +81,7 @@ Type
   TCompatibleTurnThread = Class(TThread)
   Private
     Gate: ICompatibleRun;
+    CancelRun: TCompatibleRun;
     Sink: IAssistantTurnEvents;
     Gateway: IAssistantTurnTools;
     Input: TAssistantTurnInput;
@@ -224,6 +227,7 @@ Begin
   EnterCriticalSection(Lock);
   Try
     Flag := True;
+    InterlockedExchange(StopFlag, 1);
     Current := Stream;
   Finally
     LeaveCriticalSection(Lock);
@@ -431,7 +435,19 @@ Begin
       Publish(aekToolStarted, AssistantPhaseRunning, EventText(CallItem.Arguments), CallItem.Name, CallItem.Id, True, 0);
       Started := GetTickCount64;
       Output := '';
-      Ok := ExecuteTurnTool(Gateway, Input.RunId, CallItem.Id, CallItem.Name, CallItem.Arguments, Output, Media);
+      Media := Default(TTurnMedia);
+      Try
+        Ok := ExecuteTurnTool(Gateway, Input.RunId, CallItem.Id, CallItem.Name, CallItem.Arguments, Output, Media);
+      Except
+        On E: Exception Do
+          Begin
+            { A tool fault must be handed back. Escaping here ends the turn with only the exception message. }
+            ReportPluginException('TCompatibleTurnThread.ExecuteTools', E);
+            Ok := False;
+            Output := 'Tool failed: ' + E.ClassName + ': ' + E.Message;
+            Media := Default(TTurnMedia);
+          End;
+      End;
       Publish(aekToolCompleted, AssistantPhaseRunning, EventText(Output), CallItem.Name, CallItem.Id, Ok,
         Integer(GetTickCount64 - Started));
       Inc(ToolCount);
@@ -484,6 +500,8 @@ Var
   Usage: TAssistantTurnUsage;
   ToolsUsed, Truncated: Boolean;
 Begin
+  If Assigned(CancelRun) Then
+    BindToolStopFlag(@CancelRun.StopFlag);
   Parser := TAssistantSseParser.Create;
   Try
     Try
@@ -578,9 +596,10 @@ Begin
       FinishTurn(Parser.Content, Parser.Thinking, '', Reported, afkNone, False, Truncated, True, ToolCount, Round, Usage);
     Except
       On E: Exception Do
-        FinishTurn('', '', E.Message, '', afkTurnFailed, False, False, False, 0, 0, Default(TAssistantTurnUsage));
+        FinishTurn('', '', E.ClassName + ': ' + E.Message, '', afkTurnFailed, False, False, False, 0, 0, Default(TAssistantTurnUsage));
     End;
   Finally
+    UnbindToolAbortThread;
     Parser.Free;
     Sink := Nil;
     Gateway := Nil;
@@ -594,6 +613,7 @@ Var
   Call: TCompatibleCall;
   ErrorText, Headers: String;
   Worker: TCompatibleTurnThread;
+  RunObject: TCompatibleRun;
   CancelGate: ICompatibleRun;
 Begin
   If Assigned(Run) Then
@@ -612,8 +632,10 @@ Begin
   If Not HeadersFor(Call, Headers, ErrorText) Then
     Raise EAssistantTurnUnavailable.Create(ErrorText);
   Headers := '';
-  CancelGate := TCompatibleRun.Create;
+  RunObject := TCompatibleRun.Create;
+  CancelGate := RunObject;
   Worker := TCompatibleTurnThread.Create;
+  Worker.CancelRun := RunObject;
   Worker.Gate := CancelGate;
   Worker.Sink := Events;
   Worker.Gateway := Tools;

@@ -4458,9 +4458,19 @@ Begin
           End;
         GAssistantToolMode := Gateway.Mode;
       End;
-    { Repeat the package check after Ask. A switch during the dialog must not write. }
-    If Not AssistantPackageTargetAllows(ToolName, ArgumentsJson, ErrorText) Then Exit;
-    Result := ExecuteAssistantTool(ToolName, ArgumentsJson, Mode, ResultText, ErrorText, ImageRefs);
+    Try
+      { Repeat the package check after Ask. A switch during the dialog must not write. }
+      If Not AssistantPackageTargetAllows(ToolName, ArgumentsJson, ErrorText) Then Exit;
+      Result := ExecuteAssistantTool(ToolName, ArgumentsJson, Mode, ResultText, ErrorText, ImageRefs);
+    Except
+      On E: Exception Do
+        Begin
+          { A tool fault, including an access violation, is handed back. It must not finish the turn. }
+          Result := False;
+          ErrorText := 'Tool failed: ' + E.ClassName + ': ' + E.Message;
+          ReportPluginException('ExecuteAssistantToolForMode', E);
+        End;
+    End;
   Finally
     If OnIde And (GIdeToolDepth > 0) Then
       Dec(GIdeToolDepth);

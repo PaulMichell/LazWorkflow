@@ -26,7 +26,7 @@ Procedure RevealAssistantEdit(Editor: TSourceEditorInterface; Const EditAt: TPoi
 Implementation
 
 Uses
-  SynEdit;
+  SynEdit, WorkflowLog;
 
 Function IsBoundary(Const S: String; Offset: Integer): Boolean;
 Begin
@@ -110,7 +110,22 @@ Begin
     Result := True;
   Except
     On E: Exception Do
-      ErrorText := 'Editor update failed; inspect the buffer before retrying: ' + E.Message;
+      Begin
+        ReportPluginException('ApplyAssistantEditorText', E);
+        { EndUpdate can raise after the buffer already holds the new text. Retrying would apply it twice. }
+        Try
+          If Editor.SourceText = NewText Then
+            Begin
+              Result := True;
+              ErrorText := '';
+              Exit;
+            End;
+        Except
+          On ReadError: Exception Do
+            ReportPluginException('ApplyAssistantEditorText.ReadBack', ReadError);
+        End;
+        ErrorText := 'Editor update failed; inspect the buffer before retrying: ' + E.Message;
+      End;
   End;
 End;
 

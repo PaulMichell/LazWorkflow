@@ -1,8 +1,8 @@
 Program AssistantEditorEditsTest;
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Controls, Classes, SysUtils, Types, AssistantFormSave,
-  SynEdit, SrcEditorIntf, AssistantConversation, AssistantEditorEdits, AssistantToolBroker, AssistantProtocol, fpjson,
-  jsonparser;
+  SynEdit, SrcEditorIntf, AssistantConversation, AssistantEditorEdits, AssistantIDEGateway, AssistantToolBroker,
+  AssistantProtocol, fpjson, jsonparser;
 Type
   { Exercise the real IDE interface's ReplaceText with a real SynEdit Undo stack.
     Only the editor methods used by that operation are implemented. }
@@ -18,6 +18,7 @@ Type
     Procedure SetSelection(Const Value: String); Override;
   Public
     Syn: TSynEdit;
+    RaiseOnEndUpdate: Boolean;
     Procedure SelectText(Const StartPos, EndPos: TPoint); Override;
     Procedure BeginUndoBlock; Override;
     Procedure EndUndoBlock; Override;
@@ -104,7 +105,11 @@ Begin Syn.EndUndoBlock; End;
 Procedure TTestEditor.BeginUpdate;
 Begin Syn.BeginUpdate; End;
 Procedure TTestEditor.EndUpdate;
-Begin Syn.EndUpdate; End;
+Begin
+  Syn.EndUpdate;
+  If RaiseOnEndUpdate Then
+    Raise Exception.Create('Access violation');
+End;
 Procedure Check(Const Title: String; Value: Boolean);
 Begin
   If Not Value Then Begin WriteLn(StdErr, 'FAIL ', Title); Halt(1); End;
@@ -315,6 +320,43 @@ Begin
   End;
 End;
 
+Type
+  THopThread = Class(TThread)
+    DoneFlag: LongInt;
+    HopOk, SawMain: Boolean;
+    HopError: String;
+    Procedure Execute; Override;
+    Procedure CheckThread;
+  End;
+
+Procedure THopThread.CheckThread;
+Begin
+  SawMain := GetCurrentThreadID = MainThreadID;
+End;
+
+Procedure THopThread.Execute;
+Begin
+  HopOk := RunAssistantIdeCall(@CheckThread, HopError);
+  InterlockedExchange(DoneFlag, 1);
+End;
+
+Procedure TestIdeThreadHop;
+Var
+  Hop: THopThread;
+Begin
+  Hop := THopThread.Create(True);
+  Try
+    Hop.FreeOnTerminate := False;
+    Hop.Start;
+    While InterlockedCompareExchange(Hop.DoneFlag, 0, 0) = 0 Do
+      CheckSynchronize(20);
+    Hop.WaitFor;
+    Check('worker IDE call reaches the main thread', Hop.HopOk And Hop.SawMain);
+  Finally
+    Hop.Free;
+  End;
+End;
+
 Var Ed: TTestEditor; Host: TForm; Before, UserText, Changed, Err: String;
 Begin
   Application.Initialize;
@@ -362,6 +404,15 @@ Begin
     Check('CRLF text', Ed.SourceText = Changed);
     Ed.Syn.Undo;
     Check('CRLF Undo', Ed.SourceText = Before);
+    Ed.Syn.Text := 'alpha' + LineEnding;
+    Before := Ed.SourceText;
+    Changed := 'beta' + LineEnding;
+    Ed.RaiseOnEndUpdate := True;
+    Check('applied edit survives an EndUpdate access violation', ApplyAssistantEditorText(Ed, Before, Changed, Err));
+    Check('access violation did not leave the old text', Ed.SourceText = Changed);
+    Check('successful apply reports no error', Err = '');
+    Ed.RaiseOnEndUpdate := False;
+    TestIdeThreadHop;
     TestFormPair(Host);
     TestBroker(Ed);
   Finally
