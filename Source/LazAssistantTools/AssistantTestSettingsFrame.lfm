@@ -1,7 +1,194 @@
 object AssistantTestSettingsFrame: TAssistantTestSettingsFrame
   Left = 0
-  Height = 530
+  Height = 580
   Top = 0
   Width = 850
+  ChildSizing.LeftRightSpacing = 16
+  ChildSizing.TopBottomSpacing = 16
+  ChildSizing.HorizontalSpacing = 8
+  ChildSizing.VerticalSpacing = 6
+  ClientHeight = 580
+  ClientWidth = 850
   TabOrder = 0
+  object ProjectLabel: TLabel
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = Owner
+    AnchorSideRight.Control = Owner
+    AnchorSideRight.Side = asrBottom
+    Left = 16
+    Height = 17
+    Top = 16
+    Width = 818
+    Anchors = [akTop, akLeft, akRight]
+    Caption = 'Select a saved project or package to configure its test command.'
+    ParentColor = False
+    WordWrap = True
+  end
+  object EnabledCheck: TCheckBox
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = ProjectLabel
+    AnchorSideTop.Side = asrBottom
+    Left = 16
+    Height = 23
+    Top = 45
+    Width = 340
+    BorderSpacing.Top = 12
+    Caption = 'Enable the configured test command for this project'
+    TabOrder = 0
+  end
+  object ExecutableLabel: TLabel
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = EnabledCheck
+    AnchorSideTop.Side = asrBottom
+    Left = 16
+    Height = 17
+    Top = 80
+    Width = 390
+    BorderSpacing.Top = 12
+    Caption = 'Test executable (absolute path or relative to the project directory)'
+    ParentColor = False
+  end
+  object ExecutableEdit: TEdit
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = ExecutableLabel
+    AnchorSideTop.Side = asrBottom
+    AnchorSideRight.Control = BrowseButton
+    Left = 16
+    Height = 32
+    Top = 103
+    Width = 710
+    Anchors = [akTop, akLeft, akRight]
+    TabOrder = 1
+  end
+  object BrowseButton: TButton
+    AnchorSideTop.Control = ExecutableEdit
+    AnchorSideTop.Side = asrCenter
+    AnchorSideRight.Control = Owner
+    AnchorSideRight.Side = asrBottom
+    Left = 734
+    Height = 33
+    Top = 103
+    Width = 100
+    Anchors = [akTop, akRight]
+    AutoSize = True
+    Caption = 'Browse…'
+    Constraints.MinWidth = 100
+    OnClick = Browse
+    TabOrder = 2
+  end
+  object ArgumentLabel: TLabel
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = ExecutableEdit
+    AnchorSideTop.Side = asrBottom
+    Left = 16
+    Height = 17
+    Top = 147
+    Width = 419
+    BorderSpacing.Top = 12
+    Caption = 'Arguments — one nonempty argument per line, without shell quoting'
+    ParentColor = False
+  end
+  object ArgumentMemo: TMemo
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = ArgumentLabel
+    AnchorSideTop.Side = asrBottom
+    AnchorSideRight.Control = Owner
+    AnchorSideRight.Side = asrBottom
+    Left = 16
+    Height = 145
+    Top = 170
+    Width = 818
+    Anchors = [akTop, akLeft, akRight]
+    ScrollBars = ssBoth
+    TabOrder = 3
+    WordWrap = False
+  end
+  object TimeoutLabel: TLabel
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = TimeoutEdit
+    AnchorSideTop.Side = asrCenter
+    Left = 16
+    Height = 17
+    Top = 334
+    Width = 110
+    Caption = 'Timeout (seconds)'
+    ParentColor = False
+  end
+  object TimeoutEdit: TSpinEdit
+    AnchorSideLeft.Control = TimeoutLabel
+    AnchorSideLeft.Side = asrBottom
+    AnchorSideTop.Control = ArgumentMemo
+    AnchorSideTop.Side = asrBottom
+    Left = 134
+    Height = 32
+    Top = 327
+    Width = 130
+    BorderSpacing.Top = 12
+    MaxValue = 3600
+    MinValue = 1
+    TabOrder = 4
+    Value = 600
+  end
+  object ReportCombo: TComboBox
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = TimeoutEdit
+    AnchorSideTop.Side = asrBottom
+    Left = 16
+    Height = 33
+    Top = 371
+    Width = 350
+    BorderSpacing.Top = 12
+    ItemHeight = 0
+    ItemIndex = 0
+    Items.Strings = (
+      'Process exit only (no test count)'
+      'FPCUnit XML on stdout'
+    )
+    Style = csDropDownList
+    TabOrder = 5
+    Text = 'Process exit only (no test count)'
+  end
+  object MinimumLabel: TLabel
+    AnchorSideLeft.Control = ReportCombo
+    AnchorSideLeft.Side = asrBottom
+    AnchorSideTop.Control = ReportCombo
+    AnchorSideTop.Side = asrCenter
+    Left = 390
+    Height = 17
+    Top = 379
+    Width = 148
+    BorderSpacing.Left = 24
+    Caption = 'Minimum executed tests'
+    ParentColor = False
+  end
+  object MinimumEdit: TSpinEdit
+    AnchorSideLeft.Control = MinimumLabel
+    AnchorSideLeft.Side = asrBottom
+    AnchorSideTop.Control = ReportCombo
+    AnchorSideTop.Side = asrCenter
+    Left = 546
+    Height = 32
+    Top = 371
+    Width = 130
+    MaxValue = 1000000
+    MinValue = 1
+    TabOrder = 6
+    Value = 1
+  end
+  object NoteLabel: TLabel
+    AnchorSideLeft.Control = Owner
+    AnchorSideTop.Control = ReportCombo
+    AnchorSideTop.Side = asrBottom
+    AnchorSideRight.Control = Owner
+    AnchorSideRight.Side = asrBottom
+    Left = 16
+    Height = 51
+    Top = 416
+    Width = 818
+    Anchors = [akTop, akLeft, akRight]
+    BorderSpacing.Top = 12
+    Caption = 'Tests run after a current successful build. FPCUnit XML must be the complete stdout report; ignored tests do not count towards the minimum. Exit-only mode records process success without verifying test counts. The assistant uses this exact command. Settings are stored in the selected target document.'
+    ParentColor = False
+    WordWrap = True
+  end
 end

@@ -8,7 +8,9 @@ Unit AssistantSettingsForm;
   in SkillsGroup. The skill-name cell hint shows the file path. Kind-specific
   groups stay here. General groups are alTop in reverse resource order so the
   page reads Transcript, Prompt, Context, Recovery, then Skills.
-  Recovery is the first alTop group so it sits just above Skills. Reviewed 2026-10-16. }
+  Recovery is the first alTop group so it sits just above Skills. Reviewed 2026-10-16.
+  Rows are anchored to each other and each group's ChildSizing owns its gutters. Groups on a connection page keep
+  20px clear on the right, because GTK shows the scroll bar without aligning the page again. Reviewed 2026-12-23. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -27,6 +29,7 @@ Type
   TAssistantSettingsForm = Class(TForm)
     SettingsPages: TPageControl;
     GeneralPage: TTabSheet;
+    GeneralScroll: TScrollBox;
     SkillsGroup: TGroupBox;
     SkillsHintLabel: TLabel;
     SkillPathLabel: TLabel;
@@ -196,6 +199,7 @@ Type
     ClaudeAccountItem: TMenuItem;
     Procedure FormCloseQuery(Sender: TObject; Var CanClose: Boolean);
     Procedure FormCreate(Sender: TObject);
+    Procedure FormShow(Sender: TObject);
     Procedure AddConnectionClick(Sender: TObject);
     Procedure RemoveConnectionClick(Sender: TObject);
     Procedure ConnectionChanged(Sender: TObject);
@@ -584,6 +588,23 @@ Begin
   PopulateSkills;
   RefreshAuthStatus;
   SettingsPages.ActivePage := ConnectionsPage;
+End;
+
+{ The designed height suits a large display. On a smaller one, stay clear of the title bar and the desktop panels. }
+Procedure TAssistantSettingsForm.FormShow(Sender: TObject);
+Var
+  Area: TRect;
+  NewWidth, NewHeight: Integer;
+Begin
+  Area := Monitor.WorkareaRect;
+  NewWidth := Width;
+  NewHeight := Height;
+  If NewWidth > Area.Width Then
+    NewWidth := Area.Width;
+  If NewHeight > Area.Height - Scale96ToForm(48) Then
+    NewHeight := Area.Height - Scale96ToForm(48);
+  If (NewWidth <> Width) Or (NewHeight <> Height) Then
+    SetBounds(Area.Left + (Area.Width - NewWidth) Div 2, Area.Top + (Area.Height - NewHeight) Div 2, NewWidth, NewHeight);
 End;
 
 Destructor TAssistantSettingsForm.Destroy;

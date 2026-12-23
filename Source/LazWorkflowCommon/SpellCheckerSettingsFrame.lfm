@@ -15,22 +15,35 @@ object SpellCheckerSettingsFrame: TSpellCheckerSettingsFrame
     Width = 496
     Align = alClient
     Caption = 'Spell checking'
-    ClientHeight = 183
+    ChildSizing.LeftRightSpacing = 8
+    ChildSizing.TopBottomSpacing = 8
+    ChildSizing.HorizontalSpacing = 8
+    ChildSizing.VerticalSpacing = 6
+    ClientHeight = 228
     ClientWidth = 492
     TabOrder = 0
     object EngineLabel: TLabel
-      Left = 12
+      AnchorSideLeft.Control = SpellGroup
+      AnchorSideTop.Control = EngineCombo
+      AnchorSideTop.Side = asrCenter
+      Left = 8
       Height = 18
-      Top = 12
-      Width = 48
+      Top = 15
+      Width = 104
       Caption = 'Engine:'
+      Constraints.MinWidth = 104
       ParentColor = False
     end
     object EngineCombo: TComboBox
+      AnchorSideLeft.Control = EngineLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = SpellGroup
+      AnchorSideRight.Control = SpellGroup
+      AnchorSideRight.Side = asrBottom
       Left = 120
       Height = 32
-      Top = 6
-      Width = 360
+      Top = 8
+      Width = 364
       Anchors = [akTop, akLeft, akRight]
       ItemHeight = 0
       ItemIndex = 1
@@ -46,73 +59,114 @@ object SpellCheckerSettingsFrame: TSpellCheckerSettingsFrame
       Text = 'Auto (Hunspell, then ASpell)'
     end
     object LanguageLabel: TLabel
-      Left = 12
+      AnchorSideLeft.Control = SpellGroup
+      AnchorSideTop.Control = LanguageCombo
+      AnchorSideTop.Side = asrCenter
+      Left = 8
       Height = 18
-      Top = 50
-      Width = 66
+      Top = 53
+      Width = 104
       Caption = 'Language:'
+      Constraints.MinWidth = 104
       ParentColor = False
     end
     object LanguageCombo: TComboBox
+      AnchorSideLeft.Control = LanguageLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = EngineCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpellGroup
+      AnchorSideRight.Side = asrBottom
       Left = 120
       Height = 32
-      Top = 44
-      Width = 360
+      Top = 46
+      Width = 364
       Anchors = [akTop, akLeft, akRight]
       ItemHeight = 0
       TabOrder = 1
     end
     object LibraryLabel: TLabel
-      Left = 12
+      AnchorSideLeft.Control = SpellGroup
+      AnchorSideTop.Control = LibraryEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
       Height = 18
-      Top = 88
-      Width = 48
+      Top = 91
+      Width = 104
       Caption = 'Library:'
+      Constraints.MinWidth = 104
       ParentColor = False
     end
     object LibraryEdit: TEdit
+      AnchorSideLeft.Control = LibraryLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = LanguageCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpellGroup
+      AnchorSideRight.Side = asrBottom
       Left = 120
       Height = 32
-      Top = 82
-      Width = 360
+      Top = 84
+      Width = 364
       Anchors = [akTop, akLeft, akRight]
       TabOrder = 2
     end
     object DictDirLabel: TLabel
-      Left = 12
+      AnchorSideLeft.Control = SpellGroup
+      AnchorSideTop.Control = DictDirEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
       Height = 18
-      Top = 126
-      Width = 92
+      Top = 129
+      Width = 104
       Caption = 'Dictionary dir:'
+      Constraints.MinWidth = 104
       ParentColor = False
     end
     object DictDirEdit: TEdit
+      AnchorSideLeft.Control = DictDirLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = LibraryEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpellGroup
+      AnchorSideRight.Side = asrBottom
       Left = 120
       Height = 32
-      Top = 120
-      Width = 360
+      Top = 122
+      Width = 364
       Anchors = [akTop, akLeft, akRight]
       TabOrder = 3
     end
     object LocateButton: TButton
+      AnchorSideLeft.Control = DictDirEdit
+      AnchorSideTop.Control = DictDirEdit
+      AnchorSideTop.Side = asrBottom
       Left = 120
-      Height = 28
-      Top = 156
-      Width = 200
+      Height = 33
+      Top = 160
+      Width = 160
+      AutoSize = True
       Caption = 'Locate Spellchecker'
+      Constraints.MinWidth = 160
       OnClick = LocateButtonClick
       TabOrder = 4
     end
     object StatusLabel: TLabel
-      Left = 12
+      AnchorSideLeft.Control = DictDirEdit
+      AnchorSideTop.Control = LocateButton
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpellGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 120
       Height = 18
-      Top = 192
-      Width = 468
+      Top = 199
+      Width = 364
       Anchors = [akTop, akLeft, akRight]
       Caption = 'No engine loaded — memo only'
       Font.Color = clGrayText
       ParentColor = False
       ParentFont = False
+      WordWrap = True
     end
   end
 end

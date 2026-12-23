@@ -1,477 +1,619 @@
 object AssistantSettingsForm: TAssistantSettingsForm
   Left = 180
-  Height = 860
+  Height = 900
   Top = 80
   Width = 980
   BorderStyle = bsSizeable
   Caption = 'Project Assistant Settings'
-  ClientHeight = 860
+  ClientHeight = 900
   ClientWidth = 980
-  Constraints.MinHeight = 760
+  Constraints.MinHeight = 520
   Constraints.MinWidth = 900
   OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
+  OnShow = FormShow
   Position = poScreenCenter
   LCLVersion = '5.99.0.0'
   object SettingsPages: TPageControl
     Left = 0
-    Height = 820
+    Height = 814
     Top = 0
     Width = 980
     Align = alClient
     TabOrder = 0
     object GeneralPage: TTabSheet
       Caption = 'General'
-      ClientHeight = 792
+      ClientHeight = 786
       ClientWidth = 972
-      object SkillsGroup: TGroupBox
+      object GeneralScroll: TScrollBox
         Left = 0
-        Height = 400
-        Top = 272
+        Height = 786
+        Top = 0
         Width = 972
+        HorzScrollBar.Page = 1
+        VertScrollBar.Page = 1
         Align = alClient
-        Caption = 'Skills'
-        Hint = 'Rows are documents and columns are modes. A tick sends that document in that mode. Chat sends none until Chat is ticked.'
-        ParentShowHint = False
-        ShowHint = True
-        TabOrder = 4
-        object SkillsHintLabel: TLabel
-          Left = 12
-          Height = 36
-          Top = 0
-          Width = 948
-          Align = alTop
-          AutoSize = False
-          Caption = 'Rows are documents and columns are modes. A tick sends that document in that mode. Chat sends none until Chat is ticked.'
-          ParentColor = False
-          WordWrap = True
-        end
-        object SkillPathLabel: TLabel
+        BorderStyle = bsNone
+        ClientHeight = 786
+        ClientWidth = 972
+        TabOrder = 0
+        object SkillsGroup: TGroupBox
           Left = 8
-          Height = 24
-          Top = 292
-          Width = 948
-          Align = alBottom
-          AutoSize = False
+          Height = 240
+          Top = 538
+          Width = 956
+          Align = alClient
           BorderSpacing.Left = 8
           BorderSpacing.Right = 8
-          Caption = 'Tick a cell to send that document in that mode.'
-          Layout = tlCenter
-          ParentColor = False
+          BorderSpacing.Bottom = 8
+          Caption = 'Skills'
+          ClientHeight = 220
+          ClientWidth = 952
+          Hint = 'Rows are documents and columns are modes. A tick sends that document in that mode. Chat sends none until Chat is ticked.'
           ParentShowHint = False
           ShowHint = True
+          TabOrder = 4
+          object SkillsHintLabel: TLabel
+            Left = 8
+            Height = 17
+            Top = 8
+            Width = 936
+            Align = alTop
+            BorderSpacing.Left = 8
+            BorderSpacing.Top = 8
+            BorderSpacing.Right = 8
+            BorderSpacing.Bottom = 6
+            Caption = 'Rows are documents and columns are modes. A tick sends that document in that mode. Chat sends none until Chat is ticked.'
+            ParentColor = False
+            WordWrap = True
+          end
+          object SkillPathLabel: TLabel
+            Left = 8
+            Height = 17
+            Top = 156
+            Width = 936
+            Align = alBottom
+            BorderSpacing.Left = 8
+            BorderSpacing.Right = 8
+            BorderSpacing.Bottom = 6
+            Caption = 'Tick a cell to send that document in that mode.'
+            Layout = tlCenter
+            ParentColor = False
+            ParentShowHint = False
+            ShowHint = True
+          end
+          object SkillsButtons: TPanel
+            Left = 8
+            Height = 33
+            Top = 179
+            Width = 936
+            Align = alBottom
+            AutoSize = True
+            BorderSpacing.Left = 8
+            BorderSpacing.Right = 8
+            BorderSpacing.Bottom = 8
+            BevelOuter = bvNone
+            ChildSizing.HorizontalSpacing = 8
+            ChildSizing.Layout = cclLeftToRightThenTopToBottom
+            ChildSizing.ControlsPerLine = 2
+            ClientHeight = 33
+            ClientWidth = 936
+            TabOrder = 1
+            object AddSkillButton: TButton
+              Left = 0
+              Height = 33
+              Top = 0
+              Width = 100
+              AutoSize = True
+              Caption = 'Add…'
+              Constraints.MinWidth = 100
+              Hint = 'Load one or more skill or guidance files. The files stay where they are.'
+              OnClick = AddSkillButtonClick
+              ParentShowHint = False
+              ShowHint = True
+              TabOrder = 0
+            end
+            object RemoveSkillButton: TButton
+              Left = 108
+              Height = 33
+              Top = 0
+              Width = 100
+              AutoSize = True
+              Caption = 'Remove'
+              Constraints.MinWidth = 100
+              Enabled = False
+              Hint = 'Drop the selected document from this list. The file is not deleted.'
+              OnClick = RemoveSkillButtonClick
+              ParentShowHint = False
+              ShowHint = True
+              TabOrder = 1
+            end
+          end
+          object SkillsGrid: TStringGrid
+            Left = 8
+            Height = 119
+            Top = 31
+            Width = 936
+            Align = alClient
+            AutoFillColumns = True
+            BorderSpacing.Left = 8
+            BorderSpacing.Right = 8
+            BorderSpacing.Bottom = 6
+            ColCount = 6
+            Columns = <            
+              item
+                ButtonStyle = cbsNone
+                ReadOnly = True
+                Title.Caption = 'Skill'
+                Width = 280
+              end            
+              item
+                ButtonStyle = cbsCheckboxColumn
+                Title.Alignment = taCenter
+                Title.Caption = 'Chat'
+                ValueChecked = '1'
+                ValueUnchecked = '0'
+                Width = 96
+              end            
+              item
+                ButtonStyle = cbsCheckboxColumn
+                Title.Alignment = taCenter
+                Title.Caption = 'Inspect'
+                ValueChecked = '1'
+                ValueUnchecked = '0'
+                Width = 96
+              end            
+              item
+                ButtonStyle = cbsCheckboxColumn
+                Title.Alignment = taCenter
+                Title.Caption = 'Document'
+                ValueChecked = '1'
+                ValueUnchecked = '0'
+                Width = 96
+              end            
+              item
+                ButtonStyle = cbsCheckboxColumn
+                Title.Alignment = taCenter
+                Title.Caption = 'Plan'
+                ValueChecked = '1'
+                ValueUnchecked = '0'
+                Width = 96
+              end            
+              item
+                ButtonStyle = cbsCheckboxColumn
+                Title.Alignment = taCenter
+                Title.Caption = 'Build'
+                ValueChecked = '1'
+                ValueUnchecked = '0'
+                Width = 96
+              end>
+            Constraints.MinHeight = 110
+            FixedCols = 0
+            FixedRows = 1
+            Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goDrawFocusSelected, goColSizing, goEditing, goRowSelect, goThumbTracking, goSmoothScroll, goCellHints]
+            ParentShowHint = False
+            ShowHint = True
+            RowCount = 1
+            TabOrder = 0
+            OnGetCellHint = SkillsGridGetCellHint
+            OnSelection = SkillsGridSelection
+          end
         end
-        object SkillsButtons: TPanel
-          Left = 0
-          Height = 44
-          Top = 316
-          Width = 968
-          Align = alBottom
-          BevelOuter = bvNone
+        object RecoveryGroup: TGroupBox
+          Left = 8
+          Height = 152
+          Top = 378
+          Width = 956
+          Align = alTop
+          AutoSize = True
+          BorderSpacing.Left = 8
+          BorderSpacing.Right = 8
+          BorderSpacing.Bottom = 8
+          Caption = 'Recovery'
           ChildSizing.LeftRightSpacing = 8
           ChildSizing.TopBottomSpacing = 8
           ChildSizing.HorizontalSpacing = 8
-          ChildSizing.Layout = cclLeftToRightThenTopToBottom
-          ChildSizing.ControlsPerLine = 2
-          ClientHeight = 44
-          ClientWidth = 968
-          TabOrder = 1
-          object AddSkillButton: TButton
+          ChildSizing.VerticalSpacing = 4
+          ClientHeight = 132
+          ClientWidth = 952
+          TabOrder = 3
+          object ReconnectIntervalLabel: TLabel
+            AnchorSideLeft.Control = RecoveryGroup
+            AnchorSideTop.Control = RecoveryGroup
             Left = 8
-            Height = 28
+            Height = 17
             Top = 8
-            Width = 120
-            Caption = 'Add…'
-            Hint = 'Load one or more skill or guidance files. The files stay where they are.'
-            OnClick = AddSkillButtonClick
+            Width = 166
+            Caption = 'Reconnect interval, seconds'
+            ParentColor = False
+          end
+          object ReconnectIntervalEdit: TSpinEdit
+            AnchorSideLeft.Control = RecoveryGroup
+            AnchorSideTop.Control = ReconnectIntervalLabel
+            AnchorSideTop.Side = asrBottom
+            Left = 8
+            Height = 32
+            Top = 29
+            Width = 100
+            Hint = 'Wait after a lost connection. Stop still interrupts the wait.'
+            MaxValue = 3600
+            MinValue = 0
             ParentShowHint = False
             ShowHint = True
             TabOrder = 0
+            Value = 30
           end
-          object RemoveSkillButton: TButton
-            Left = 136
-            Height = 28
+          object CreditRetryLabel: TLabel
+            AnchorSideLeft.Control = ContinuationCapLabel
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = RecoveryGroup
+            Left = 340
+            Height = 17
             Top = 8
-            Width = 120
-            Caption = 'Remove'
-            Enabled = False
-            Hint = 'Drop the selected document from this list. The file is not deleted.'
-            OnClick = RemoveSkillButtonClick
+            Width = 317
+            BorderSpacing.Left = 32
+            Caption = 'Credit retry when the reset time is unknown, minutes'
+            ParentColor = False
+          end
+          object CreditRetryEdit: TSpinEdit
+            AnchorSideLeft.Control = CreditRetryLabel
+            AnchorSideTop.Control = CreditRetryLabel
+            AnchorSideTop.Side = asrBottom
+            Left = 340
+            Height = 32
+            Top = 29
+            Width = 100
+            Hint = 'Used only when the error does not name a reset time.'
+            MaxValue = 10080
+            MinValue = 0
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 1
+            Value = 60
+          end
+          object ContinuationCapLabel: TLabel
+            AnchorSideLeft.Control = RecoveryGroup
+            AnchorSideTop.Control = ReconnectIntervalEdit
+            AnchorSideTop.Side = asrBottom
+            Left = 8
+            Height = 17
+            Top = 69
+            Width = 300
+            BorderSpacing.Top = 8
+            Caption = 'Automatic continuations per task'
+            Constraints.MinWidth = 300
+            ParentColor = False
+          end
+          object ContinuationCapEdit: TSpinEdit
+            AnchorSideLeft.Control = RecoveryGroup
+            AnchorSideTop.Control = ContinuationCapLabel
+            AnchorSideTop.Side = asrBottom
+            Left = 8
+            Height = 32
+            Top = 90
+            Width = 100
+            Hint = 'How many times an unfinished turn resumes in the same conversation.'
+            MaxValue = 20
+            MinValue = 0
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 2
+            Value = 3
+          end
+          object FaultRetryLabel: TLabel
+            AnchorSideLeft.Control = CreditRetryLabel
+            AnchorSideTop.Control = CreditRetryEdit
+            AnchorSideTop.Side = asrBottom
+            Left = 340
+            Height = 17
+            Top = 69
+            Width = 134
+            BorderSpacing.Top = 8
+            Caption = 'Fault retries per action'
+            ParentColor = False
+          end
+          object FaultRetryEdit: TSpinEdit
+            AnchorSideLeft.Control = CreditRetryLabel
+            AnchorSideTop.Control = FaultRetryLabel
+            AnchorSideTop.Side = asrBottom
+            Left = 340
+            Height = 32
+            Top = 90
+            Width = 100
+            Hint = 'Retries of one HTTP round or one read-only tool. A lost connection is not capped by this.'
+            MaxValue = 10
+            MinValue = 0
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 3
+            Value = 1
+          end
+        end
+        object ContextGroup: TGroupBox
+          Left = 8
+          Height = 163
+          Top = 207
+          Width = 956
+          Align = alTop
+          AutoSize = True
+          BorderSpacing.Left = 8
+          BorderSpacing.Right = 8
+          BorderSpacing.Bottom = 8
+          Caption = 'Context'
+          ChildSizing.LeftRightSpacing = 8
+          ChildSizing.TopBottomSpacing = 8
+          ChildSizing.HorizontalSpacing = 8
+          ChildSizing.VerticalSpacing = 6
+          ClientHeight = 143
+          ClientWidth = 952
+          TabOrder = 2
+          object IncludeContextCheck: TCheckBox
+            AnchorSideLeft.Control = ContextGroup
+            AnchorSideTop.Control = ContextGroup
+            Left = 8
+            Height = 23
+            Top = 8
+            Width = 430
+            Caption = 'Include the active editor and the project file list with each message'
+            TabOrder = 0
+          end
+          object AutoCompactCheck: TCheckBox
+            AnchorSideLeft.Control = ContextGroup
+            AnchorSideTop.Control = IncludeContextCheck
+            AnchorSideTop.Side = asrBottom
+            Left = 8
+            Height = 23
+            Top = 37
+            Width = 280
+            Caption = 'Allow auto-compact context when needed'
             ParentShowHint = False
             ShowHint = True
             TabOrder = 1
           end
+          object AutoNewChatCheck: TCheckBox
+            AnchorSideLeft.Control = ContextGroup
+            AnchorSideTop.Control = NewChatPercentEdit
+            AnchorSideTop.Side = asrCenter
+            Left = 8
+            Height = 23
+            Top = 70
+            Width = 424
+            Caption = 'Continue a plan in a new chat when context reaches the threshold'
+            Checked = True
+            Hint = 'At the percent beside this box, Run Plan archives the chat and keeps walking the plan.'
+            ParentShowHint = False
+            ShowHint = True
+            State = cbChecked
+            TabOrder = 2
+          end
+          object NewChatPercentEdit: TSpinEdit
+            AnchorSideLeft.Control = AutoNewChatCheck
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = AutoCompactCheck
+            AnchorSideTop.Side = asrBottom
+            Left = 440
+            Height = 32
+            Top = 66
+            Width = 100
+            Hint = 'Percent of the context budget. Default 95.'
+            MaxValue = 99
+            MinValue = 50
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 3
+            Value = 95
+          end
+          object NewChatPercentLabel: TLabel
+            AnchorSideLeft.Control = NewChatPercentEdit
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = NewChatPercentEdit
+            AnchorSideTop.Side = asrCenter
+            Left = 548
+            Height = 17
+            Top = 73
+            Width = 11
+            Caption = '%'
+            ParentColor = False
+          end
+          object PlanRunEffortLabel: TLabel
+            AnchorSideLeft.Control = ContextGroup
+            AnchorSideTop.Control = PlanRunEffortCombo
+            AnchorSideTop.Side = asrCenter
+            Left = 8
+            Height = 17
+            Top = 112
+            Width = 100
+            Caption = 'Plan run effort'
+            Constraints.MinWidth = 100
+            ParentColor = False
+          end
+          object PlanRunEffortCombo: TComboBox
+            AnchorSideLeft.Control = PlanRunEffortLabel
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = NewChatPercentEdit
+            AnchorSideTop.Side = asrBottom
+            Left = 116
+            Height = 33
+            Top = 104
+            Width = 200
+            Hint = 'Effort for each plan item. Separate from the per-turn reasoning setting. Default leaves it to the model.'
+            ItemHeight = 0
+            ParentShowHint = False
+            ShowHint = True
+            Style = csDropDownList
+            TabOrder = 4
+          end
         end
-        object SkillsGrid: TStringGrid
-          Left = 0
-          Height = 256
-          Top = 36
-          Width = 968
-          Align = alClient
-          AutoFillColumns = True
-          ColCount = 6
-          Columns = <
-            item
-              ButtonStyle = cbsNone
-              ReadOnly = True
-              Title.Caption = 'Skill'
-              Width = 280
-            end
-            item
-              ButtonStyle = cbsCheckboxColumn
-              Title.Alignment = taCenter
-              Title.Caption = 'Chat'
-              ValueChecked = '1'
-              ValueUnchecked = '0'
-              Width = 96
-            end
-            item
-              ButtonStyle = cbsCheckboxColumn
-              Title.Alignment = taCenter
-              Title.Caption = 'Inspect'
-              ValueChecked = '1'
-              ValueUnchecked = '0'
-              Width = 96
-            end
-            item
-              ButtonStyle = cbsCheckboxColumn
-              Title.Alignment = taCenter
-              Title.Caption = 'Document'
-              ValueChecked = '1'
-              ValueUnchecked = '0'
-              Width = 96
-            end
-            item
-              ButtonStyle = cbsCheckboxColumn
-              Title.Alignment = taCenter
-              Title.Caption = 'Plan'
-              ValueChecked = '1'
-              ValueUnchecked = '0'
-              Width = 96
-            end
-            item
-              ButtonStyle = cbsCheckboxColumn
-              Title.Alignment = taCenter
-              Title.Caption = 'Build'
-              ValueChecked = '1'
-              ValueUnchecked = '0'
-              Width = 96
-            end
-          >
-          FixedCols = 0
-          FixedRows = 1
-          Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goDrawFocusSelected, goColSizing, goEditing, goRowSelect, goThumbTracking, goSmoothScroll, goCellHints]
-          ParentShowHint = False
-          ShowHint = True
-          RowCount = 1
-          TabOrder = 0
-          OnGetCellHint = SkillsGridGetCellHint
-          OnSelection = SkillsGridSelection
-        end
-      end
-      object RecoveryGroup: TGroupBox
-        Left = 0
-        Height = 160
-        Top = 248
-        Width = 972
-        Align = alTop
-        Caption = 'Recovery'
-        TabOrder = 3
-        object ReconnectIntervalLabel: TLabel
-          Left = 12
-          Height = 17
-          Top = 4
-          Width = 220
-          Caption = 'Reconnect interval, seconds'
-          ParentColor = False
-        end
-        object ReconnectIntervalEdit: TSpinEdit
-          Left = 12
-          Height = 28
-          Top = 24
-          Width = 88
-          Hint = 'Wait after a lost connection. Stop still interrupts the wait.'
-          MaxValue = 3600
-          MinValue = 0
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 0
-          Value = 30
-        end
-        object CreditRetryLabel: TLabel
-          Left = 360
-          Height = 17
-          Top = 4
-          Width = 460
-          Caption = 'Credit retry when the reset time is unknown, minutes'
-          ParentColor = False
-        end
-        object CreditRetryEdit: TSpinEdit
-          Left = 360
-          Height = 28
-          Top = 24
-          Width = 88
-          Hint = 'Used only when the error does not name a reset time.'
-          MaxValue = 10080
-          MinValue = 0
-          ParentShowHint = False
-          ShowHint = True
+        object PromptGroup: TGroupBox
+          Left = 8
+          Height = 59
+          Top = 140
+          Width = 956
+          Align = alTop
+          AutoSize = True
+          BorderSpacing.Left = 8
+          BorderSpacing.Right = 8
+          BorderSpacing.Bottom = 8
+          Caption = 'Prompt'
+          ChildSizing.LeftRightSpacing = 8
+          ChildSizing.TopBottomSpacing = 8
+          ClientHeight = 39
+          ClientWidth = 952
           TabOrder = 1
-          Value = 60
+          object EnterNewlineCheck: TCheckBox
+            AnchorSideLeft.Control = PromptGroup
+            AnchorSideTop.Control = PromptGroup
+            Left = 8
+            Height = 23
+            Top = 8
+            Width = 230
+            Caption = 'Enter key is newline in the prompt'
+            Checked = True
+            State = cbChecked
+            TabOrder = 0
+          end
         end
-        object ContinuationCapLabel: TLabel
-          Left = 12
-          Height = 17
-          Top = 64
-          Width = 280
-          Caption = 'Automatic continuations per task'
-          ParentColor = False
-        end
-        object ContinuationCapEdit: TSpinEdit
-          Left = 12
-          Height = 28
-          Top = 84
-          Width = 88
-          Hint = 'How many times an unfinished turn resumes in the same conversation.'
-          MaxValue = 20
-          MinValue = 0
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 2
-          Value = 3
-        end
-        object FaultRetryLabel: TLabel
-          Left = 360
-          Height = 17
-          Top = 64
-          Width = 220
-          Caption = 'Fault retries per action'
-          ParentColor = False
-        end
-        object FaultRetryEdit: TSpinEdit
-          Left = 360
-          Height = 28
-          Top = 84
-          Width = 88
-          Hint = 'Retries of one HTTP round or one read-only tool. A lost connection is not capped by this.'
-          MaxValue = 10
-          MinValue = 0
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 3
-          Value = 1
-        end
-      end
-      object ContextGroup: TGroupBox
-        Left = 0
-        Height = 176
-        Top = 176
-        Width = 972
-        Align = alTop
-        Caption = 'Context'
-        TabOrder = 2
-        object IncludeContextCheck: TCheckBox
-          Left = 12
-          Height = 23
+        object TranscriptGroup: TGroupBox
+          Left = 8
+          Height = 124
           Top = 8
-          Width = 900
-          Anchors = [akTop, akLeft, akRight]
-          Caption = 'Include the active editor and the project file list with each message'
+          Width = 956
+          Align = alTop
+          AutoSize = True
+          BorderSpacing.Left = 8
+          BorderSpacing.Top = 8
+          BorderSpacing.Right = 8
+          BorderSpacing.Bottom = 8
+          Caption = 'Transcript'
+          ChildSizing.LeftRightSpacing = 8
+          ChildSizing.TopBottomSpacing = 8
+          ChildSizing.HorizontalSpacing = 8
+          ChildSizing.VerticalSpacing = 6
+          ClientHeight = 104
+          ClientWidth = 952
           TabOrder = 0
-        end
-        object AutoCompactCheck: TCheckBox
-          Left = 12
-          Height = 23
-          Top = 40
-          Width = 900
-          Anchors = [akTop, akLeft, akRight]
-          Caption = 'Allow auto-compact context when needed'
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 1
-        end
-        object AutoNewChatCheck: TCheckBox
-          Left = 12
-          Height = 23
-          Top = 72
-          Width = 620
-          Caption = 'Continue a plan in a new chat when context reaches the threshold'
-          Hint = 'At the percent beside this box, Run Plan archives the chat and keeps walking the plan.'
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 2
-          Checked = True
-        end
-        object NewChatPercentEdit: TSpinEdit
-          Left = 640
-          Height = 28
-          Top = 68
-          Width = 72
-          Hint = 'Percent of the context budget. Default 95.'
-          MaxValue = 99
-          MinValue = 50
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 3
-          Value = 95
-        end
-        object NewChatPercentLabel: TLabel
-          Left = 720
-          Height = 17
-          Top = 74
-          Width = 16
-          Caption = '%'
-          ParentColor = False
-        end
-        object PlanRunEffortLabel: TLabel
-          Left = 12
-          Height = 17
-          Top = 108
-          Width = 96
-          Caption = 'Plan run effort'
-          ParentColor = False
-        end
-        object PlanRunEffortCombo: TComboBox
-          Left = 160
-          Height = 28
-          Top = 104
-          Width = 200
-          Hint = 'Effort for each plan item. Separate from the per-turn reasoning setting. Default leaves it to the model.'
-          ItemHeight = 0
-          ParentShowHint = False
-          ShowHint = True
-          Style = csDropDownList
-          TabOrder = 4
-        end
-      end
-      object PromptGroup: TGroupBox
-        Left = 0
-        Height = 64
-        Top = 112
-        Width = 972
-        Align = alTop
-        Caption = 'Prompt'
-        TabOrder = 1
-        object EnterNewlineCheck: TCheckBox
-          Left = 12
-          Height = 23
-          Top = 8
-          Width = 900
-          Anchors = [akTop, akLeft, akRight]
-          Caption = 'Enter key is newline in the prompt'
-          Checked = True
-          TabOrder = 0
-        end
-      end
-      object TranscriptGroup: TGroupBox
-        Left = 0
-        Height = 120
-        Top = 0
-        Width = 972
-        Align = alTop
-        Caption = 'Transcript'
-        TabOrder = 0
-        object ShowThinkingCheck: TCheckBox
-          Left = 12
-          Height = 23
-          Top = 8
-          Width = 900
-          Anchors = [akTop, akLeft, akRight]
-          Caption = 'Show thinking'
-          Checked = True
-          Hint = 'Show thinking blocks in the conversation.'
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 0
-        end
-        object ShowToolCallsCheck: TCheckBox
-          Left = 12
-          Height = 23
-          Top = 36
-          Width = 900
-          Anchors = [akTop, akLeft, akRight]
-          Caption = 'Show tool calls'
-          Checked = True
-          Hint = 'Show tool-call blocks in the conversation.'
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 1
-        end
-        object ConversationSizeLabel: TLabel
-          Left = 12
-          Height = 17
-          Top = 68
-          Width = 64
-          Caption = 'Text size'
-          ParentColor = False
-        end
-        object ConversationSizeEdit: TSpinEdit
-          Left = 88
-          Height = 28
-          Top = 62
-          Width = 72
-          Hint = 'Points. Zero uses the IDE editor font size.'
-          MaxValue = 72
-          MinValue = 0
-          ParentShowHint = False
-          ShowHint = True
-          TabOrder = 2
-          Value = 0
-        end
-        object ConversationSizeNote: TLabel
-          Left = 168
-          Height = 17
-          Top = 68
-          Width = 180
-          Caption = 'points, 0 = IDE editor'
-          ParentColor = False
+          object ShowThinkingCheck: TCheckBox
+            AnchorSideLeft.Control = TranscriptGroup
+            AnchorSideTop.Control = TranscriptGroup
+            Left = 8
+            Height = 23
+            Top = 8
+            Width = 110
+            Caption = 'Show thinking'
+            Checked = True
+            Hint = 'Show thinking blocks in the conversation.'
+            ParentShowHint = False
+            ShowHint = True
+            State = cbChecked
+            TabOrder = 0
+          end
+          object ShowToolCallsCheck: TCheckBox
+            AnchorSideLeft.Control = TranscriptGroup
+            AnchorSideTop.Control = ShowThinkingCheck
+            AnchorSideTop.Side = asrBottom
+            Left = 8
+            Height = 23
+            Top = 37
+            Width = 112
+            Caption = 'Show tool calls'
+            Checked = True
+            Hint = 'Show tool-call blocks in the conversation.'
+            ParentShowHint = False
+            ShowHint = True
+            State = cbChecked
+            TabOrder = 1
+          end
+          object ConversationSizeLabel: TLabel
+            AnchorSideLeft.Control = TranscriptGroup
+            AnchorSideTop.Control = ConversationSizeEdit
+            AnchorSideTop.Side = asrCenter
+            Left = 8
+            Height = 17
+            Top = 73
+            Width = 100
+            Caption = 'Text size'
+            Constraints.MinWidth = 100
+            ParentColor = False
+          end
+          object ConversationSizeEdit: TSpinEdit
+            AnchorSideLeft.Control = ConversationSizeLabel
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = ShowToolCallsCheck
+            AnchorSideTop.Side = asrBottom
+            Left = 116
+            Height = 32
+            Top = 66
+            Width = 100
+            Hint = 'Points. Zero uses the IDE editor font size.'
+            MaxValue = 72
+            MinValue = 0
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 2
+            Value = 0
+          end
+          object ConversationSizeNote: TLabel
+            AnchorSideLeft.Control = ConversationSizeEdit
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = ConversationSizeEdit
+            AnchorSideTop.Side = asrCenter
+            Left = 224
+            Height = 17
+            Top = 73
+            Width = 123
+            Caption = 'points, 0 = IDE editor'
+            ParentColor = False
+          end
         end
       end
     end
     object ConnectionsPage: TTabSheet
       Caption = 'Connections'
-      ClientHeight = 672
+      ClientHeight = 786
       ClientWidth = 972
       object ConnectionSidebar: TPanel
         Left = 0
-        Height = 672
+        Height = 786
         Top = 0
         Width = 236
         Align = alLeft
         BevelOuter = bvNone
-        ClientHeight = 672
+        ClientHeight = 786
         ClientWidth = 236
         TabOrder = 0
         object ConnectionButtons: TPanel
-          Left = 0
-          Height = 76
-          Top = 596
-          Width = 236
+          Left = 8
+          Height = 33
+          Top = 745
+          Width = 228
           Align = alBottom
+          AutoSize = True
+          BorderSpacing.Left = 8
+          BorderSpacing.Bottom = 8
           BevelOuter = bvNone
-          ChildSizing.LeftRightSpacing = 4
-          ChildSizing.TopBottomSpacing = 4
-          ChildSizing.HorizontalSpacing = 4
-          ChildSizing.VerticalSpacing = 4
-          ChildSizing.Layout = cclTopToBottomThenLeftToRight
-          ChildSizing.ControlsPerLine = 1
-          ClientHeight = 76
-          ClientWidth = 236
-          TabOrder = 0
+          ChildSizing.HorizontalSpacing = 8
+          ChildSizing.EnlargeHorizontal = crsScaleChilds
+          ChildSizing.Layout = cclLeftToRightThenTopToBottom
+          ChildSizing.ControlsPerLine = 2
+          ClientHeight = 33
+          ClientWidth = 228
+          TabOrder = 1
           object AddConnectionButton: TButton
-            Left = 4
-            Height = 32
-            Top = 4
-            Width = 228
+            Left = 0
+            Height = 33
+            Top = 0
+            Width = 140
+            AutoSize = True
             Caption = 'Add connection…'
             OnClick = AddConnectionClick
             TabOrder = 0
           end
           object RemoveConnectionButton: TButton
-            Left = 4
-            Height = 32
-            Top = 40
-            Width = 228
+            Left = 148
+            Height = 33
+            Top = 0
+            Width = 80
+            AutoSize = True
             Caption = 'Remove'
             Hint = 'Removes the selected connection definition. A Codex profile directory is kept.'
             OnClick = RemoveConnectionClick
@@ -481,77 +623,100 @@ object AssistantSettingsForm: TAssistantSettingsForm
           end
         end
         object ConnectionsList: TListBox
-          Left = 0
-          Height = 596
-          Top = 0
-          Width = 236
+          Left = 8
+          Height = 729
+          Top = 8
+          Width = 228
           Align = alClient
+          BorderSpacing.Left = 8
+          BorderSpacing.Top = 8
+          BorderSpacing.Bottom = 8
           ItemHeight = 0
           OnClick = ConnectionChanged
-          TabOrder = 1
+          TabOrder = 0
         end
       end
       object ConnectionDetail: TPanel
         Left = 236
-        Height = 672
+        Height = 786
         Top = 0
         Width = 736
         Align = alClient
         BevelOuter = bvNone
-        ClientHeight = 672
+        ClientHeight = 786
         ClientWidth = 736
         TabOrder = 1
         object IdentityPanel: TPanel
           Left = 0
-          Height = 112
+          Height = 138
           Top = 0
           Width = 736
           Align = alTop
           AutoSize = True
+          BorderSpacing.Right = 12
           BevelOuter = bvNone
-          BorderSpacing.Left = 4
-          BorderSpacing.Top = 4
-          BorderSpacing.Right = 4
-          BorderSpacing.Bottom = 4
-          ClientHeight = 112
-          ClientWidth = 728
+          ChildSizing.LeftRightSpacing = 8
+          ChildSizing.TopBottomSpacing = 8
+          ChildSizing.HorizontalSpacing = 8
+          ChildSizing.VerticalSpacing = 6
+          ClientHeight = 138
+          ClientWidth = 736
           TabOrder = 0
           object ConnectorSummaryLabel: TLabel
-            Left = 4
+            AnchorSideLeft.Control = IdentityPanel
+            AnchorSideTop.Control = IdentityPanel
+            AnchorSideRight.Control = IdentityPanel
+            AnchorSideRight.Side = asrBottom
+            Left = 8
             Height = 17
-            Top = 4
+            Top = 8
             Width = 720
             Anchors = [akTop, akLeft, akRight]
-            AutoSize = False
             ParentColor = False
+            WordWrap = True
           end
           object NameLabel: TLabel
-            Left = 4
+            AnchorSideLeft.Control = IdentityPanel
+            AnchorSideTop.Control = ConnectionNameEdit
+            AnchorSideTop.Side = asrCenter
+            Left = 8
             Height = 17
-            Top = 31
-            Width = 44
+            Top = 38
+            Width = 157
             Caption = 'Name:'
+            Constraints.MinWidth = 157
             ShowAccelChar = False
             ParentShowHint = False
             ShowHint = True
             ParentColor = False
           end
           object ConnectionNameEdit: TEdit
-            Left = 52
-            Height = 28
-            Top = 25
-            Width = 468
+            AnchorSideLeft.Control = NameLabel
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = ConnectorSummaryLabel
+            AnchorSideTop.Side = asrBottom
+            AnchorSideRight.Control = UseConnectionButton
+            Left = 173
+            Height = 32
+            Top = 31
+            Width = 387
             Anchors = [akTop, akLeft, akRight]
             TabOrder = 0
             OnChange = ConnectionNamingChanged
           end
           object UseConnectionButton: TButton
-            Left = 524
-            Height = 28
-            Top = 25
-            Width = 200
+            AnchorSideTop.Control = ConnectionNameEdit
+            AnchorSideTop.Side = asrCenter
+            AnchorSideRight.Control = IdentityPanel
+            AnchorSideRight.Side = asrBottom
+            Left = 568
+            Height = 33
+            Top = 31
+            Width = 160
             Anchors = [akTop, akRight]
+            AutoSize = True
             Caption = 'Use for Current Chat'
+            Constraints.MinWidth = 160
             Hint = 'Switches the open assistant chat to this connection immediately.'
             OnClick = UseConnectionClick
             ParentShowHint = False
@@ -559,10 +724,13 @@ object AssistantSettingsForm: TAssistantSettingsForm
             TabOrder = 1
           end
           object ImageOutputCheck: TCheckBox
-            Left = 4
+            AnchorSideLeft.Control = IdentityPanel
+            AnchorSideTop.Control = ConnectionNameEdit
+            AnchorSideTop.Side = asrBottom
+            Left = 8
             Height = 23
-            Top = 57
-            Width = 160
+            Top = 69
+            Width = 130
             Caption = 'May Draw Images'
             Hint = 'The chat model is not the image model.'
             OnClick = ImageOutputCheckClick
@@ -571,18 +739,29 @@ object AssistantSettingsForm: TAssistantSettingsForm
             TabOrder = 2
           end
           object ImageModelLabel: TLabel
-            Left = 4
+            AnchorSideLeft.Control = IdentityPanel
+            AnchorSideTop.Control = ImageOutputCheck
+            AnchorSideTop.Side = asrBottom
+            Left = 8
             Height = 17
-            Top = 90
-            Width = 100
+            Top = 106
+            Width = 157
+            BorderSpacing.Top = 14
             Caption = 'Image Model:'
+            Constraints.MinWidth = 157
             ParentColor = False
           end
           object ImageModelCombo: TComboBox
-            Left = 108
-            Height = 28
-            Top = 84
-            Width = 616
+            AnchorSideLeft.Control = ImageModelLabel
+            AnchorSideLeft.Side = asrBottom
+            AnchorSideTop.Control = ImageModelLabel
+            AnchorSideTop.Side = asrCenter
+            AnchorSideRight.Control = IdentityPanel
+            AnchorSideRight.Side = asrBottom
+            Left = 173
+            Height = 32
+            Top = 98
+            Width = 555
             Anchors = [akTop, akLeft, akRight]
             Hint = 'The chat model is not the image model.'
             ItemHeight = 0
@@ -594,19 +773,19 @@ object AssistantSettingsForm: TAssistantSettingsForm
         end
         object DetailHost: TPanel
           Left = 0
-          Height = 524
-          Top = 148
+          Height = 648
+          Top = 138
           Width = 736
           Align = alClient
           BevelOuter = bvNone
-          ClientHeight = 524
+          ClientHeight = 648
           ClientWidth = 736
           TabOrder = 1
           object EmptyConnectionLabel: TLabel
-            Left = 16
-            Height = 40
-            Top = 16
-            Width = 680
+            Left = 0
+            Height = 648
+            Top = 0
+            Width = 736
             Align = alClient
             Alignment = taCenter
             AutoSize = False
@@ -617,64 +796,88 @@ object AssistantSettingsForm: TAssistantSettingsForm
           end
           object GrokPanel: TScrollBox
             Left = 0
-            Height = 576
+            Height = 648
             Top = 0
             Width = 736
+            HorzScrollBar.Page = 1
+            VertScrollBar.Page = 1
             Align = alClient
             BorderStyle = bsNone
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
+            ClientHeight = 648
+            ClientWidth = 736
             TabOrder = 0
             Visible = False
             object GrokUsageGroup: TGroupBox
-              Left = 4
-              Height = 96
+              Left = 8
+              Height = 53
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Usage'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ClientHeight = 33
+              ClientWidth = 716
               TabOrder = 4
               object GrokUsageLabel: TLabel
-                Left = 4
-                Height = 68
-                Top = 4
-                Width = 712
+                AnchorSideLeft.Control = GrokUsageGroup
+                AnchorSideTop.Control = GrokUsageGroup
+                AnchorSideRight.Control = GrokUsageGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 8
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'This connection did not report usage.'
                 ParentColor = False
                 WordWrap = True
               end
             end
             object GrokPermissionsGroup: TGroupBox
-              Left = 4
-              Height = 72
+              Left = 8
+              Height = 69
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Permissions'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 49
+              ClientWidth = 716
               TabOrder = 3
               object ApprovalLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokPermissionsGroup
+                AnchorSideTop.Control = ApprovalCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 104
+                Top = 16
+                Width = 148
                 Caption = 'Tool Approvals:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ApprovalCombo: TComboBox
-                Left = 112
-                Height = 28
-                Top = 0
-                Width = 460
+                AnchorSideLeft.Control = ApprovalLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = GrokPermissionsGroup
+                AnchorSideRight.Control = GrokPermissionsGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 Style = csDropDownList
@@ -682,118 +885,176 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object GrokEndpointGroup: TGroupBox
-              Left = 4
-              Height = 72
+              Left = 8
+              Height = 68
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Endpoint'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 48
+              ClientWidth = 716
               TabOrder = 2
               object ApiBaseLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokEndpointGroup
+                AnchorSideTop.Control = ApiBaseEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 96
+                Top = 15
+                Width = 148
                 Caption = 'API Base URL:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ApiBaseEdit: TEdit
-                Left = 104
-                Height = 28
-                Top = 0
-                Width = 608
+                AnchorSideLeft.Control = ApiBaseLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = GrokEndpointGroup
+                AnchorSideRight.Control = GrokEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
                 Text = 'https://api.x.ai/v1'
               end
             end
             object GrokModelGroup: TGroupBox
-              Left = 4
-              Height = 292
+              Left = 8
+              Height = 264
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Model'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 244
+              ClientWidth = 716
               TabOrder = 1
               object ModelLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokModelGroup
+                AnchorSideTop.Control = ModelList
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 48
+                Top = 12
+                Width = 148
+                BorderSpacing.Top = 4
                 Caption = 'Model:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object RefreshModelsButton: TButton
-                Left = 600
-                Height = 28
-                Top = 0
-                Width = 120
+                AnchorSideTop.Control = ModelList
+                AnchorSideRight.Control = GrokModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 578
+                Height = 33
+                Top = 8
+                Width = 130
                 Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Refresh List'
+                Constraints.MinWidth = 130
                 OnClick = RefreshModelsButtonClick
-                TabOrder = 0
+                TabOrder = 1
               end
               object ModelList: TListBox
-                Left = 56
+                AnchorSideLeft.Control = ModelLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = GrokModelGroup
+                AnchorSideRight.Control = RefreshModelsButton
+                Left = 164
                 Height = 100
-                Top = 0
-                Width = 524
+                Top = 8
+                Width = 406
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnSelectionChange = GrokModelSelectionChange
-                TabOrder = 1
+                TabOrder = 0
               end
               object ModelHintLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = ModelList
+                AnchorSideTop.Control = ModelList
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = GrokModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
                 Height = 17
-                Top = 104
-                Width = 712
+                Top = 114
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'Sign in and click Refresh List to load models from the API.'
                 Font.Color = clGrayText
                 ParentColor = False
                 ParentFont = False
+                WordWrap = True
               end
               object ThinkingLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokModelGroup
+                AnchorSideTop.Control = ThinkingCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 131
-                Width = 72
+                Top = 145
+                Width = 148
                 Caption = 'Reasoning:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ThinkingCombo: TComboBox
-                Left = 80
-                Height = 28
-                Top = 125
-                Width = 200
+                AnchorSideLeft.Control = ThinkingLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ModelHintLabel
+                AnchorSideTop.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 137
+                Width = 180
                 ItemHeight = 0
                 Style = csDropDownList
                 TabOrder = 2
               end
               object VerbosityLabel: TLabel
-                Left = 400
+                AnchorSideLeft.Control = ThinkingCombo
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ThinkingCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 368
                 Height = 17
-                Top = 131
+                Top = 145
                 Width = 104
+                BorderSpacing.Left = 24
                 Caption = 'Answer Length:'
+                Constraints.MinWidth = 104
                 ParentColor = False
               end
               object VerbosityCombo: TComboBox
-                Left = 508
-                Height = 28
-                Top = 125
-                Width = 196
-                Anchors = [akTop, akRight]
+                AnchorSideLeft.Control = VerbosityLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ThinkingCombo
+                AnchorSideRight.Control = GrokModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 480
+                Height = 33
+                Top = 137
+                Width = 228
+                Anchors = [akTop, akLeft, akRight]
                 Hint = 'Length of the visible answer. Separate from reasoning level. Sent on the Responses path.'
                 ItemHeight = 0
                 ParentShowHint = False
@@ -802,18 +1063,26 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 TabOrder = 3
               end
               object MaxOutputLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokModelGroup
+                AnchorSideTop.Control = MaxOutputEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 163
-                Width = 136
+                Top = 183
+                Width = 148
                 Caption = 'Max Output Tokens:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object MaxOutputEdit: TSpinEdit
-                Left = 144
-                Height = 28
-                Top = 157
-                Width = 120
+                AnchorSideLeft.Control = MaxOutputLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ThinkingCombo
+                AnchorSideTop.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 176
+                Width = 180
                 Hint = '0 uses the provider default.'
                 Increment = 1024
                 MaxValue = 1000000
@@ -824,19 +1093,30 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Value = 0
               end
               object SearchLabel: TLabel
-                Left = 400
+                AnchorSideLeft.Control = MaxOutputEdit
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = MaxOutputEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 368
                 Height = 17
-                Top = 163
-                Width = 80
+                Top = 183
+                Width = 104
+                BorderSpacing.Left = 24
                 Caption = 'Live Search:'
+                Constraints.MinWidth = 104
                 ParentColor = False
               end
               object SearchCombo: TComboBox
-                Left = 484
-                Height = 28
-                Top = 157
-                Width = 220
-                Anchors = [akTop, akRight]
+                AnchorSideLeft.Control = SearchLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = MaxOutputEdit
+                AnchorSideRight.Control = GrokModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 480
+                Height = 33
+                Top = 176
+                Width = 228
+                Anchors = [akTop, akLeft, akRight]
                 Hint = 'Off sends no search. Auto lets Grok decide. On asks it to search on the completions fallback.'
                 ItemHeight = 0
                 OnChange = GrokSearchModeChange
@@ -846,10 +1126,13 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 TabOrder = 5
               end
               object CitationsCheck: TCheckBox
-                Left = 4
+                AnchorSideLeft.Control = GrokModelGroup
+                AnchorSideTop.Control = MaxOutputEdit
+                AnchorSideTop.Side = asrBottom
+                Left = 8
                 Height = 23
-                Top = 193
-                Width = 160
+                Top = 214
+                Width = 125
                 Caption = 'Return Citations'
                 Hint = 'Ask the completions fallback to return source citations. The Responses path returns search sources with the search tools.'
                 ParentShowHint = False
@@ -858,194 +1141,259 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object GrokAccountGroup: TGroupBox
-              Left = 4
-              Height = 132
+              Left = 8
+              Height = 154
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Top = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Account'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 134
+              ClientWidth = 716
               TabOrder = 0
               object StatusLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokAccountGroup
+                AnchorSideTop.Control = GrokAccountGroup
+                Left = 8
                 Height = 17
-                Top = 4
-                Width = 112
+                Top = 8
+                Width = 148
                 Caption = 'Account Status:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object StatusValueLabel: TLabel
-                Left = 120
+                AnchorSideLeft.Control = StatusLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = GrokAccountGroup
+                AnchorSideRight.Control = GrokAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
                 Height = 17
-                Top = 4
-                Width = 612
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 Caption = 'Not signed in'
                 ParentColor = False
+                WordWrap = True
               end
               object SignInButton: TButton
-                Left = 4
-                Height = 28
-                Top = 25
+                AnchorSideLeft.Control = GrokAccountGroup
+                AnchorSideTop.Control = StatusValueLabel
+                AnchorSideTop.Side = asrBottom
+                Left = 8
+                Height = 33
+                Top = 31
                 Width = 250
+                AutoSize = True
                 Caption = 'Sign in with SuperGrok / X Premium'
+                Constraints.MinWidth = 130
                 OnClick = SignInButtonClick
                 TabOrder = 0
               end
               object SignOutButton: TButton
-                Left = 258
-                Height = 28
-                Top = 25
-                Width = 100
+                AnchorSideLeft.Control = SignInButton
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = SignInButton
+                Left = 266
+                Height = 33
+                Top = 31
+                Width = 130
+                AutoSize = True
                 Caption = 'Sign Out'
+                Constraints.MinWidth = 130
                 OnClick = SignOutButtonClick
                 TabOrder = 1
               end
               object ManualLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = GrokAccountGroup
+                AnchorSideTop.Control = SignInButton
+                AnchorSideTop.Side = asrBottom
+                Left = 8
                 Height = 17
-                Top = 57
-                Width = 420
+                Top = 70
+                Width = 322
                 Caption = 'If browser cannot redirect, paste code or callback URL:'
                 ParentColor = False
               end
               object ManualEdit: TEdit
-                Left = 4
-                Height = 28
-                Top = 78
-                Width = 560
+                AnchorSideLeft.Control = GrokAccountGroup
+                AnchorSideTop.Control = ManualLabel
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = PasteCodeButton
+                Left = 8
+                Height = 32
+                Top = 93
+                Width = 562
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 2
               end
               object PasteCodeButton: TButton
-                Left = 568
-                Height = 28
-                Top = 78
-                Width = 148
+                AnchorSideTop.Control = ManualEdit
+                AnchorSideTop.Side = asrCenter
+                AnchorSideRight.Control = GrokAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 578
+                Height = 33
+                Top = 93
+                Width = 130
                 Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Use Pasted Code'
+                Constraints.MinWidth = 130
                 OnClick = PasteCodeButtonClick
                 TabOrder = 3
               end
             end
-
           end
           object CodexPanel: TScrollBox
             Left = 0
-            Height = 576
+            Height = 648
             Top = 0
             Width = 736
+            HorzScrollBar.Page = 1
+            VertScrollBar.Page = 1
             Align = alClient
             BorderStyle = bsNone
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
+            ClientHeight = 648
+            ClientWidth = 736
             TabOrder = 1
             Visible = False
             object CodexUsageGroup: TGroupBox
-              Left = 4
-              Height = 80
+              Left = 8
+              Height = 53
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Usage'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ClientHeight = 33
+              ClientWidth = 716
               TabOrder = 1
               object CodexUsageLabel: TLabel
-                Left = 4
-                Height = 52
-                Top = 4
-                Width = 712
+                AnchorSideLeft.Control = CodexUsageGroup
+                AnchorSideTop.Control = CodexUsageGroup
+                AnchorSideRight.Control = CodexUsageGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 8
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'This program did not report counts.'
                 ParentColor = False
                 WordWrap = True
               end
             end
             inline CodexFrame: TCodexConnectionFrame
-              Left = 4
-              Height = 520
+              Left = 0
+              Height = 420
               Top = 0
-              Width = 728
+              Width = 736
               Align = alTop
               AutoSize = True
-              Anchors = [akTop, akLeft, akRight]
-              BorderSpacing.Left = 4
-              BorderSpacing.Top = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
-              ClientHeight = 520
-              ClientWidth = 720
+              BorderSpacing.Right = 12
+              ClientHeight = 420
+              ClientWidth = 736
               TabOrder = 0
             end
           end
           object CompatiblePanel: TScrollBox
             Left = 0
-            Height = 576
+            Height = 648
             Top = 0
             Width = 736
+            HorzScrollBar.Page = 1
+            VertScrollBar.Page = 1
             Align = alClient
             BorderStyle = bsNone
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
+            ClientHeight = 648
+            ClientWidth = 736
             TabOrder = 2
             Visible = False
             object CompatibleUsageGroup: TGroupBox
-              Left = 4
-              Height = 48
+              Left = 8
+              Height = 53
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Usage'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ClientHeight = 33
+              ClientWidth = 716
               TabOrder = 3
               object CompatibleUsageLabel: TLabel
-                Left = 4
-                Height = 20
-                Top = 4
-                Width = 712
+                AnchorSideLeft.Control = CompatibleUsageGroup
+                AnchorSideTop.Control = CompatibleUsageGroup
+                AnchorSideRight.Control = CompatibleUsageGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 8
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'This connection did not report usage.'
                 ParentColor = False
                 WordWrap = True
               end
             end
             object CompatiblePermissionsGroup: TGroupBox
-              Left = 4
-              Height = 72
+              Left = 8
+              Height = 69
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Permissions'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 49
+              ClientWidth = 716
               TabOrder = 2
               object CompatibleApprovalLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatiblePermissionsGroup
+                AnchorSideTop.Control = CompatibleApprovalCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 104
+                Top = 16
+                Width = 148
                 Caption = 'Tool Approvals:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object CompatibleApprovalCombo: TComboBox
-                Left = 112
-                Height = 28
-                Top = 0
-                Width = 460
+                AnchorSideLeft.Control = CompatibleApprovalLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CompatiblePermissionsGroup
+                AnchorSideRight.Control = CompatiblePermissionsGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 Style = csDropDownList
@@ -1053,58 +1401,86 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object CompatibleModelGroup: TGroupBox
-              Left = 4
-              Height = 120
+              Left = 8
+              Height = 106
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Model'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 86
+              ClientWidth = 716
               TabOrder = 1
               object CompatibleModelLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleModelGroup
+                AnchorSideTop.Control = CompatibleModelCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 64
+                Top = 15
+                Width = 148
                 Caption = 'Model Id:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object CompatibleModelCombo: TComboBox
-                OnChange = ConnectionNamingChanged
-                Left = 72
-                Height = 28
-                Top = 0
-                Width = 488
+                AnchorSideLeft.Control = CompatibleModelLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CompatibleModelGroup
+                AnchorSideRight.Control = RefreshCompatibleButton
+                Left = 164
+                Height = 32
+                Top = 8
+                Width = 406
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
+                OnChange = ConnectionNamingChanged
                 TabOrder = 0
               end
               object RefreshCompatibleButton: TButton
-                Left = 568
-                Height = 28
-                Top = 0
-                Width = 152
+                AnchorSideTop.Control = CompatibleModelCombo
+                AnchorSideTop.Side = asrCenter
+                AnchorSideRight.Control = CompatibleModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 578
+                Height = 33
+                Top = 8
+                Width = 130
                 Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Refresh List'
+                Constraints.MinWidth = 130
                 OnClick = RefreshCompatibleClick
                 TabOrder = 1
               end
               object CompatibleMaxLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleModelGroup
+                AnchorSideTop.Control = CompatibleMaxOutputEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 38
-                Width = 136
+                Top = 53
+                Width = 148
                 Caption = 'Max Output Tokens:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object CompatibleMaxOutputEdit: TSpinEdit
-                Left = 144
-                Height = 28
-                Top = 32
-                Width = 120
+                AnchorSideLeft.Control = CompatibleMaxLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CompatibleModelCombo
+                AnchorSideTop.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 46
+                Width = 180
                 Increment = 1024
                 MaxValue = 1000000
                 MinValue = 0
@@ -1113,119 +1489,181 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object CompatibleEndpointGroup: TGroupBox
-              Left = 4
-              Height = 188
+              Left = 8
+              Height = 206
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Top = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Endpoint'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 186
+              ClientWidth = 716
               TabOrder = 0
               object CompatibleBaseLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = CompatibleBaseEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 68
+                Top = 15
+                Width = 148
                 Caption = 'Base URL:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object CompatibleBaseEdit: TEdit
-                Left = 76
-                Height = 28
-                Top = 0
-                Width = 636
+                AnchorSideLeft.Control = CompatibleBaseLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CompatibleEndpointGroup
+                AnchorSideRight.Control = CompatibleEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
               end
               object KeySourceLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = KeySourceCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 38
-                Width = 76
+                Top = 54
+                Width = 148
                 Caption = 'Key Source:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object KeySourceCombo: TComboBox
-                Left = 84
-                Height = 28
-                Top = 32
-                Width = 280
+                AnchorSideLeft.Control = KeySourceLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CompatibleBaseEdit
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = CompatibleEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 46
+                Width = 544
+                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnChange = KeySourceChange
                 Style = csDropDownList
                 TabOrder = 1
               end
               object KeyEnvLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = KeyEnvEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 70
-                Width = 144
+                Top = 92
+                Width = 148
                 Caption = 'Environment Variable:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object KeyEnvEdit: TEdit
-                Left = 152
-                Height = 28
-                Top = 64
-                Width = 360
+                AnchorSideLeft.Control = KeyEnvLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = KeySourceCombo
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = CompatibleEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 85
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 2
               end
               object KeyValueLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = KeyValueEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 70
-                Width = 80
+                Top = 92
+                Width = 148
                 Caption = 'Stored Key:'
+                Constraints.MinWidth = 148
                 ParentColor = False
                 Visible = False
               end
               object KeyValueEdit: TEdit
-                Left = 88
-                Height = 28
-                Top = 64
-                Width = 360
+                AnchorSideLeft.Control = KeyValueLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = KeyEnvEdit
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = CompatibleEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 85
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 PasswordChar = '*'
                 TabOrder = 3
                 Visible = False
               end
               object WireCaptionLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = KeyValueEdit
+                AnchorSideTop.Side = asrBottom
+                Left = 8
                 Height = 17
-                Top = 100
-                Width = 36
+                Top = 123
+                Width = 148
                 Caption = 'Wire:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object CompatibleWireLabel: TLabel
-                Left = 44
+                AnchorSideLeft.Control = WireCaptionLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = WireCaptionLabel
+                Left = 164
                 Height = 17
-                Top = 100
-                Width = 160
+                Top = 123
+                Width = 107
                 Caption = 'Chat Completions'
                 ParentColor = False
               end
               object TestConnectionButton: TButton
-                Left = 4
-                Height = 28
-                Top = 125
-                Width = 160
+                AnchorSideLeft.Control = CompatibleEndpointGroup
+                AnchorSideTop.Control = WireCaptionLabel
+                AnchorSideTop.Side = asrBottom
+                Left = 8
+                Height = 33
+                Top = 146
+                Width = 148
+                AutoSize = True
                 Caption = 'Test Connection'
+                Constraints.MinWidth = 148
                 OnClick = TestConnectionClick
                 TabOrder = 4
               end
               object CompatibleStatusLabel: TLabel
-                Left = 168
-                Height = 28
-                Top = 125
-                Width = 548
+                AnchorSideLeft.Control = TestConnectionButton
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = TestConnectionButton
+                AnchorSideRight.Control = CompatibleEndpointGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 17
+                Top = 154
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
+                BorderSpacing.Top = 8
                 ParentColor = False
                 WordWrap = True
               end
@@ -1233,40 +1671,57 @@ object AssistantSettingsForm: TAssistantSettingsForm
           end
           object OpenRouterPanel: TScrollBox
             Left = 0
-            Height = 576
+            Height = 648
             Top = 0
             Width = 736
+            HorzScrollBar.Page = 1
+            VertScrollBar.Page = 1
             Align = alClient
             BorderStyle = bsNone
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
+            ClientHeight = 648
+            ClientWidth = 736
             TabOrder = 4
             Visible = False
             object OpenRouterPermissionsGroup: TGroupBox
-              Left = 4
-              Height = 72
+              Left = 8
+              Height = 69
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Permissions'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 49
+              ClientWidth = 716
               TabOrder = 3
               object OpenRouterApprovalLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterPermissionsGroup
+                AnchorSideTop.Control = OpenRouterApprovalCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 104
+                Top = 16
+                Width = 148
                 Caption = 'Tool Approvals:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterApprovalCombo: TComboBox
-                Left = 112
-                Height = 28
-                Top = 0
-                Width = 460
+                AnchorSideLeft.Control = OpenRouterApprovalLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterPermissionsGroup
+                AnchorSideRight.Control = OpenRouterPermissionsGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 Style = csDropDownList
@@ -1274,108 +1729,157 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object OpenRouterCreditsGroup: TGroupBox
-              Left = 4
-              Height = 120
+              Left = 8
+              Height = 92
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Credits and Recent Usage'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 72
+              ClientWidth = 716
               TabOrder = 2
               object OpenRouterRefreshCreditsButton: TButton
-                Left = 4
-                Height = 28
-                Top = 4
-                Width = 160
+                AnchorSideLeft.Control = OpenRouterCreditsGroup
+                AnchorSideTop.Control = OpenRouterCreditsGroup
+                Left = 8
+                Height = 33
+                Top = 8
+                Width = 148
+                AutoSize = True
                 Caption = 'Refresh Credits'
+                Constraints.MinWidth = 148
                 OnClick = RefreshOpenRouterCreditsClick
                 TabOrder = 0
               end
               object OpenRouterCreditsLabel: TLabel
-                Left = 4
-                Height = 64
-                Top = 36
-                Width = 712
+                AnchorSideLeft.Control = OpenRouterCreditsGroup
+                AnchorSideTop.Control = OpenRouterRefreshCreditsButton
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = OpenRouterCreditsGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 47
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'This connection did not report credits.'
                 ParentColor = False
                 WordWrap = True
               end
             end
             object OpenRouterModelGroup: TGroupBox
-              Left = 4
-              Height = 248
+              Left = 8
+              Height = 217
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Model'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 197
+              ClientWidth = 716
               TabOrder = 1
               object OpenRouterAuthorLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterModelGroup
+                AnchorSideTop.Control = OpenRouterAuthorList
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 52
+                Top = 12
+                Width = 148
+                BorderSpacing.Top = 4
                 Caption = 'Author:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterModelLabel: TLabel
-                Left = 228
+                AnchorSideLeft.Control = OpenRouterAuthorList
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterModelList
+                Left = 368
                 Height = 17
-                Top = 6
-                Width = 52
+                Top = 12
+                Width = 40
+                BorderSpacing.Left = 24
+                BorderSpacing.Top = 4
                 Caption = 'Model:'
                 ParentColor = False
               end
               object OpenRouterAuthorList: TListBox
-                Left = 60
+                AnchorSideLeft.Control = OpenRouterAuthorLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterModelGroup
+                Left = 164
                 Height = 120
-                Top = 0
-                Width = 160
+                Top = 8
+                Width = 180
                 ItemHeight = 0
                 OnSelectionChange = OpenRouterAuthorSelectionChange
                 TabOrder = 0
               end
               object OpenRouterModelList: TListBox
-                Left = 284
+                AnchorSideLeft.Control = OpenRouterModelLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterModelGroup
+                AnchorSideRight.Control = OpenRouterModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 416
                 Height = 120
-                Top = 0
-                Width = 428
+                Top = 8
+                Width = 292
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnSelectionChange = OpenRouterModelSelectionChange
                 TabOrder = 1
               end
               object OpenRouterDetailLabel: TLabel
-                Left = 4
-                Height = 36
-                Top = 124
-                Width = 712
+                AnchorSideLeft.Control = OpenRouterAuthorList
+                AnchorSideTop.Control = OpenRouterAuthorList
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = OpenRouterModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 17
+                Top = 134
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 ParentColor = False
                 WordWrap = True
               end
               object OpenRouterMaxLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterModelGroup
+                AnchorSideTop.Control = OpenRouterMaxOutputEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 170
-                Width = 136
+                Top = 164
+                Width = 148
                 Caption = 'Max Output Tokens:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterMaxOutputEdit: TSpinEdit
-                Left = 144
-                Height = 28
-                Top = 164
-                Width = 120
+                AnchorSideLeft.Control = OpenRouterMaxLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterDetailLabel
+                AnchorSideTop.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 157
+                Width = 180
                 Increment = 1024
                 MaxValue = 1000000
                 MinValue = 0
@@ -1384,104 +1888,155 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object OpenRouterAccountGroup: TGroupBox
-              Left = 4
-              Height = 176
+              Left = 8
+              Height = 168
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Top = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Account'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 148
+              ClientWidth = 716
               TabOrder = 0
               object OpenRouterBaseLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterAccountGroup
+                AnchorSideTop.Control = OpenRouterAccountGroup
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 68
+                Top = 8
+                Width = 148
                 Caption = 'Endpoint:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterBaseValue: TLabel
-                Left = 76
+                AnchorSideLeft.Control = OpenRouterBaseLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterAccountGroup
+                Left = 164
                 Height = 17
-                Top = 6
-                Width = 640
-                Anchors = [akTop, akLeft, akRight]
+                Top = 8
+                Width = 166
                 Caption = 'https://openrouter.ai/api/v1'
                 ParentColor = False
               end
               object OpenRouterKeySourceLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterAccountGroup
+                AnchorSideTop.Control = OpenRouterKeySourceCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 38
-                Width = 76
+                Top = 39
+                Width = 148
                 Caption = 'Key Source:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterKeySourceCombo: TComboBox
-                Left = 84
-                Height = 28
-                Top = 32
-                Width = 280
+                AnchorSideLeft.Control = OpenRouterKeySourceLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterBaseLabel
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = OpenRouterAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 31
+                Width = 544
+                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnChange = OpenRouterKeySourceChange
                 Style = csDropDownList
                 TabOrder = 0
               end
               object OpenRouterKeyEnvLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterAccountGroup
+                AnchorSideTop.Control = OpenRouterKeyEnvEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 70
-                Width = 144
+                Top = 77
+                Width = 148
                 Caption = 'Environment Variable:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object OpenRouterKeyEnvEdit: TEdit
-                Left = 152
-                Height = 28
-                Top = 64
-                Width = 360
+                AnchorSideLeft.Control = OpenRouterKeyEnvLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterKeySourceCombo
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = OpenRouterAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 70
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 1
               end
               object OpenRouterKeyValueLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = OpenRouterAccountGroup
+                AnchorSideTop.Control = OpenRouterKeyValueEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 70
-                Width = 80
+                Top = 77
+                Width = 148
                 Caption = 'Stored Key:'
+                Constraints.MinWidth = 148
                 ParentColor = False
                 Visible = False
               end
               object OpenRouterKeyValueEdit: TEdit
-                Left = 88
-                Height = 28
-                Top = 64
-                Width = 360
+                AnchorSideLeft.Control = OpenRouterKeyValueLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterKeyEnvEdit
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = OpenRouterAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 32
+                Top = 70
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 PasswordChar = '*'
                 TabOrder = 2
                 Visible = False
               end
               object OpenRouterRefreshModelsButton: TButton
-                Left = 4
-                Height = 28
-                Top = 100
-                Width = 160
+                AnchorSideLeft.Control = OpenRouterAccountGroup
+                AnchorSideTop.Control = OpenRouterKeyValueEdit
+                AnchorSideTop.Side = asrBottom
+                Left = 8
+                Height = 33
+                Top = 108
+                Width = 148
+                AutoSize = True
                 Caption = 'Refresh Models'
+                Constraints.MinWidth = 148
                 OnClick = RefreshOpenRouterModelsClick
                 TabOrder = 3
               end
               object OpenRouterStatusLabel: TLabel
-                Left = 168
-                Height = 28
-                Top = 100
-                Width = 548
+                AnchorSideLeft.Control = OpenRouterRefreshModelsButton
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = OpenRouterRefreshModelsButton
+                AnchorSideRight.Control = OpenRouterAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 17
+                Top = 116
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
+                BorderSpacing.Top = 8
                 ParentColor = False
                 WordWrap = True
               end
@@ -1489,67 +2044,91 @@ object AssistantSettingsForm: TAssistantSettingsForm
           end
           object ClaudePanel: TScrollBox
             Left = 0
-            Height = 576
+            Height = 648
             Top = 0
             Width = 736
+            HorzScrollBar.Page = 1
+            VertScrollBar.Page = 1
             Align = alClient
             BorderStyle = bsNone
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
+            ClientHeight = 648
+            ClientWidth = 736
             TabOrder = 3
             Visible = False
             object ClaudeUsageGroup: TGroupBox
-              Left = 4
-              Height = 48
+              Left = 8
+              Height = 53
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Usage'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ClientHeight = 33
+              ClientWidth = 716
               TabOrder = 3
               object ClaudeUsageLabel: TLabel
-                Left = 4
-                Height = 20
-                Top = 4
-                Width = 712
+                AnchorSideLeft.Control = ClaudeUsageGroup
+                AnchorSideTop.Control = ClaudeUsageGroup
+                AnchorSideRight.Control = ClaudeUsageGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 8
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'This connection did not report usage.'
                 ParentColor = False
                 WordWrap = True
               end
             end
             object ClaudePermissionsGroup: TGroupBox
-              Left = 4
-              Height = 72
+              Left = 8
+              Height = 69
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Permissions'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 49
+              ClientWidth = 716
               TabOrder = 2
               object ClaudeApprovalLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = ClaudePermissionsGroup
+                AnchorSideTop.Control = ClaudeApprovalCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 104
+                Top = 16
+                Width = 148
                 Caption = 'Tool Approvals:'
+                Constraints.MinWidth = 148
                 Hint = 'Lazarus tool edits, builds and git. Claude Code''s own tools only read.'
                 ParentShowHint = False
                 ShowHint = True
                 ParentColor = False
               end
               object ClaudeApprovalCombo: TComboBox
-                Left = 112
-                Height = 28
-                Top = 0
-                Width = 460
+                AnchorSideLeft.Control = ClaudeApprovalLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ClaudePermissionsGroup
+                AnchorSideRight.Control = ClaudePermissionsGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 8
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 Style = csDropDownList
@@ -1557,181 +2136,254 @@ object AssistantSettingsForm: TAssistantSettingsForm
               end
             end
             object ClaudeModelGroup: TGroupBox
-              Left = 4
-              Height = 108
+              Left = 8
+              Height = 130
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Model'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 110
+              ClientWidth = 716
               TabOrder = 1
               object ClaudeModelLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = ClaudeModelGroup
+                AnchorSideTop.Control = ClaudeModelCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 48
+                Top = 15
+                Width = 148
                 Caption = 'Model:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ClaudeModelCombo: TComboBox
-                Left = 56
-                Height = 28
-                Top = 0
-                Width = 220
+                AnchorSideLeft.Control = ClaudeModelLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ClaudeModelGroup
+                AnchorSideRight.Control = ClaudeRefreshModelsButton
+                Left = 164
+                Height = 32
+                Top = 8
+                Width = 406
+                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnChange = ClaudeModelComboChange
                 TabOrder = 0
               end
               object ClaudeRefreshModelsButton: TButton
-                Left = 280
-                Height = 28
-                Top = 0
-                Width = 140
+                AnchorSideTop.Control = ClaudeModelCombo
+                AnchorSideTop.Side = asrCenter
+                AnchorSideRight.Control = ClaudeModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 578
+                Height = 33
+                Top = 8
+                Width = 130
+                Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Refresh Models'
+                Constraints.MinWidth = 130
                 OnClick = ClaudeRefreshModelsClick
                 TabOrder = 1
               end
               object ClaudeEffortLabel: TLabel
-                Left = 428
+                AnchorSideLeft.Control = ClaudeModelGroup
+                AnchorSideTop.Control = ClaudeEffortCombo
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 48
+                Top = 54
+                Width = 148
                 Caption = 'Effort:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ClaudeEffortCombo: TComboBox
-                Left = 480
-                Height = 28
-                Top = 0
-                Width = 200
-                Anchors = [akTop, akRight]
+                AnchorSideLeft.Control = ClaudeEffortLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ClaudeModelCombo
+                AnchorSideTop.Side = asrBottom
+                Left = 164
+                Height = 33
+                Top = 46
+                Width = 180
                 ItemHeight = 0
                 Style = csDropDownList
                 TabOrder = 2
               end
               object ClaudeModelHintLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = ClaudeEffortCombo
+                AnchorSideTop.Control = ClaudeEffortCombo
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = ClaudeModelGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 164
                 Height = 17
-                Top = 57
-                Width = 712
+                Top = 85
+                Width = 544
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 ParentColor = False
+                WordWrap = True
               end
             end
             object ClaudeAccountGroup: TGroupBox
-              Left = 4
-              Height = 148
+              Left = 8
+              Height = 130
               Top = 0
-              Width = 728
+              Width = 720
               Align = alTop
               AutoSize = True
-              BorderSpacing.Left = 4
-              BorderSpacing.Top = 4
-              BorderSpacing.Right = 4
-              BorderSpacing.Bottom = 4
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 20
+              BorderSpacing.Bottom = 8
               Caption = 'Account'
+              ChildSizing.LeftRightSpacing = 8
+              ChildSizing.TopBottomSpacing = 8
+              ChildSizing.HorizontalSpacing = 8
+              ChildSizing.VerticalSpacing = 6
+              ClientHeight = 110
+              ClientWidth = 716
               TabOrder = 0
               object ClaudeExecutableLabel: TLabel
-                Left = 4
+                AnchorSideLeft.Control = ClaudeAccountGroup
+                AnchorSideTop.Control = ClaudeRuntimeEdit
+                AnchorSideTop.Side = asrCenter
+                Left = 8
                 Height = 17
-                Top = 6
-                Width = 128
+                Top = 15
+                Width = 148
                 Caption = 'Claude Executable:'
+                Constraints.MinWidth = 148
                 ParentColor = False
               end
               object ClaudeRuntimeEdit: TEdit
-                Left = 136
-                Height = 28
-                Top = 0
-                Width = 348
+                AnchorSideLeft.Control = ClaudeExecutableLabel
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ClaudeAccountGroup
+                AnchorSideRight.Control = ClaudeBrowseButton
+                Left = 164
+                Height = 32
+                Top = 8
+                Width = 298
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
               end
               object ClaudeBrowseButton: TButton
-                Left = 488
-                Height = 28
-                Top = 0
-                Width = 96
+                AnchorSideTop.Control = ClaudeRuntimeEdit
+                AnchorSideTop.Side = asrCenter
+                AnchorSideRight.Control = ClaudeDetectButton
+                Left = 470
+                Height = 33
+                Top = 8
+                Width = 100
                 Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Browse…'
+                Constraints.MinWidth = 100
                 OnClick = ClaudeBrowseClick
                 TabOrder = 1
               end
               object ClaudeDetectButton: TButton
-                Left = 588
-                Height = 28
-                Top = 0
-                Width = 132
+                AnchorSideTop.Control = ClaudeRuntimeEdit
+                AnchorSideTop.Side = asrCenter
+                AnchorSideRight.Control = ClaudeAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 578
+                Height = 33
+                Top = 8
+                Width = 130
                 Anchors = [akTop, akRight]
+                AutoSize = True
                 Caption = 'Auto-Detect'
+                Constraints.MinWidth = 130
                 OnClick = ClaudeDetectClick
                 TabOrder = 2
               end
               object ClaudeSignInButton: TButton
-                Left = 4
-                Height = 28
-                Top = 32
-                Width = 180
+                AnchorSideLeft.Control = ClaudeAccountGroup
+                AnchorSideTop.Control = ClaudeRuntimeEdit
+                AnchorSideTop.Side = asrBottom
+                Left = 8
+                Height = 33
+                Top = 48
+                Width = 148
+                AutoSize = True
+                BorderSpacing.Top = 8
                 Caption = 'Sign in with Claude'
+                Constraints.MinWidth = 148
                 OnClick = ClaudeSignInClick
                 TabOrder = 3
               end
               object ClaudeCheckButton: TButton
-                Left = 188
-                Height = 28
-                Top = 32
-                Width = 120
+                AnchorSideLeft.Control = ClaudeSignInButton
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = ClaudeSignInButton
+                Left = 164
+                Height = 33
+                Top = 48
+                Width = 130
+                AutoSize = True
                 Caption = 'Check'
+                Constraints.MinWidth = 130
                 OnClick = ClaudeCheckClick
                 TabOrder = 4
               end
               object ClaudeStatusLabel: TLabel
-                Left = 4
-                Height = 36
-                Top = 64
-                Width = 712
+                AnchorSideLeft.Control = ClaudeAccountGroup
+                AnchorSideTop.Control = ClaudeSignInButton
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = ClaudeAccountGroup
+                AnchorSideRight.Side = asrBottom
+                Left = 8
+                Height = 17
+                Top = 87
+                Width = 700
                 Anchors = [akTop, akLeft, akRight]
-                AutoSize = False
                 Caption = 'Claude Code keeps the session.'
                 ParentColor = False
                 WordWrap = True
               end
             end
-
           end
         end
       end
     end
     object SpellingPage: TTabSheet
       Caption = 'Spelling'
-      ClientHeight = 672
+      ClientHeight = 786
       ClientWidth = 972
       inline GlobalSpellSettings: TSpellCheckerSettingsFrame
-        Left = 0
-        Height = 672
-        Top = 0
-        Width = 972
+        Left = 8
+        Height = 770
+        Top = 8
+        Width = 956
         Align = alClient
-        ClientHeight = 672
-        ClientWidth = 972
+        BorderSpacing.Around = 8
+        ClientHeight = 770
+        ClientWidth = 956
         TabOrder = 0
       end
     end
     object TestsPage: TTabSheet
       Caption = 'Tests'
-      ClientHeight = 672
+      ClientHeight = 786
       ClientWidth = 972
       inline ProjectTestSettings: TAssistantTestSettingsFrame
         Left = 0
-        Height = 672
+        Height = 786
         Top = 0
         Width = 972
         Align = alClient
-        ClientHeight = 672
+        ClientHeight = 786
         ClientWidth = 972
         TabOrder = 0
       end
@@ -1740,7 +2392,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
   object ButtonPanel: TButtonPanel
     Left = 6
     Height = 34
-    Top = 700
+    Top = 820
     Width = 968
     Align = alBottom
     OKButton.Name = 'OKButton'
