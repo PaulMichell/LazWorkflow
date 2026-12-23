@@ -55,6 +55,8 @@ Type
     Function CanCompactContext: Boolean;
     /// Current chat model label, even when a custom name is in use.
     Function DefaultName: String;
+    /// Custom connection name, or the model's simple name for automatic names.
+    Function StatusCaption: String;
     Property Name: String Read GetName Write SetName;
     Property AutomaticName: Boolean Read GetAutomaticName;
   End;
@@ -348,6 +350,18 @@ Begin
     Result := DefaultName
   Else
     Result := FName;
+End;
+
+Function TAssistantConnection.StatusCaption: String;
+Var
+  Slash: Integer;
+Begin
+  Result := Trim(Name);
+  If Not AutomaticName Then
+    Exit;
+  Slash := LastDelimiter('/', Result);
+  If Slash > 0 Then
+    Result := Copy(Result, Slash + 1, MaxInt);
 End;
 
 Function TAssistantConnection.DefaultName: String;

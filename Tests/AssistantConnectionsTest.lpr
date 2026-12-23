@@ -188,6 +188,12 @@ Begin
     Check('new profile waits for the chat model', Item.AutomaticName And (Item.Name = ''));
     Item.Model := 'model-one';
     Check('model id is the fallback', Item.Name = 'model-one');
+    Item.Model := 'moonshotai/kimi-k3.1-pro';
+    Check('status caption strips the provider path', (Item.Name = Item.Model) And (Item.StatusCaption = 'kimi-k3.1-pro'));
+    Item.Name := 'My favourite model';
+    Check('status caption keeps a custom name', Item.StatusCaption = 'My favourite model');
+    Item.Name := '';
+    Item.Model := 'model-one';
     Item.CachedModelsJson := '{"data":[{"model":"model-one","displayName":"First model"}]}';
     Check('late catalogue resolves the display name', (Item.Name = 'First model') And (Item.Model = 'model-one'));
     Check('save automatic name', Store.Save);

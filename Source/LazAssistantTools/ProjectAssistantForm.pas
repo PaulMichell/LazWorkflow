@@ -2886,7 +2886,7 @@ Begin
       If Assigned(Item) Then
         Begin
           FActiveConnectionId := Item.Id;
-          ActiveConnectionName := Item.Name;
+          ActiveConnectionName := Item.StatusCaption;
           FActiveBackend := Item.Backend;
           ActiveRuntime := Item.Runtime;
           FActiveModel := Item.Model;
@@ -3688,7 +3688,9 @@ Begin
     StatusText := AssistantStatusReady + PlanRunElapsedSuffix { Between plan items the run total stays in view. }
   Else
     StatusText := AssistantStatusOffline;
-  ModelText := Trim(FActiveModel);
+  ModelText := Trim(ActiveConnectionName);
+  If ModelText = '' Then
+    ModelText := Trim(FActiveModel);
   If ModelText = '' Then
     ModelText := Trim(FModelName);
   If ModelText = '' Then
@@ -7596,7 +7598,9 @@ Begin
     View.StatusText := AssistantStatusReady
   Else
     View.StatusText := AssistantStatusOffline;
-  View.Model := Trim(FActiveModel);
+  View.Model := Trim(ActiveConnectionName);
+  If View.Model = '' Then
+    View.Model := Trim(FActiveModel);
   If View.Model = '' Then
     View.Model := Trim(FModelName);
   If View.Model = '' Then
