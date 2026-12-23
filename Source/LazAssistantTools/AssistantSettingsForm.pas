@@ -71,7 +71,6 @@ Type
     ConnectionNameEdit: TEdit;
     UseConnectionButton: TButton;
     ConnectorSummaryLabel: TLabel;
-    ActiveConnectionLabel: TLabel;
     ImageOutputCheck: TCheckBox;
     ImageModelLabel: TLabel;
     ImageModelCombo: TComboBox;
@@ -444,7 +443,7 @@ Begin
   { Claude Code's own tools only read; these choices govern the Lazarus tools, which the broker runs. }
   EnsureItems(ClaudeApprovalCombo, ['Ask — confirm each edit, save, build and git command',
     'Always — run them without asking'], 0);
-  CompatibleWireLabel.Caption := 'Chat completions';
+  CompatibleWireLabel.Caption := 'Chat Completions';
   CodexUsageLabel.Caption := 'This program did not report counts.';
   GrokUsageLabel.Caption := 'This connection did not report usage.';
   CompatibleUsageLabel.Caption := 'This connection did not report usage.';
@@ -507,7 +506,7 @@ Begin
       ImageOutputCheck.Enabled := False;
       ImageModelCombo.Text := '';
       ImageModelCombo.Enabled := False;
-      ImageModelLabel.Caption := 'Image model';
+      ImageModelLabel.Caption := 'Image Model:';
       Exit;
     End;
   If Item.Backend = 'codex' Then
@@ -541,7 +540,7 @@ Begin
       Else ImageModelLabel.Caption := 'Codex image output disabled or unverified';
     End
   Else If CanDraw Then
-    ImageModelLabel.Caption := 'Image model'
+    ImageModelLabel.Caption := 'Image Model:'
   Else
     ImageModelLabel.Caption := 'This connection cannot draw.';
 End;
@@ -801,11 +800,6 @@ Begin
   If Selected >= Connections.Count Then
     Selected := Connections.Count - 1;
   SelectConnectionRow(Selected);
-  Item := Connections.Active;
-  If Assigned(Item) Then
-    ActiveConnectionLabel.Caption := 'Current chat: ' + Item.Name + '.'
-  Else
-    ActiveConnectionLabel.Caption := 'No connection is selected for the current chat.';
 End;
 
 Procedure TAssistantSettingsForm.StoreConnection;
@@ -1078,7 +1072,7 @@ Begin
   KeyEnvEdit.Text := Item.KeyEnv;
   KeyValueEdit.Text := Item.KeyValue;
   KeySourceChange(Nil);
-  CompatibleWireLabel.Caption := 'Chat completions';
+  CompatibleWireLabel.Caption := 'Chat Completions';
   CompatibleModelCombo.Text := Item.Model;
   If Item.MaxOutputTokens < 0 Then
     CompatibleMaxOutputEdit.Value := 0
@@ -1165,7 +1159,7 @@ Begin
         ShowConnectionKind('');
         ConnectionNameEdit.Text := '';
         ConnectionNameEdit.TextHint := '';
-        NameLabel.Caption := 'Name';
+        NameLabel.Caption := 'Name:';
         ApplyImageCapability(Nil);
         UpdateCompactAvailability;
         Exit;
@@ -2443,8 +2437,8 @@ Begin
   ConnectionNameEdit.TextHint := DefaultText;
   If DefaultText = '' Then
     DefaultText := 'the selected model';
-  NameLabel.Caption := 'Name (clear to use the default)   ' + DefaultText;
-  NameLabel.Hint := DefaultText;
+  NameLabel.Caption := 'Name:';
+  NameLabel.Hint := 'Clear to use the default: ' + DefaultText;
   RefreshConnections;
 End;
 

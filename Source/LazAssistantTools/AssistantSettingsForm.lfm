@@ -503,20 +503,24 @@ object AssistantSettingsForm: TAssistantSettingsForm
         TabOrder = 1
         object IdentityPanel: TPanel
           Left = 0
-          Height = 168
+          Height = 112
           Top = 0
           Width = 736
           Align = alTop
           AutoSize = True
           BevelOuter = bvNone
-          ClientHeight = 168
-          ClientWidth = 736
+          BorderSpacing.Left = 4
+          BorderSpacing.Top = 4
+          BorderSpacing.Right = 4
+          BorderSpacing.Bottom = 4
+          ClientHeight = 112
+          ClientWidth = 728
           TabOrder = 0
           object ConnectorSummaryLabel: TLabel
             Left = 4
             Height = 17
             Top = 4
-            Width = 728
+            Width = 720
             Anchors = [akTop, akLeft, akRight]
             AutoSize = False
             ParentColor = False
@@ -524,54 +528,42 @@ object AssistantSettingsForm: TAssistantSettingsForm
           object NameLabel: TLabel
             Left = 4
             Height = 17
-            Top = 25
-            Width = 728
-            Caption = 'Name'
-            Anchors = [akTop, akLeft, akRight]
-            AutoSize = False
+            Top = 31
+            Width = 44
+            Caption = 'Name:'
             ShowAccelChar = False
             ParentShowHint = False
             ShowHint = True
             ParentColor = False
           end
           object ConnectionNameEdit: TEdit
-            Left = 4
+            Left = 52
             Height = 28
-            Top = 46
-            Width = 520
+            Top = 25
+            Width = 468
             Anchors = [akTop, akLeft, akRight]
             TabOrder = 0
             OnChange = ConnectionNamingChanged
           end
           object UseConnectionButton: TButton
-            Left = 528
+            Left = 524
             Height = 28
-            Top = 46
+            Top = 25
             Width = 200
             Anchors = [akTop, akRight]
-            Caption = 'Use for current chat'
+            Caption = 'Use for Current Chat'
             Hint = 'Switches the open assistant chat to this connection immediately.'
             OnClick = UseConnectionClick
             ParentShowHint = False
             ShowHint = True
             TabOrder = 1
           end
-          object ActiveConnectionLabel: TLabel
-            Left = 4
-            Height = 17
-            Top = 78
-            Width = 728
-            Anchors = [akTop, akLeft, akRight]
-            AutoSize = False
-            Caption = 'No connection is selected for the current chat.'
-            ParentColor = False
-          end
           object ImageOutputCheck: TCheckBox
             Left = 4
             Height = 23
-            Top = 99
-            Width = 248
-            Caption = 'May draw images'
+            Top = 57
+            Width = 160
+            Caption = 'May Draw Images'
             Hint = 'The chat model is not the image model.'
             OnClick = ImageOutputCheckClick
             ParentShowHint = False
@@ -581,16 +573,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
           object ImageModelLabel: TLabel
             Left = 4
             Height = 17
-            Top = 126
-            Width = 280
-            Caption = 'Image model'
+            Top = 90
+            Width = 100
+            Caption = 'Image Model:'
             ParentColor = False
           end
           object ImageModelCombo: TComboBox
-            Left = 4
+            Left = 108
             Height = 28
-            Top = 147
-            Width = 728
+            Top = 84
+            Width = 616
             Anchors = [akTop, akLeft, akRight]
             Hint = 'The chat model is not the image model.'
             ItemHeight = 0
@@ -630,6 +622,8 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 736
             Align = alClient
             BorderStyle = bsNone
+            BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             TabOrder = 0
             Visible = False
             object GrokUsageGroup: TGroupBox
@@ -671,15 +665,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ApprovalLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 84
-                Caption = 'Tool approvals'
+                Top = 6
+                Width = 104
+                Caption = 'Tool Approvals:'
                 ParentColor = False
               end
               object ApprovalCombo: TComboBox
-                Left = 4
+                Left = 112
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 460
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
@@ -702,16 +696,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ApiBaseLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 80
-                Caption = 'API base URL'
+                Top = 6
+                Width = 96
+                Caption = 'API Base URL:'
                 ParentColor = False
               end
               object ApiBaseEdit: TEdit
-                Left = 4
+                Left = 104
                 Height = 28
-                Top = 25
-                Width = 712
+                Top = 0
+                Width = 608
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
                 Text = 'https://api.x.ai/v1'
@@ -732,9 +726,9 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ModelLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 40
-                Caption = 'Model'
+                Top = 6
+                Width = 48
+                Caption = 'Model:'
                 ParentColor = False
               end
               object RefreshModelsButton: TButton
@@ -743,15 +737,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Top = 0
                 Width = 120
                 Anchors = [akTop, akRight]
-                Caption = 'Refresh list'
+                Caption = 'Refresh List'
                 OnClick = RefreshModelsButtonClick
                 TabOrder = 0
               end
               object ModelList: TListBox
-                Left = 4
+                Left = 56
                 Height = 100
-                Top = 25
-                Width = 712
+                Top = 0
+                Width = 524
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnSelectionChange = GrokModelSelectionChange
@@ -760,11 +754,11 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ModelHintLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 129
+                Top = 104
                 Width = 712
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False
-                Caption = 'Sign in and click Refresh list to load models from the API.'
+                Caption = 'Sign in and click Refresh List to load models from the API.'
                 Font.Color = clGrayText
                 ParentColor = False
                 ParentFont = False
@@ -772,33 +766,34 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ThinkingLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 150
-                Width = 64
-                Caption = 'Reasoning'
+                Top = 131
+                Width = 72
+                Caption = 'Reasoning:'
                 ParentColor = False
               end
               object ThinkingCombo: TComboBox
-                Left = 4
+                Left = 80
                 Height = 28
-                Top = 171
+                Top = 125
                 Width = 200
                 ItemHeight = 0
                 Style = csDropDownList
                 TabOrder = 2
               end
               object VerbosityLabel: TLabel
-                Left = 208
+                Left = 400
                 Height = 17
-                Top = 150
-                Width = 84
-                Caption = 'Answer length'
+                Top = 131
+                Width = 104
+                Caption = 'Answer Length:'
                 ParentColor = False
               end
               object VerbosityCombo: TComboBox
-                Left = 208
+                Left = 508
                 Height = 28
-                Top = 171
-                Width = 180
+                Top = 125
+                Width = 196
+                Anchors = [akTop, akRight]
                 Hint = 'Length of the visible answer. Separate from reasoning level. Sent on the Responses path.'
                 ItemHeight = 0
                 ParentShowHint = False
@@ -809,15 +804,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object MaxOutputLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 203
-                Width = 250
-                Caption = 'Max output tokens (0 = provider default)'
+                Top = 163
+                Width = 136
+                Caption = 'Max Output Tokens:'
                 ParentColor = False
               end
               object MaxOutputEdit: TSpinEdit
-                Left = 4
+                Left = 144
                 Height = 28
-                Top = 224
+                Top = 157
                 Width = 120
                 Hint = '0 uses the provider default.'
                 Increment = 1024
@@ -829,18 +824,19 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Value = 0
               end
               object SearchLabel: TLabel
-                Left = 208
+                Left = 400
                 Height = 17
-                Top = 203
-                Width = 68
-                Caption = 'Live search'
+                Top = 163
+                Width = 80
+                Caption = 'Live Search:'
                 ParentColor = False
               end
               object SearchCombo: TComboBox
-                Left = 208
+                Left = 484
                 Height = 28
-                Top = 224
-                Width = 180
+                Top = 157
+                Width = 220
+                Anchors = [akTop, akRight]
                 Hint = 'Off sends no search. Auto lets Grok decide. On asks it to search on the completions fallback.'
                 ItemHeight = 0
                 OnChange = GrokSearchModeChange
@@ -852,9 +848,9 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CitationsCheck: TCheckBox
                 Left = 4
                 Height = 23
-                Top = 256
-                Width = 220
-                Caption = 'Return citations'
+                Top = 193
+                Width = 160
+                Caption = 'Return Citations'
                 Hint = 'Ask the completions fallback to return source citations. The Responses path returns search sources with the search tools.'
                 ParentShowHint = False
                 ShowHint = True
@@ -878,12 +874,12 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Left = 4
                 Height = 17
                 Top = 4
-                Width = 96
-                Caption = 'Account status:'
+                Width = 112
+                Caption = 'Account Status:'
                 ParentColor = False
               end
               object StatusValueLabel: TLabel
-                Left = 104
+                Left = 120
                 Height = 17
                 Top = 4
                 Width = 612
@@ -905,7 +901,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Height = 28
                 Top = 25
                 Width = 100
-                Caption = 'Sign out'
+                Caption = 'Sign Out'
                 OnClick = SignOutButtonClick
                 TabOrder = 1
               end
@@ -931,7 +927,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Top = 78
                 Width = 148
                 Anchors = [akTop, akRight]
-                Caption = 'Use pasted code'
+                Caption = 'Use Pasted Code'
                 OnClick = PasteCodeButtonClick
                 TabOrder = 3
               end
@@ -945,6 +941,8 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 736
             Align = alClient
             BorderStyle = bsNone
+            BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             TabOrder = 1
             Visible = False
             object CodexUsageGroup: TGroupBox
@@ -995,6 +993,8 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 736
             Align = alClient
             BorderStyle = bsNone
+            BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             TabOrder = 2
             Visible = False
             object CompatibleUsageGroup: TGroupBox
@@ -1036,15 +1036,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CompatibleApprovalLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 84
-                Caption = 'Tool approvals'
+                Top = 6
+                Width = 104
+                Caption = 'Tool Approvals:'
                 ParentColor = False
               end
               object CompatibleApprovalCombo: TComboBox
-                Left = 4
+                Left = 112
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 460
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
@@ -1067,17 +1067,17 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CompatibleModelLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 52
-                Caption = 'Model id'
+                Top = 6
+                Width = 64
+                Caption = 'Model Id:'
                 ParentColor = False
               end
               object CompatibleModelCombo: TComboBox
                 OnChange = ConnectionNamingChanged
-                Left = 4
+                Left = 72
                 Height = 28
-                Top = 25
-                Width = 560
+                Top = 0
+                Width = 488
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 TabOrder = 0
@@ -1085,25 +1085,25 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object RefreshCompatibleButton: TButton
                 Left = 568
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 152
                 Anchors = [akTop, akRight]
-                Caption = 'Refresh list'
+                Caption = 'Refresh List'
                 OnClick = RefreshCompatibleClick
                 TabOrder = 1
               end
               object CompatibleMaxLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 57
-                Width = 250
-                Caption = 'Max output tokens (0 = provider default)'
+                Top = 38
+                Width = 136
+                Caption = 'Max Output Tokens:'
                 ParentColor = False
               end
               object CompatibleMaxOutputEdit: TSpinEdit
-                Left = 4
+                Left = 144
                 Height = 28
-                Top = 78
+                Top = 32
                 Width = 120
                 Increment = 1024
                 MaxValue = 1000000
@@ -1128,33 +1128,32 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CompatibleBaseLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 56
-                Caption = 'Base URL'
+                Top = 6
+                Width = 68
+                Caption = 'Base URL:'
                 ParentColor = False
               end
               object CompatibleBaseEdit: TEdit
-                Left = 4
+                Left = 76
                 Height = 28
-                Top = 25
-                Width = 712
+                Top = 0
+                Width = 636
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
               end
               object KeySourceLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 57
-                Width = 64
-                Caption = 'Key source'
+                Top = 38
+                Width = 76
+                Caption = 'Key Source:'
                 ParentColor = False
               end
               object KeySourceCombo: TComboBox
-                Left = 4
+                Left = 84
                 Height = 28
-                Top = 78
+                Top = 32
                 Width = 280
-                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnChange = KeySourceChange
                 Style = csDropDownList
@@ -1163,15 +1162,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object KeyEnvLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 110
-                Width = 140
-                Caption = 'Environment variable'
+                Top = 70
+                Width = 144
+                Caption = 'Environment Variable:'
                 ParentColor = False
               end
               object KeyEnvEdit: TEdit
-                Left = 4
+                Left = 152
                 Height = 28
-                Top = 131
+                Top = 64
                 Width = 360
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 2
@@ -1179,16 +1178,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object KeyValueLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 110
-                Width = 72
-                Caption = 'Stored key'
+                Top = 70
+                Width = 80
+                Caption = 'Stored Key:'
                 ParentColor = False
                 Visible = False
               end
               object KeyValueEdit: TEdit
-                Left = 4
+                Left = 88
                 Height = 28
-                Top = 131
+                Top = 64
                 Width = 360
                 Anchors = [akTop, akLeft, akRight]
                 PasswordChar = '*'
@@ -1198,32 +1197,32 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object WireCaptionLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 163
-                Width = 28
-                Caption = 'Wire'
+                Top = 100
+                Width = 36
+                Caption = 'Wire:'
                 ParentColor = False
               end
               object CompatibleWireLabel: TLabel
-                Left = 36
+                Left = 44
                 Height = 17
-                Top = 163
-                Width = 140
-                Caption = 'Chat completions'
+                Top = 100
+                Width = 160
+                Caption = 'Chat Completions'
                 ParentColor = False
               end
               object TestConnectionButton: TButton
                 Left = 4
                 Height = 28
-                Top = 184
+                Top = 125
                 Width = 160
-                Caption = 'Test connection'
+                Caption = 'Test Connection'
                 OnClick = TestConnectionClick
                 TabOrder = 4
               end
               object CompatibleStatusLabel: TLabel
                 Left = 168
                 Height = 28
-                Top = 184
+                Top = 125
                 Width = 548
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False
@@ -1239,6 +1238,8 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 736
             Align = alClient
             BorderStyle = bsNone
+            BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             TabOrder = 4
             Visible = False
             object OpenRouterPermissionsGroup: TGroupBox
@@ -1256,15 +1257,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterApprovalLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 84
-                Caption = 'Tool approvals'
+                Top = 6
+                Width = 104
+                Caption = 'Tool Approvals:'
                 ParentColor = False
               end
               object OpenRouterApprovalCombo: TComboBox
-                Left = 4
+                Left = 112
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 460
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
@@ -1282,14 +1283,14 @@ object AssistantSettingsForm: TAssistantSettingsForm
               BorderSpacing.Left = 4
               BorderSpacing.Right = 4
               BorderSpacing.Bottom = 4
-              Caption = 'Credits and recent usage'
+              Caption = 'Credits and Recent Usage'
               TabOrder = 2
               object OpenRouterRefreshCreditsButton: TButton
                 Left = 4
                 Height = 28
                 Top = 4
                 Width = 160
-                Caption = 'Refresh credits'
+                Caption = 'Refresh Credits'
                 OnClick = RefreshOpenRouterCreditsClick
                 TabOrder = 0
               end
@@ -1320,34 +1321,33 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterAuthorLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 180
-                Caption = 'Author'
+                Top = 6
+                Width = 52
+                Caption = 'Author:'
                 ParentColor = False
               end
               object OpenRouterModelLabel: TLabel
-                Left = 188
+                Left = 228
                 Height = 17
-                Top = 4
-                Width = 520
-                Anchors = [akTop, akLeft, akRight]
-                Caption = 'Model'
+                Top = 6
+                Width = 52
+                Caption = 'Model:'
                 ParentColor = False
               end
               object OpenRouterAuthorList: TListBox
-                Left = 4
+                Left = 60
                 Height = 120
-                Top = 25
-                Width = 180
+                Top = 0
+                Width = 160
                 ItemHeight = 0
                 OnSelectionChange = OpenRouterAuthorSelectionChange
                 TabOrder = 0
               end
               object OpenRouterModelList: TListBox
-                Left = 188
+                Left = 284
                 Height = 120
-                Top = 25
-                Width = 528
+                Top = 0
+                Width = 428
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnSelectionChange = OpenRouterModelSelectionChange
@@ -1356,7 +1356,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterDetailLabel: TLabel
                 Left = 4
                 Height = 36
-                Top = 149
+                Top = 124
                 Width = 712
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False
@@ -1366,15 +1366,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterMaxLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 189
-                Width = 250
-                Caption = 'Max output tokens (0 = provider default)'
+                Top = 170
+                Width = 136
+                Caption = 'Max Output Tokens:'
                 ParentColor = False
               end
               object OpenRouterMaxOutputEdit: TSpinEdit
-                Left = 4
+                Left = 144
                 Height = 28
-                Top = 210
+                Top = 164
                 Width = 120
                 Increment = 1024
                 MaxValue = 1000000
@@ -1399,15 +1399,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterBaseLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 72
-                Caption = 'Endpoint'
+                Top = 6
+                Width = 68
+                Caption = 'Endpoint:'
                 ParentColor = False
               end
               object OpenRouterBaseValue: TLabel
-                Left = 80
+                Left = 76
                 Height = 17
-                Top = 4
+                Top = 6
                 Width = 640
                 Anchors = [akTop, akLeft, akRight]
                 Caption = 'https://openrouter.ai/api/v1'
@@ -1416,17 +1416,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterKeySourceLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 25
-                Width = 72
-                Caption = 'Key source'
+                Top = 38
+                Width = 76
+                Caption = 'Key Source:'
                 ParentColor = False
               end
               object OpenRouterKeySourceCombo: TComboBox
-                Left = 4
+                Left = 84
                 Height = 28
-                Top = 46
+                Top = 32
                 Width = 280
-                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 OnChange = OpenRouterKeySourceChange
                 Style = csDropDownList
@@ -1435,15 +1434,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterKeyEnvLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 78
-                Width = 140
-                Caption = 'Environment variable'
+                Top = 70
+                Width = 144
+                Caption = 'Environment Variable:'
                 ParentColor = False
               end
               object OpenRouterKeyEnvEdit: TEdit
-                Left = 4
+                Left = 152
                 Height = 28
-                Top = 99
+                Top = 64
                 Width = 360
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 1
@@ -1451,16 +1450,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterKeyValueLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 78
-                Width = 72
-                Caption = 'Stored key'
+                Top = 70
+                Width = 80
+                Caption = 'Stored Key:'
                 ParentColor = False
                 Visible = False
               end
               object OpenRouterKeyValueEdit: TEdit
-                Left = 4
+                Left = 88
                 Height = 28
-                Top = 99
+                Top = 64
                 Width = 360
                 Anchors = [akTop, akLeft, akRight]
                 PasswordChar = '*'
@@ -1470,16 +1469,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object OpenRouterRefreshModelsButton: TButton
                 Left = 4
                 Height = 28
-                Top = 131
+                Top = 100
                 Width = 160
-                Caption = 'Refresh models'
+                Caption = 'Refresh Models'
                 OnClick = RefreshOpenRouterModelsClick
                 TabOrder = 3
               end
               object OpenRouterStatusLabel: TLabel
                 Left = 168
                 Height = 28
-                Top = 131
+                Top = 100
                 Width = 548
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False
@@ -1495,6 +1494,8 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 736
             Align = alClient
             BorderStyle = bsNone
+            BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             TabOrder = 3
             Visible = False
             object ClaudeUsageGroup: TGroupBox
@@ -1536,15 +1537,18 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeApprovalLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 520
-                Caption = 'Lazarus tool edits, builds and git (Claude Code''s own tools only read)'
+                Top = 6
+                Width = 104
+                Caption = 'Tool Approvals:'
+                Hint = 'Lazarus tool edits, builds and git. Claude Code''s own tools only read.'
+                ParentShowHint = False
+                ShowHint = True
                 ParentColor = False
               end
               object ClaudeApprovalCombo: TComboBox
-                Left = 4
+                Left = 112
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 460
                 Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
@@ -1567,42 +1571,41 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeModelLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 36
-                Caption = 'Model'
+                Top = 6
+                Width = 48
+                Caption = 'Model:'
                 ParentColor = False
               end
               object ClaudeModelCombo: TComboBox
-                Left = 4
+                Left = 56
                 Height = 28
-                Top = 25
-                Width = 300
-                Anchors = [akTop, akLeft, akRight]
+                Top = 0
+                Width = 220
                 ItemHeight = 0
                 OnChange = ClaudeModelComboChange
                 TabOrder = 0
               end
               object ClaudeRefreshModelsButton: TButton
-                Left = 308
+                Left = 280
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 140
-                Caption = 'Refresh models'
+                Caption = 'Refresh Models'
                 OnClick = ClaudeRefreshModelsClick
                 TabOrder = 1
               end
               object ClaudeEffortLabel: TLabel
-                Left = 452
+                Left = 428
                 Height = 17
-                Top = 4
-                Width = 36
-                Caption = 'Effort'
+                Top = 6
+                Width = 48
+                Caption = 'Effort:'
                 ParentColor = False
               end
               object ClaudeEffortCombo: TComboBox
-                Left = 452
+                Left = 480
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 200
                 Anchors = [akTop, akRight]
                 ItemHeight = 0
@@ -1635,23 +1638,23 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeExecutableLabel: TLabel
                 Left = 4
                 Height = 17
-                Top = 4
-                Width = 110
-                Caption = 'Claude executable'
+                Top = 6
+                Width = 128
+                Caption = 'Claude Executable:'
                 ParentColor = False
               end
               object ClaudeRuntimeEdit: TEdit
-                Left = 4
+                Left = 136
                 Height = 28
-                Top = 25
-                Width = 480
+                Top = 0
+                Width = 348
                 Anchors = [akTop, akLeft, akRight]
                 TabOrder = 0
               end
               object ClaudeBrowseButton: TButton
                 Left = 488
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 96
                 Anchors = [akTop, akRight]
                 Caption = 'Browse…'
@@ -1661,17 +1664,17 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeDetectButton: TButton
                 Left = 588
                 Height = 28
-                Top = 25
+                Top = 0
                 Width = 132
                 Anchors = [akTop, akRight]
-                Caption = 'Auto-detect'
+                Caption = 'Auto-Detect'
                 OnClick = ClaudeDetectClick
                 TabOrder = 2
               end
               object ClaudeSignInButton: TButton
                 Left = 4
                 Height = 28
-                Top = 57
+                Top = 32
                 Width = 180
                 Caption = 'Sign in with Claude'
                 OnClick = ClaudeSignInClick
@@ -1680,7 +1683,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeCheckButton: TButton
                 Left = 188
                 Height = 28
-                Top = 57
+                Top = 32
                 Width = 120
                 Caption = 'Check'
                 OnClick = ClaudeCheckClick
@@ -1689,7 +1692,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object ClaudeStatusLabel: TLabel
                 Left = 4
                 Height = 36
-                Top = 89
+                Top = 64
                 Width = 712
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False

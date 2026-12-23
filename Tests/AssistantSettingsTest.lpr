@@ -147,7 +147,8 @@ Begin
       Dialog.CompatibleModelCombo.Text := 'model-one';
       Dialog.CompatibleModelCombo.OnChange(Dialog.CompatibleModelCombo);
       Check('empty name displays the live default', (Dialog.ConnectionNameEdit.Text = '') And
-        (Dialog.ConnectionNameEdit.TextHint = 'model-one') And (Pos('clear', Dialog.NameLabel.Caption) > 0) And
+        (Dialog.ConnectionNameEdit.TextHint = 'model-one') And (Dialog.NameLabel.Caption = 'Name:') And
+        (Pos('clear', Dialog.NameLabel.Hint) > 0) And
         (Dialog.ConnectionsList.Items[0] = 'model-one'));
       Dialog.ConnectionNameEdit.Text := '  Desk  ';
       Dialog.CompatibleModelCombo.Text := 'model-two';
@@ -429,7 +430,7 @@ Begin
           ImageCheck.Enabled And TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Enabled And
           (TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Items.IndexOf(AssistantGrokImageModel) >= 0) And
           (TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Items.IndexOf('grok-imagine-image') >= 0) And
-          (TLabel(CancelledDialog.FindComponent('ImageModelLabel')).Caption = 'Image model'));
+          (TLabel(CancelledDialog.FindComponent('ImageModelLabel')).Caption = 'Image Model:'));
         ImageCheck.Checked := True;
         ImageCheck.OnClick(ImageCheck);
         Check('enabling Grok drawing fills an empty image model and keeps the chat model',
