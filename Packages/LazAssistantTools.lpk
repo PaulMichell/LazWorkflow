@@ -188,6 +188,10 @@
         <UnitName Value="AssistantCompatibleSettings"/>
       </Item>
       <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantOpenRouterSettings.pas"/>
+        <UnitName Value="AssistantOpenRouterSettings"/>
+      </Item>
+      <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantGrokBackend.pas"/>
         <UnitName Value="AssistantGrokBackend"/>
       </Item>
@@ -362,6 +366,14 @@
       <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantCompatibleClient.pas"/>
         <UnitName Value="AssistantCompatibleClient"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantOpenRouter.pas"/>
+        <UnitName Value="AssistantOpenRouter"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazAssistantTools/AssistantOpenRouterBackend.pas"/>
+        <UnitName Value="AssistantOpenRouterBackend"/>
       </Item>
       <Item>
         <Filename Value="../Source/LazAssistantTools/AssistantClaudeClient.pas"/>

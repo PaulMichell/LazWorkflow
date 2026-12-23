@@ -503,12 +503,12 @@ object AssistantSettingsForm: TAssistantSettingsForm
         TabOrder = 1
         object IdentityPanel: TPanel
           Left = 0
-          Height = 148
+          Height = 176
           Top = 0
           Width = 736
           Align = alTop
           BevelOuter = bvNone
-          ClientHeight = 148
+          ClientHeight = 176
           ClientWidth = 736
           TabOrder = 0
           object NameLabel: TLabel
@@ -559,6 +559,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Width = 360
             ParentColor = False
           end
+          object ConnectorSummaryLabel: TLabel
+            Left = 16
+            Height = 17
+            Top = 88
+            Width = 696
+            Anchors = [akTop, akLeft, akRight]
+            AutoSize = False
+            ParentColor = False
+          end
           object ActiveConnectionLabel: TLabel
             Left = 430
             Height = 32
@@ -573,7 +582,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
           object ImageOutputCheck: TCheckBox
             Left = 16
             Height = 23
-            Top = 96
+            Top = 116
             Width = 248
             Caption = 'May draw images'
             Hint = 'The chat model is not the image model.'
@@ -585,7 +594,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
           object ImageModelLabel: TLabel
             Left = 280
             Height = 17
-            Top = 92
+            Top = 112
             Width = 280
             Caption = 'Image model'
             ParentColor = False
@@ -593,7 +602,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
           object ImageModelCombo: TComboBox
             Left = 280
             Height = 28
-            Top = 112
+            Top = 132
             Width = 430
             Anchors = [akTop, akLeft, akRight]
             Hint = 'The chat model is not the image model.'
@@ -967,34 +976,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
             Visible = False
             object CompatibleEndpointGroup: TGroupBox
               Left = 8
-              Height = 248
+              Height = 188
               Top = 8
               Width = 700
               Anchors = [akTop, akLeft, akRight]
               Caption = 'Endpoint'
               TabOrder = 0
-              object PresetLabel: TLabel
-                Left = 12
-                Height = 17
-                Top = 4
-                Width = 36
-                Caption = 'Preset'
-                ParentColor = False
-              end
-              object PresetCombo: TComboBox
-                Left = 12
-                Height = 28
-                Top = 24
-                Width = 280
-                ItemHeight = 0
-                OnChange = CompatiblePresetChange
-                Style = csDropDownList
-                TabOrder = 0
-              end
               object CompatibleBaseLabel: TLabel
                 Left = 12
                 Height = 17
-                Top = 60
+                Top = 4
                 Width = 56
                 Caption = 'Base URL'
                 ParentColor = False
@@ -1002,15 +993,15 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CompatibleBaseEdit: TEdit
                 Left = 12
                 Height = 28
-                Top = 80
+                Top = 24
                 Width = 668
                 Anchors = [akTop, akLeft, akRight]
-                TabOrder = 1
+                TabOrder = 0
               end
               object KeySourceLabel: TLabel
                 Left = 12
                 Height = 17
-                Top = 116
+                Top = 60
                 Width = 64
                 Caption = 'Key source'
                 ParentColor = False
@@ -1018,17 +1009,17 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object KeySourceCombo: TComboBox
                 Left = 12
                 Height = 28
-                Top = 136
+                Top = 80
                 Width = 280
                 ItemHeight = 0
                 OnChange = KeySourceChange
                 Style = csDropDownList
-                TabOrder = 2
+                TabOrder = 1
               end
               object KeyEnvLabel: TLabel
                 Left = 308
                 Height = 17
-                Top = 116
+                Top = 60
                 Width = 130
                 Caption = 'Environment variable'
                 ParentColor = False
@@ -1036,14 +1027,14 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object KeyEnvEdit: TEdit
                 Left = 308
                 Height = 28
-                Top = 136
+                Top = 80
                 Width = 280
-                TabOrder = 3
+                TabOrder = 2
               end
               object KeyValueLabel: TLabel
                 Left = 308
                 Height = 17
-                Top = 116
+                Top = 60
                 Width = 68
                 Caption = 'Stored key'
                 ParentColor = False
@@ -1052,16 +1043,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object KeyValueEdit: TEdit
                 Left = 308
                 Height = 28
-                Top = 136
+                Top = 80
                 Width = 280
                 PasswordChar = '*'
-                TabOrder = 4
+                TabOrder = 3
                 Visible = False
               end
               object WireCaptionLabel: TLabel
                 Left = 12
                 Height = 17
-                Top = 176
+                Top = 120
                 Width = 28
                 Caption = 'Wire'
                 ParentColor = False
@@ -1069,7 +1060,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object CompatibleWireLabel: TLabel
                 Left = 56
                 Height = 17
-                Top = 176
+                Top = 120
                 Width = 110
                 Caption = 'Chat completions'
                 ParentColor = False
@@ -1077,16 +1068,16 @@ object AssistantSettingsForm: TAssistantSettingsForm
               object TestConnectionButton: TButton
                 Left = 12
                 Height = 28
-                Top = 200
+                Top = 144
                 Width = 160
                 Caption = 'Test connection'
                 OnClick = TestConnectionClick
-                TabOrder = 5
+                TabOrder = 4
               end
               object CompatibleStatusLabel: TLabel
                 Left = 180
                 Height = 28
-                Top = 204
+                Top = 148
                 Width = 500
                 Anchors = [akTop, akLeft, akRight]
                 AutoSize = False
@@ -1097,7 +1088,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
             object CompatibleModelGroup: TGroupBox
               Left = 8
               Height = 112
-              Top = 264
+              Top = 204
               Width = 700
               Anchors = [akTop, akLeft, akRight]
               Caption = 'Model'
@@ -1153,7 +1144,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
             object CompatiblePermissionsGroup: TGroupBox
               Left = 8
               Height = 76
-              Top = 384
+              Top = 324
               Width = 700
               Anchors = [akTop, akLeft, akRight]
               Caption = 'Permissions'
@@ -1179,7 +1170,7 @@ object AssistantSettingsForm: TAssistantSettingsForm
             object CompatibleUsageGroup: TGroupBox
               Left = 8
               Height = 52
-              Top = 468
+              Top = 408
               Width = 700
               Anchors = [akTop, akLeft, akRight]
               Caption = 'Usage'
@@ -1192,6 +1183,232 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 Anchors = [akTop, akLeft, akRight]
                 Caption = 'This connection did not report usage.'
                 ParentColor = False
+              end
+            end
+          end
+          object OpenRouterPanel: TScrollBox
+            Left = 0
+            Height = 576
+            Top = 0
+            Width = 736
+            Align = alClient
+            BorderStyle = bsNone
+            TabOrder = 4
+            Visible = False
+            object OpenRouterAccountGroup: TGroupBox
+              Left = 8
+              Height = 140
+              Top = 8
+              Width = 700
+              Anchors = [akTop, akLeft, akRight]
+              Caption = 'Account'
+              TabOrder = 0
+              object OpenRouterBaseLabel: TLabel
+                Left = 12
+                Height = 17
+                Top = 4
+                Width = 56
+                Caption = 'Endpoint'
+                ParentColor = False
+              end
+              object OpenRouterBaseValue: TLabel
+                Left = 88
+                Height = 17
+                Top = 4
+                Width = 580
+                Anchors = [akTop, akLeft, akRight]
+                Caption = 'https://openrouter.ai/api/v1'
+                ParentColor = False
+              end
+              object OpenRouterKeySourceLabel: TLabel
+                Left = 12
+                Height = 17
+                Top = 28
+                Width = 64
+                Caption = 'Key source'
+                ParentColor = False
+              end
+              object OpenRouterKeySourceCombo: TComboBox
+                Left = 12
+                Height = 28
+                Top = 48
+                Width = 280
+                ItemHeight = 0
+                OnChange = OpenRouterKeySourceChange
+                Style = csDropDownList
+                TabOrder = 0
+              end
+              object OpenRouterKeyEnvLabel: TLabel
+                Left = 308
+                Height = 17
+                Top = 28
+                Width = 130
+                Caption = 'Environment variable'
+                ParentColor = False
+              end
+              object OpenRouterKeyEnvEdit: TEdit
+                Left = 308
+                Height = 28
+                Top = 48
+                Width = 280
+                TabOrder = 1
+              end
+              object OpenRouterKeyValueLabel: TLabel
+                Left = 308
+                Height = 17
+                Top = 28
+                Width = 68
+                Caption = 'Stored key'
+                ParentColor = False
+                Visible = False
+              end
+              object OpenRouterKeyValueEdit: TEdit
+                Left = 308
+                Height = 28
+                Top = 48
+                Width = 280
+                PasswordChar = '*'
+                TabOrder = 2
+                Visible = False
+              end
+              object OpenRouterRefreshModelsButton: TButton
+                Left = 12
+                Height = 28
+                Top = 88
+                Width = 160
+                Caption = 'Refresh models'
+                OnClick = RefreshOpenRouterModelsClick
+                TabOrder = 3
+              end
+              object OpenRouterStatusLabel: TLabel
+                Left = 180
+                Height = 28
+                Top = 92
+                Width = 500
+                Anchors = [akTop, akLeft, akRight]
+                AutoSize = False
+                ParentColor = False
+                WordWrap = True
+              end
+            end
+            object OpenRouterModelGroup: TGroupBox
+              Left = 8
+              Height = 248
+              Top = 156
+              Width = 700
+              Anchors = [akTop, akLeft, akRight]
+              Caption = 'Model'
+              TabOrder = 1
+              object OpenRouterFilterLabel: TLabel
+                Left = 12
+                Height = 17
+                Top = 4
+                Width = 32
+                Caption = 'Filter'
+                ParentColor = False
+              end
+              object OpenRouterFilterEdit: TEdit
+                Left = 12
+                Height = 28
+                Top = 24
+                Width = 668
+                Anchors = [akTop, akLeft, akRight]
+                OnChange = OpenRouterFilterChange
+                TabOrder = 0
+              end
+              object OpenRouterModelList: TListBox
+                Left = 12
+                Height = 96
+                Top = 60
+                Width = 668
+                Anchors = [akTop, akLeft, akRight]
+                ItemHeight = 0
+                OnSelectionChange = OpenRouterModelSelectionChange
+                TabOrder = 1
+              end
+              object OpenRouterDetailLabel: TLabel
+                Left = 12
+                Height = 34
+                Top = 160
+                Width = 668
+                Anchors = [akTop, akLeft, akRight]
+                AutoSize = False
+                ParentColor = False
+                WordWrap = True
+              end
+              object OpenRouterMaxLabel: TLabel
+                Left = 12
+                Height = 17
+                Top = 200
+                Width = 250
+                Caption = 'Max output tokens (0 = provider default)'
+                ParentColor = False
+              end
+              object OpenRouterMaxOutputEdit: TSpinEdit
+                Left = 280
+                Height = 28
+                Top = 196
+                Width = 120
+                Increment = 1024
+                MaxValue = 1000000
+                MinValue = 0
+                TabOrder = 2
+                Value = 0
+              end
+            end
+            object OpenRouterCreditsGroup: TGroupBox
+              Left = 8
+              Height = 108
+              Top = 412
+              Width = 700
+              Anchors = [akTop, akLeft, akRight]
+              Caption = 'Credits'
+              TabOrder = 2
+              object OpenRouterCreditsLabel: TLabel
+                Left = 12
+                Height = 48
+                Top = 8
+                Width = 660
+                Anchors = [akTop, akLeft, akRight]
+                AutoSize = False
+                Caption = 'This connection did not report credits.'
+                ParentColor = False
+                WordWrap = True
+              end
+              object OpenRouterRefreshCreditsButton: TButton
+                Left = 12
+                Height = 28
+                Top = 64
+                Width = 160
+                Caption = 'Refresh credits'
+                OnClick = RefreshOpenRouterCreditsClick
+                TabOrder = 0
+              end
+            end
+            object OpenRouterPermissionsGroup: TGroupBox
+              Left = 8
+              Height = 76
+              Top = 528
+              Width = 700
+              Anchors = [akTop, akLeft, akRight]
+              Caption = 'Permissions'
+              TabOrder = 3
+              object OpenRouterApprovalLabel: TLabel
+                Left = 12
+                Height = 17
+                Top = 4
+                Width = 84
+                Caption = 'Tool approvals'
+                ParentColor = False
+              end
+              object OpenRouterApprovalCombo: TComboBox
+                Left = 12
+                Height = 28
+                Top = 24
+                Width = 460
+                ItemHeight = 0
+                Style = csDropDownList
+                TabOrder = 0
               end
             end
           end
@@ -1443,8 +1660,12 @@ object AssistantSettingsForm: TAssistantSettingsForm
       Caption = 'ChatGPT (Codex app)'
       OnClick = AddChatGptAccountClick
     end
+    object OpenRouterAccountItem: TMenuItem
+      Caption = 'OpenRouter'
+      OnClick = AddOpenRouterAccountClick
+    end
     object CompatibleAccountItem: TMenuItem
-      Caption = 'OpenAI-compatible endpoint'
+      Caption = 'Generic Endpoint'
       OnClick = AddCompatibleAccountClick
     end
     object ClaudeAccountItem: TMenuItem

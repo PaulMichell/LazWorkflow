@@ -12,7 +12,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson, AssistantConnections, AssistantCompatibleClient, AssistantAccountUsage;
+  Classes, SysUtils, fpjson, Interfaces, AssistantConnections, AssistantCompatibleClient, AssistantOpenRouter,
+  AssistantAccountUsage;
 
 Const
   FixtureKey = 'fixture-secret-key';
@@ -112,7 +113,7 @@ Begin
 End;
 
 Var
-  Client: TAssistantCompatibleClient;
+  Client: TOpenRouterClient;
   Connection: TAssistantConnection;
   Models: TStringList;
   Sent: TJSONArray;
@@ -120,11 +121,13 @@ Var
   ErrorText, KeyBody: String;
   StatusCode: Integer;
   Snapshot: TAccountUsageSnapshot;
+  Catalogue: TOpenRouterModelArray;
+  Purchased, Used, Remaining: Double;
 Begin
   NextStatus := 200;
   NextBody := ModelListBody;
   LastUrl := '';
-  Client := TAssistantCompatibleClient.CreateForTransport(@FixtureGet, @FixturePost);
+  Client := TOpenRouterClient.CreateForTransport(@FixtureGet, @FixturePost);
   Connection := TAssistantConnection.Create;
   Models := TStringList.Create;
   Try
@@ -184,7 +187,7 @@ Begin
     NextStatus := 200;
     NextBody := '{"data":{"limit_remaining":18.2,"usage_daily":1.25}}';
     LastUrl := '';
-    Check('openrouter key uses /key', Client.FetchOpenRouterKey(Connection, KeyBody, StatusCode, ErrorText) And
+    Check('openrouter key uses /key', Client.FetchKey(Connection, KeyBody, StatusCode, ErrorText) And
       (StatusCode = 200));
     Check('openrouter key path is /key', LastUrl = AssistantOpenRouterApiBase + '/key');
     Check('openrouter key does not call /credits', Pos('/credits', LastUrl) = 0);
@@ -194,7 +197,7 @@ Begin
 
     LastUrl := '';
     Connection.ApiBase := 'https://example.invalid/v1';
-    Check('client refuses a custom key URL', (Not Client.FetchOpenRouterKey(Connection, KeyBody, StatusCode, ErrorText)) And
+    Check('client refuses a custom key URL', (Not Client.FetchKey(Connection, KeyBody, StatusCode, ErrorText)) And
       (LastUrl = ''));
 
     SetAccountUsageCompatibleTransport(@FixtureGet, @FixturePost);
@@ -204,14 +207,14 @@ Begin
       (Not Snapshot.Known) And (ErrorText = '') And (Snapshot.Caption = ''));
     Check('custom base does not call transport', LastUrl = '');
 
+    Connection.Backend := 'openrouter';
     Connection.ApiBase := AssistantOpenRouterApiBase;
     NextStatus := 200;
     NextBody := '{"data":{"limit_remaining":18.2,"usage_daily":1.25}}';
     Check('openrouter query reports the balance', QueryAccountUsage(Connection, '', '', Snapshot, ErrorText) And
       Snapshot.Known And (Snapshot.Caption = 'Left $18.20') And (Snapshot.ConnectionId = 'or-key'));
     Check('openrouter query hint has the daily figure', Pos('Daily 1.25', Snapshot.Hint) > 0);
-    Check('registered query uses /key', LastUrl = AssistantOpenRouterApiBase + '/key');
-    Check('registered query does not call /credits', Pos('/credits', LastUrl) = 0);
+    Check('registered query also reads credits', LastUrl = AssistantOpenRouterApiBase + '/credits');
 
     NextBody := '{"data":{"limit_remaining":null,"free_model_daily_requests":{"remaining":12}}}';
     Check('free request counter is shown', QueryAccountUsage(Connection, '', '', Snapshot, ErrorText) And
@@ -245,6 +248,16 @@ Begin
       (Pos('is not set', ErrorText) > 0));
     Check('unset environment variable does not call transport', LastUrl = '');
     Check('unset message does not contain a key', Pos(FixtureKey, ErrorText) = 0);
+
+    Check('catalogue parse keeps name, context and price',
+      ParseOpenRouterCatalogue('{"data":[{"id":"openai/gpt-4","name":"GPT-4","context_length":8192,' +
+        '"pricing":{"prompt":"0.00003","completion":"0.00006"},"architecture":{"modality":"text->text"}}]}',
+        Catalogue, ErrorText) And (Length(Catalogue) = 1) And (Catalogue[0].Id = 'openai/gpt-4') And
+      (Catalogue[0].Name = 'GPT-4') And (Catalogue[0].ContextLength = 8192) And Catalogue[0].HasPromptPrice And
+      (Catalogue[0].Modality = 'text->text'));
+    Check('credits parse reports purchased and used',
+      ParseOpenRouterCredits('{"data":{"total_credits":100.5,"total_usage":25.75}}', Purchased, Used, Remaining,
+        ErrorText) And (Purchased = 100.5) And (Used = 25.75) And (Abs(Remaining - 74.75) < 0.001));
   Finally
     Models.Free;
     Connection.Free;

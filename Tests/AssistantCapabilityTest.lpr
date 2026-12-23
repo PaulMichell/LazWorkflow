@@ -15,7 +15,7 @@ Uses
   cthreads,
   {$ENDIF}
   Interfaces, SysUtils, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
-  AssistantClaudeBackend, AssistantCompatibleBackend;
+  AssistantClaudeBackend, AssistantCompatibleBackend, AssistantOpenRouterBackend;
 
 Var
   FailCount: Integer;
@@ -79,6 +79,15 @@ Begin
       Result[acImageOutput] := asNative;
       Result[acPhoneApproval] := asNative;
       Result[acEventsJSONL] := asNative;
+    End
+  Else If BackendId = 'openrouter' Then
+    Begin
+      Result[acHarnessPrompt] := asNative;
+      Result[acSkillsAndAgents] := asNative;
+      Result[acTodoWrite] := asNative;
+      Result[acImageOutput] := asNative;
+      Result[acPhoneApproval] := asNative;
+      Result[acEventsJSONL] := asNative;
       Result[acAccountUsage] := asNative;
     End;
 End;
@@ -119,7 +128,8 @@ Begin
   Check(BackendId + ' continuity', Info.Continuity = ExpectContinuity(BackendId));
   Check(BackendId + ' continuity query', AssistantBackendContinuity(BackendId) = ExpectContinuity(BackendId));
   Check(BackendId + ' effort footer query', AssistantShowsEffort(BackendId) = ExpectShowsEffort(BackendId));
-  If (BackendId = 'grok') Or (BackendId = 'codex') Or (BackendId = 'claude') Or (BackendId = 'openai-compatible') Then
+  If (BackendId = 'grok') Or (BackendId = 'codex') Or (BackendId = 'claude') Or (BackendId = 'openai-compatible') Or
+    (BackendId = 'openrouter') Then
     Check(BackendId + ' has a turn engine', Info.ReadyKind <> erNone)
   Else
     Check(BackendId + ' has no turn engine', Info.ReadyKind = erNone);
@@ -142,7 +152,8 @@ Begin
   CheckBackend('grok', 'Grok');
   CheckBackend('codex', 'ChatGPT');
   CheckBackend('claude', 'Claude');
-  CheckBackend('openai-compatible', 'OpenAI-compatible');
+  CheckBackend('openai-compatible', 'Generic Endpoint');
+  CheckBackend('openrouter', 'OpenRouter');
   Check('openai-compatible compaction is false', Not AssistantCapabilityDelivered('openai-compatible', acContextCompaction));
   Check('signed-in grok can send', AssistantTurnEngineReady('grok', '', 'grok-4', True));
   Check('unsigned grok cannot send', Not AssistantTurnEngineReady('grok', '', 'grok-4', False));
@@ -155,7 +166,7 @@ Begin
   Check('no selection cannot send', Not AssistantTurnEngineReady('', '', '', True));
   Check('unknown backend cannot send', Not AssistantTurnEngineReady('mystery', 'runtime', 'model', True));
   Check('openai-compatible sentence', AssistantTurnUnavailableSentence('openai-compatible') =
-    'Not available with this connection (OpenAI-compatible).');
+    'Not available with this connection (Generic Endpoint).');
   Check('no selection sentence', AssistantTurnUnavailableSentence('') = 'Not available with this connection.');
   Check('openai-compatible still draws', AssistantCapabilityDelivered('openai-compatible', acImageOutput));
   Check('openai-compatible cannot steer', Not AssistantCanSteer('openai-compatible'));

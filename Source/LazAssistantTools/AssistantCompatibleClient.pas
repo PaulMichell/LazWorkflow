@@ -1,6 +1,7 @@
 Unit AssistantCompatibleClient;
 
-{ OpenAI-compatible chat completions client. No Grok OAuth on this path.
+{ Generic Endpoint chat completions client. No Grok OAuth on this path.
+  OpenRouter is TOpenRouterClient in AssistantOpenRouter, a child of this class.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -38,10 +39,14 @@ Type
   Private
     FGet: TCompatibleHttpGet;
     FPost: TCompatibleHttpPost;
+  Protected
     Function DoGet(Const Url, ExtraHeaders: String; Out ResponseBody: String; Out StatusCode: Integer;
       Out ErrorText: String): Boolean;
     Function DoPost(Const Url, JsonBody, ExtraHeaders: String; Out ResponseBody: String;
       Out StatusCode: Integer; Out ErrorText: String): Boolean;
+    /// GET {ApiBase}{Path} with the chat bearer header. True when a status comes back. Does not log the key.
+    Function FetchGet(Connection: TAssistantConnection; Const Path: String; Out Body: String; Out StatusCode: Integer;
+      Out ErrorText: String): Boolean;
   Public
     Constructor Create;
     { Both procedures are required. A nil pair uses HttpsGet and HttpsPostJson. }
@@ -49,9 +54,6 @@ Type
     Function ListModels(Connection: TAssistantConnection; ModelIds: TStrings; Out ErrorText: String): Boolean;
     Function CompleteOnce(Connection: TAssistantConnection; Messages: TJSONArray;
       Out Completion: TCompatibleCompletion; Out ErrorText: String): Boolean;
-    /// GET {ApiBase}/key with the chat bearer header. Does not call /credits.
-    Function FetchOpenRouterKey(Connection: TAssistantConnection; Out Body: String; Out StatusCode: Integer;
-      Out ErrorText: String): Boolean;
   End;
 
 Function ParseCompatibleModelList(Const Body: String; ModelIds: TStrings; Out ErrorText: String): Boolean;
@@ -168,11 +170,11 @@ Begin
   Result := True;
 End;
 
-{ Authorization and the optional title. Callers must not log this text. }
-Function RequestHeaders(Const Preset, Key: String): String;
+{ Authorization and the OpenRouter title. Callers must not log this text. }
+Function RequestHeaders(Const Preset, Backend, Key: String): String;
 Begin
   Result := 'Authorization: Bearer ' + Key;
-  If Preset = 'openrouter' Then
+  If (Preset = 'openrouter') Or (Backend = 'openrouter') Then
     Result := Result + LineEnding + 'X-Title: LazWorkflow';
 End;
 
@@ -324,7 +326,7 @@ Begin
     Exit;
   If Not ResolveKey(Connection, Key, ErrorText) Then
     Exit;
-  Headers := RequestHeaders(Connection.Preset, Key);
+  Headers := RequestHeaders(Connection.Preset, Connection.Backend, Key);
   Key := '';
   Result := True;
 End;
@@ -440,39 +442,7 @@ Begin
     Result := HttpsPostJson(Url, JsonBody, ExtraHeaders, ResponseBody, StatusCode, ErrorText);
 End;
 
-Function TAssistantCompatibleClient.ListModels(Connection: TAssistantConnection; ModelIds: TStrings;
-  Out ErrorText: String): Boolean;
-Var
-  Key, Headers, Url, Body: String;
-  StatusCode: Integer;
-Begin
-  Result := False;
-  ErrorText := '';
-  If Assigned(ModelIds) Then
-    ModelIds.Clear;
-  If Not RequestReady(Connection, ErrorText) Then
-    Exit;
-  If Not ResolveKey(Connection, Key, ErrorText) Then
-    Exit;
-  Headers := RequestHeaders(Connection.Preset, Key);
-  Url := JoinApiUrl(Connection.ApiBase, '/models');
-  Body := '';
-  StatusCode := 0;
-  If Not DoGet(Url, Headers, Body, StatusCode, ErrorText) Then
-    Begin
-      If ErrorText = '' Then
-        ErrorText := 'HTTPS request failed.';
-      Exit;
-    End;
-  If StatusCode <> 200 Then
-    Begin
-      ErrorText := HttpFailure(StatusCode, Body, ErrorText);
-      Exit;
-    End;
-  Result := ParseCompatibleModelList(Body, ModelIds, ErrorText);
-End;
-
-Function TAssistantCompatibleClient.FetchOpenRouterKey(Connection: TAssistantConnection; Out Body: String;
+Function TAssistantCompatibleClient.FetchGet(Connection: TAssistantConnection; Const Path: String; Out Body: String;
   Out StatusCode: Integer; Out ErrorText: String): Boolean;
 Var
   Key, Headers, Url: String;
@@ -481,25 +451,40 @@ Begin
   Body := '';
   StatusCode := 0;
   ErrorText := '';
-  If Not Assigned(Connection) Or (Connection.ApiBase <> AssistantOpenRouterApiBase) Then
-    Begin
-      ErrorText := 'This connection is not OpenRouter.';
-      Exit;
-    End;
   If Not RequestReady(Connection, ErrorText) Then
     Exit;
   If Not ResolveKey(Connection, Key, ErrorText) Then
     Exit;
-  { Balance is /key. /credits needs a provisioning key this connection does not store. }
-  Headers := RequestHeaders(Connection.Preset, Key);
-  Url := JoinApiUrl(Connection.ApiBase, '/key');
+  Headers := RequestHeaders(Connection.Preset, Connection.Backend, Key);
+  Key := '';
+  Url := JoinApiUrl(Connection.ApiBase, Path);
   If Not DoGet(Url, Headers, Body, StatusCode, ErrorText) Then
     Begin
       If ErrorText = '' Then
-        ErrorText := 'OpenRouter key usage request failed.';
+        ErrorText := 'HTTPS request failed.';
       Exit;
     End;
   Result := True;
+End;
+
+Function TAssistantCompatibleClient.ListModels(Connection: TAssistantConnection; ModelIds: TStrings;
+  Out ErrorText: String): Boolean;
+Var
+  Body: String;
+  StatusCode: Integer;
+Begin
+  Result := False;
+  ErrorText := '';
+  If Assigned(ModelIds) Then
+    ModelIds.Clear;
+  If Not FetchGet(Connection, '/models', Body, StatusCode, ErrorText) Then
+    Exit;
+  If StatusCode <> 200 Then
+    Begin
+      ErrorText := HttpFailure(StatusCode, Body, ErrorText);
+      Exit;
+    End;
+  Result := ParseCompatibleModelList(Body, ModelIds, ErrorText);
 End;
 
 Function TAssistantCompatibleClient.CompleteOnce(Connection: TAssistantConnection; Messages: TJSONArray;
@@ -526,7 +511,7 @@ Begin
     End;
   If Not ResolveKey(Connection, Key, ErrorText) Then
     Exit;
-  Headers := RequestHeaders(Connection.Preset, Key);
+  Headers := RequestHeaders(Connection.Preset, Connection.Backend, Key);
   Url := JoinApiUrl(Connection.ApiBase, '/chat/completions');
   Root := TJSONObject.Create;
   Try

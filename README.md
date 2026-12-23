@@ -56,7 +56,8 @@ the model the same view of the project that you have:
   - **Claude**, through the installed Claude Code program on your Claude subscription. Lazarus tools are offered to
     Claude Code through a built-in MCP broker, so edits, builds and Git still go through the IDE and its approval
     dialogs. Credits for Claude come from a running turn, not from a separate read.
-  - **Any OpenAI-compatible endpoint**: OpenRouter, or a local server running your own models.
+  - **OpenRouter**, with a model catalogue and the credit balance, over the chat completions API.
+  - **Generic Endpoint**, any `/v1/chat/completions` compatible server, including a local model server.
 - **Modes that match how you work.** Chat, Inspect, Document, Plan and Build. Each mode gives the model a different set
   of tools. Inspect can read but not change anything. Build can edit, compile and run.
 - **Plans you can read.** In Plan mode the assistant writes a Markdown plan into `Documents/`, with numbered sections,
@@ -108,7 +109,7 @@ happens in the IDE.
 - Lazarus and Free Pascal. The project is developed against Lazarus `main` and FPC 3.3.1.
 - Git on your `PATH`, for the Repository Manager.
 - At least one model account: a Grok account, a ChatGPT account with the Codex app installed, a Claude subscription with
-  Claude Code installed, or an OpenAI-compatible endpoint.
+  Claude Code installed, an OpenRouter key, or a Generic Endpoint.
 
 ### Install the packages
 

@@ -22,6 +22,7 @@ Type
   TClaudeSettingsPage = Class(TAssistantSettingsPage)
     Function BackendId: String; Override;
     Function KindCaption: String; Override;
+    Function SummaryText: String; Override;
     Function PanelName: String; Override;
     Procedure Load(Host: TComponent; Item: TAssistantConnection); Override;
     Procedure Store(Host: TComponent; Item: TAssistantConnection); Override;
@@ -38,6 +39,11 @@ End;
 Function TClaudeSettingsPage.KindCaption: String;
 Begin
   Result := 'Claude account';
+End;
+
+Function TClaudeSettingsPage.SummaryText: String;
+Begin
+  Result := 'Claude account through Claude Code';
 End;
 
 Function TClaudeSettingsPage.PanelName: String;

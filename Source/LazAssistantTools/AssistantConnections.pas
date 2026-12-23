@@ -121,7 +121,8 @@ Implementation
 
 Uses
   JsonParser, AssistantConfig, WorkflowSettings, AssistantCapabilities, AssistantGrokBackend, AssistantChatGPTBackend,
-  AssistantClaudeBackend, AssistantCompatibleBackend, AssistantCodexQualification, AssistantCodexProfile;
+  AssistantClaudeBackend, AssistantCompatibleBackend, AssistantOpenRouterBackend, AssistantCodexQualification,
+  AssistantCodexProfile;
 
 Type
   TConnectionConfigHook = Record

@@ -124,7 +124,7 @@ Begin
     Connection.Id := 'custom-1';
     Connection.KeySource := 'stored';
     Connection.KeyValue := '';
-    Check('custom base is registered but unknown', AccountUsageRegistered('openai-compatible') And
+    Check('generic endpoint is not registered and stays unknown', (Not AccountUsageRegistered('openai-compatible')) And
       QueryAccountUsage(Connection, '', '', Snapshot, ErrorText) And (Not Snapshot.Known) And (ErrorText = '') And
       (Snapshot.Caption = ''));
     Check('custom connection leaves the usage label hidden', AccountUsageCaption(Snapshot, Connection.Id) = '');
@@ -448,7 +448,7 @@ Var
   Click: TAccountUsageClick;
 Begin
   CheckDoesNotReport('custom compatible base', 'openai-compatible', 'https://example.invalid/v1');
-  Check('openrouter can report plan usage', AccountUsageReportsPlan('openai-compatible', AssistantOpenRouterApiBase));
+  Check('openrouter can report plan usage', AccountUsageReportsPlan('openrouter', AssistantOpenRouterApiBase));
   Check('grok can report plan usage', AccountUsageReportsPlan('grok', ''));
   Check('codex can report plan usage', AccountUsageReportsPlan('codex', ''));
   Click := AccountUsageClick('conn-1', 'grok', '', 'Credits used: 25%', 'Weekly limit', 'conn-1', True, False);
@@ -495,16 +495,16 @@ Var
 Begin
   CheckFirstRead('grok', '');
   CheckFirstRead('codex', '');
-  CheckFirstRead('openai-compatible', AssistantOpenRouterApiBase);
+  CheckFirstRead('openrouter', AssistantOpenRouterApiBase);
   CheckInFlightRead('grok', '');
   CheckInFlightRead('codex', '');
-  CheckInFlightRead('openai-compatible', AssistantOpenRouterApiBase);
+  CheckInFlightRead('openrouter', AssistantOpenRouterApiBase);
   Click := AccountUsageClick('conn-1', 'codex', '', '', '', 'other-id', True, True);
   Check('other attempt follows up', Click.FollowUp);
   Check('other attempt does not start a second read', Not Click.StartRead);
   Expected := 'Plan usage was not returned for this connection.' + LineEnding + LineEnding +
     'Reading plan usage for the active connection. The Credits item will update when the read finishes.';
-  Click := AccountUsageClick('conn-1', 'openai-compatible', AssistantOpenRouterApiBase, '', '', 'conn-1', False, True);
+  Click := AccountUsageClick('conn-1', 'openrouter', AssistantOpenRouterApiBase, '', '', 'conn-1', False, True);
   Check('missed read retries', Click.StartRead);
   Check('missed read does not follow up', Not Click.FollowUp);
   Check('missed read does not say not yet', Pos('not been reported', Click.Body) = 0);

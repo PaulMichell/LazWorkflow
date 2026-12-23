@@ -22,6 +22,7 @@ Type
   TGrokSettingsPage = Class(TAssistantSettingsPage)
     Function BackendId: String; Override;
     Function KindCaption: String; Override;
+    Function SummaryText: String; Override;
     Function PanelName: String; Override;
     Procedure Load(Host: TComponent; Item: TAssistantConnection); Override;
     Procedure Store(Host: TComponent; Item: TAssistantConnection); Override;
@@ -38,6 +39,11 @@ End;
 Function TGrokSettingsPage.KindCaption: String;
 Begin
   Result := 'Grok account';
+End;
+
+Function TGrokSettingsPage.SummaryText: String;
+Begin
+  Result := 'Grok account on the xAI API';
 End;
 
 Function TGrokSettingsPage.PanelName: String;

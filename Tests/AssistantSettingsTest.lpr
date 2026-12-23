@@ -422,26 +422,32 @@ Begin
           TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Text = AssistantGrokImageModel);
         TButton(CancelledDialog.FindComponent('RemoveConnectionButton')).Click;
         Check('Remove deletes a Grok row', List.Items.Count = 2);
-        TMenuItem(CancelledDialog.FindComponent('CompatibleAccountItem')).Click;
-        TComboBox(CancelledDialog.FindComponent('PresetCombo')).ItemIndex := 0;
-        TComboBox(CancelledDialog.FindComponent('PresetCombo')).OnChange(TComboBox(CancelledDialog.FindComponent('PresetCombo')));
-        Check('OpenRouter fills the base URL and default env name',
-          (TEdit(CancelledDialog.FindComponent('CompatibleBaseEdit')).Text = 'https://openrouter.ai/api/v1') And
-          (TEdit(CancelledDialog.FindComponent('KeyEnvEdit')).Text = 'OPENROUTER_API_KEY') And
-          TEdit(CancelledDialog.FindComponent('CompatibleBaseEdit')).ReadOnly);
-        Check('OpenRouter preset does not select an image product',
-          (TComboBox(CancelledDialog.FindComponent('CompatibleModelCombo')).Text = '') And
+        TMenuItem(CancelledDialog.FindComponent('OpenRouterAccountItem')).Click;
+        Check('OpenRouter explains its catalogue and credits',
+          TLabel(CancelledDialog.FindComponent('ConnectorSummaryLabel')).Caption =
+          'OpenRouter catalogue and credits over the chat completions API');
+        Check('OpenRouter fills the endpoint and default env name',
+          (TLabel(CancelledDialog.FindComponent('OpenRouterBaseValue')).Caption = 'https://openrouter.ai/api/v1') And
+          (TEdit(CancelledDialog.FindComponent('OpenRouterKeyEnvEdit')).Text = 'OPENROUTER_API_KEY'));
+        Check('OpenRouter does not select an image product',
+          (TListBox(CancelledDialog.FindComponent('OpenRouterModelList')).ItemIndex < 0) And
           (Not TCheckBox(CancelledDialog.FindComponent('ImageOutputCheck')).Checked) And
           TCheckBox(CancelledDialog.FindComponent('ImageOutputCheck')).Enabled And
           (TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Text = '') And
           TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Enabled And
           (TComboBox(CancelledDialog.FindComponent('ImageModelCombo')).Items.Count = 0));
-        TComboBox(CancelledDialog.FindComponent('PresetCombo')).ItemIndex := 1;
-        TComboBox(CancelledDialog.FindComponent('PresetCombo')).OnChange(TComboBox(CancelledDialog.FindComponent('PresetCombo')));
-        Check('Custom leaves the base URL editable', Not TEdit(CancelledDialog.FindComponent('CompatibleBaseEdit')).ReadOnly);
+        Check('OpenRouter stored key edit is a password edit',
+          TEdit(CancelledDialog.FindComponent('OpenRouterKeyValueEdit')).PasswordChar = '*');
+        TMenuItem(CancelledDialog.FindComponent('CompatibleAccountItem')).Click;
+        Check('Generic Endpoint names the chat completions interface',
+          TLabel(CancelledDialog.FindComponent('ConnectorSummaryLabel')).Caption =
+          'Generic Endpoint supporting any /v1/chat/completions compatible server');
+        Check('Generic Endpoint leaves the base URL editable',
+          Not TEdit(CancelledDialog.FindComponent('CompatibleBaseEdit')).ReadOnly);
         Check('stored key edit is a password edit', TEdit(CancelledDialog.FindComponent('KeyValueEdit')).PasswordChar = '*');
         Check('switching kind hides the other account fields',
           TControl(CancelledDialog.FindComponent('CompatiblePanel')).Visible And
+          Not TControl(CancelledDialog.FindComponent('OpenRouterPanel')).Visible And
           Not TControl(CancelledDialog.FindComponent('GrokPanel')).Visible And
           Not TControl(CancelledDialog.FindComponent('CodexPanel')).Visible And
           Not TControl(CancelledDialog.FindComponent('ClaudePanel')).Visible);

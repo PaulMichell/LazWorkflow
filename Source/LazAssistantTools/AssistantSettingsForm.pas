@@ -20,6 +20,7 @@ Interface
 Uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls, Menus,
   ButtonPanel, ComCtrls, Spin, Grids, AssistantConnections, AssistantCodexSettings, AssistantSettingsPages,
+  AssistantOpenRouter,
   SpellCheckerSettingsFrame, AssistantTestSettingsFrame;
 
 Type
@@ -71,6 +72,7 @@ Type
     UseConnectionButton: TButton;
     KindCaptionLabel: TLabel;
     KindValueLabel: TLabel;
+    ConnectorSummaryLabel: TLabel;
     ActiveConnectionLabel: TLabel;
     ImageOutputCheck: TCheckBox;
     ImageModelLabel: TLabel;
@@ -114,8 +116,6 @@ Type
     CodexUsageLabel: TLabel;
     CompatiblePanel: TScrollBox;
     CompatibleEndpointGroup: TGroupBox;
-    PresetLabel: TLabel;
-    PresetCombo: TComboBox;
     CompatibleBaseLabel: TLabel;
     CompatibleBaseEdit: TEdit;
     KeySourceLabel: TLabel;
@@ -139,6 +139,31 @@ Type
     CompatibleApprovalCombo: TComboBox;
     CompatibleUsageGroup: TGroupBox;
     CompatibleUsageLabel: TLabel;
+    OpenRouterPanel: TScrollBox;
+    OpenRouterAccountGroup: TGroupBox;
+    OpenRouterBaseLabel: TLabel;
+    OpenRouterBaseValue: TLabel;
+    OpenRouterKeySourceLabel: TLabel;
+    OpenRouterKeySourceCombo: TComboBox;
+    OpenRouterKeyEnvLabel: TLabel;
+    OpenRouterKeyEnvEdit: TEdit;
+    OpenRouterKeyValueLabel: TLabel;
+    OpenRouterKeyValueEdit: TEdit;
+    OpenRouterRefreshModelsButton: TButton;
+    OpenRouterStatusLabel: TLabel;
+    OpenRouterModelGroup: TGroupBox;
+    OpenRouterFilterLabel: TLabel;
+    OpenRouterFilterEdit: TEdit;
+    OpenRouterModelList: TListBox;
+    OpenRouterDetailLabel: TLabel;
+    OpenRouterMaxLabel: TLabel;
+    OpenRouterMaxOutputEdit: TSpinEdit;
+    OpenRouterCreditsGroup: TGroupBox;
+    OpenRouterCreditsLabel: TLabel;
+    OpenRouterRefreshCreditsButton: TButton;
+    OpenRouterPermissionsGroup: TGroupBox;
+    OpenRouterApprovalLabel: TLabel;
+    OpenRouterApprovalCombo: TComboBox;
     ClaudePanel: TScrollBox;
     ClaudeAccountGroup: TGroupBox;
     ClaudeExecutableLabel: TLabel;
@@ -168,6 +193,7 @@ Type
     AddConnectionMenu: TPopupMenu;
     GrokAccountItem: TMenuItem;
     ChatGptAccountItem: TMenuItem;
+    OpenRouterAccountItem: TMenuItem;
     CompatibleAccountItem: TMenuItem;
     ClaudeAccountItem: TMenuItem;
     Procedure FormCloseQuery(Sender: TObject; Var CanClose: Boolean);
@@ -180,6 +206,7 @@ Type
     Procedure AddGrokAccountClick(Sender: TObject);
     Procedure AddChatGptAccountClick(Sender: TObject);
     Procedure AddCompatibleAccountClick(Sender: TObject);
+    Procedure AddOpenRouterAccountClick(Sender: TObject);
     Procedure AddClaudeAccountClick(Sender: TObject);
     Procedure SignInButtonClick(Sender: TObject);
     Procedure SignOutButtonClick(Sender: TObject);
@@ -187,10 +214,14 @@ Type
     Procedure RefreshModelsButtonClick(Sender: TObject);
     Procedure GrokModelSelectionChange(Sender: TObject; User: Boolean);
     Procedure GrokSearchModeChange(Sender: TObject);
-    Procedure CompatiblePresetChange(Sender: TObject);
     Procedure KeySourceChange(Sender: TObject);
     Procedure TestConnectionClick(Sender: TObject);
     Procedure RefreshCompatibleClick(Sender: TObject);
+    Procedure OpenRouterKeySourceChange(Sender: TObject);
+    Procedure OpenRouterFilterChange(Sender: TObject);
+    Procedure OpenRouterModelSelectionChange(Sender: TObject; User: Boolean);
+    Procedure RefreshOpenRouterModelsClick(Sender: TObject);
+    Procedure RefreshOpenRouterCreditsClick(Sender: TObject);
     Procedure ClaudeBrowseClick(Sender: TObject);
     Procedure ClaudeDetectClick(Sender: TObject);
     Procedure ClaudeSignInClick(Sender: TObject);
@@ -217,6 +248,9 @@ Type
     FPlanUsageConnectionId: String;
     { The model list Claude Code reported for the selected Claude connection. }
     ClaudeModelsJson: String;
+    FOpenRouterCatalogue: TOpenRouterModelArray;
+    FOpenRouterModelId: String;
+    FOpenRouterCatalogueJson: String;
     Procedure EnsureStaticChoices;
     Procedure UpdateCompactAvailability;
     Function SettingsProjectRoot: String;
@@ -247,16 +281,22 @@ Type
     Procedure AddKind(Const Backend: String);
     Procedure RefreshGrokReasoningChoices(Const PreferredEffort: String);
     Procedure RefreshCompatibleModels;
+    Procedure FillOpenRouterModels;
+    Procedure ShowKeyEditors(Stored: Boolean; EnvLabel, EnvEdit, ValueLabel, ValueEdit: TControl);
   Public
     Destructor Destroy; Override;
     Procedure LoadGrokConnection(Item: TAssistantConnection);
     Procedure LoadCompatibleConnection(Item: TAssistantConnection);
+    Procedure LoadOpenRouterConnection(Item: TAssistantConnection);
     Procedure LoadClaudeConnection(Item: TAssistantConnection);
     Procedure LoadCodexConnection(Item: TAssistantConnection);
     Procedure StoreGrokConnection(Item: TAssistantConnection);
     Procedure StoreCodexConnection(Item: TAssistantConnection);
     Procedure StoreCompatibleConnection(Item: TAssistantConnection);
+    Procedure StoreOpenRouterConnection(Item: TAssistantConnection);
     Procedure StoreClaudeConnection(Item: TAssistantConnection);
+    Function OpenRouterSelectedModel: String;
+    Procedure RestoreOpenRouterModel(Const ModelId: String; Index: Integer);
     Procedure LoadFromConfig;
     Procedure SaveToConfig;
     Procedure RefreshAuthStatus;
@@ -274,7 +314,7 @@ Uses
   AssistantWorkTarget, AssistantConfig, AssistantService, GrokOAuth, AssistantSkills, AssistantHttps, WorkflowLog,
   AssistantConversation, ProjectAssistantForm, AssistantXaiProvider, AssistantCompatibleClient, AssistantClaudeClient, AssistantClaudeStream,
   AssistantUsage, AssistantAccountUsage, AssistantAccountWorker,
-  AssistantGrokSettings, AssistantClaudeSettings, AssistantCompatibleSettings,
+  AssistantGrokSettings, AssistantClaudeSettings, AssistantCompatibleSettings, AssistantOpenRouterSettings,
   LCLIntf, LazIDEIntf, FileUtil, LazFileUtils;
 
 Procedure AddFallbackModels(List: TStrings);
@@ -400,9 +440,11 @@ Begin
   EnsureItems(VerbosityCombo, ['Low', 'Medium', 'High'], 1);
   EnsureItems(ApprovalCombo, ['Ask — confirm each write/compile',
     'Always — never prompt (like Build always-approve)'], 0);
-  EnsureItems(PresetCombo, ['OpenRouter', 'Custom'], 1);
   EnsureItems(KeySourceCombo, ['Environment variable', 'Stored key'], 0);
+  EnsureItems(OpenRouterKeySourceCombo, ['Environment variable', 'Stored key'], 0);
   EnsureItems(CompatibleApprovalCombo, ['Ask — confirm each write/compile',
+    'Always — never prompt (like Build always-approve)'], 0);
+  EnsureItems(OpenRouterApprovalCombo, ['Ask — confirm each write/compile',
     'Always — never prompt (like Build always-approve)'], 0);
   { Claude Code's own tools only read; these choices govern the Lazarus tools, which the broker runs. }
   EnsureItems(ClaudeApprovalCombo, ['Ask — confirm each edit, save, build and git command',
@@ -411,6 +453,8 @@ Begin
   CodexUsageLabel.Caption := 'This program did not report counts.';
   GrokUsageLabel.Caption := 'This connection did not report usage.';
   CompatibleUsageLabel.Caption := 'This connection did not report usage.';
+  OpenRouterCreditsLabel.Caption := 'This connection did not report credits.';
+  OpenRouterBaseValue.Caption := AssistantOpenRouterApiBase;
   ClaudeUsageLabel.Caption := 'This connection did not report usage.';
   ClaudeStatusLabel.Caption := ClaudeKeepsSessionText;
 End;
@@ -430,6 +474,11 @@ Begin
     End;
   EmptyConnectionLabel.Visible := Backend = '';
   KindValueLabel.Caption := KindCaption(Backend);
+  Page := FindAssistantSettingsPage(Backend);
+  If Assigned(Page) Then
+    ConnectorSummaryLabel.Caption := Page.SummaryText
+  Else
+    ConnectorSummaryLabel.Caption := '';
   ConnectionNameEdit.Enabled := Backend <> '';
   UseConnectionButton.Enabled := Backend <> '';
 End;
@@ -838,10 +887,7 @@ Procedure TAssistantSettingsForm.StoreCompatibleConnection(Item: TAssistantConne
 Begin
   If Not Assigned(Item) Then
     Exit;
-  If PresetCombo.ItemIndex = 0 Then
-    Item.Preset := 'openrouter'
-  Else
-    Item.Preset := 'custom';
+  Item.Preset := 'custom';
   Item.ApiBase := Trim(CompatibleBaseEdit.Text);
   If KeySourceCombo.ItemIndex = 1 Then
     Item.KeySource := 'stored'
@@ -885,7 +931,7 @@ Begin
   PlanText := '';
   If Assigned(Item) And (Item.Backend = 'grok') Then
     PlanText := AccountUsagePlanText(Item.Id)
-  Else If Assigned(Item) And (Item.Backend = 'codex') Then
+  Else If Assigned(Item) And ((Item.Backend = 'codex') Or (Item.Backend = 'openrouter')) Then
     PlanText := AccountUsageSettingsText(Item.Id);
   If PlanText = '' Then
     Exit;
@@ -958,14 +1004,16 @@ Begin
   If CodexSelected Then
     ShowCodexPlanUsage(Item)
   Else If Assigned(Item) And (Item.Id = FPlanUsageConnectionId) And (Item.Backend = 'grok') Then
-    ShowConnectionUsage(Item, GrokUsageLabel);
+    ShowConnectionUsage(Item, GrokUsageLabel)
+  Else If Assigned(Item) And (Item.Id = FPlanUsageConnectionId) And (Item.Backend = 'openrouter') Then
+    ShowConnectionUsage(Item, OpenRouterCreditsLabel);
 End;
 
 Procedure TAssistantSettingsForm.StartPlanUsageRefresh(Item: TAssistantConnection);
 Var
   Worker: TAccountUsageWorker;
 Begin
-  If FPlanUsageClosed Or (Not Assigned(Item)) Or (Item.Backend <> 'grok') Then
+  If FPlanUsageClosed Or (Not Assigned(Item)) Or ((Item.Backend <> 'grok') And (Item.Backend <> 'openrouter')) Then
     Exit;
   If Assigned(FPlanUsageWorker) And (Not FPlanUsageWorker.Finished) Then
     Exit;
@@ -1019,12 +1067,8 @@ End;
 
 Procedure TAssistantSettingsForm.LoadCompatibleConnection(Item: TAssistantConnection);
 Begin
-  If Item.Preset = 'openrouter' Then
-    PresetCombo.ItemIndex := 0
-  Else
-    PresetCombo.ItemIndex := 1;
   CompatibleBaseEdit.Text := Item.ApiBase;
-  CompatibleBaseEdit.ReadOnly := Item.Preset = 'openrouter';
+  CompatibleBaseEdit.ReadOnly := False;
   If Item.KeySource = 'stored' Then
     KeySourceCombo.ItemIndex := 1
   Else
@@ -1188,6 +1232,7 @@ Begin
   { A saved row of the same kind does not disable these items. }
   GrokAccountItem.Enabled := True;
   ChatGptAccountItem.Enabled := True;
+  OpenRouterAccountItem.Enabled := True;
   CompatibleAccountItem.Enabled := True;
   ClaudeAccountItem.Enabled := True;
   Origin := AddConnectionButton.ClientToScreen(Point(0, AddConnectionButton.Height));
@@ -1207,6 +1252,11 @@ End;
 Procedure TAssistantSettingsForm.AddCompatibleAccountClick(Sender: TObject);
 Begin
   AddKind('openai-compatible');
+End;
+
+Procedure TAssistantSettingsForm.AddOpenRouterAccountClick(Sender: TObject);
+Begin
+  AddKind('openrouter');
 End;
 
 Procedure TAssistantSettingsForm.AddClaudeAccountClick(Sender: TObject);
@@ -1253,29 +1303,204 @@ Begin
   NotifyOpenProjectAssistantFormsConnectionChanged;
 End;
 
-Procedure TAssistantSettingsForm.CompatiblePresetChange(Sender: TObject);
+Procedure TAssistantSettingsForm.ShowKeyEditors(Stored: Boolean; EnvLabel, EnvEdit, ValueLabel, ValueEdit: TControl);
 Begin
-  If FLoading Then
-    Exit;
-  If PresetCombo.ItemIndex = 0 Then
-    Begin
-      CompatibleBaseEdit.Text := AssistantOpenRouterApiBase;
-      CompatibleBaseEdit.ReadOnly := True;
-      KeyEnvEdit.Text := AssistantOpenRouterKeyEnv;
-    End
-  Else
-    CompatibleBaseEdit.ReadOnly := False;
+  If Assigned(EnvLabel) Then
+    EnvLabel.Visible := Not Stored;
+  If Assigned(EnvEdit) Then
+    EnvEdit.Visible := Not Stored;
+  If Assigned(ValueLabel) Then
+    ValueLabel.Visible := Stored;
+  If Assigned(ValueEdit) Then
+    ValueEdit.Visible := Stored;
 End;
 
 Procedure TAssistantSettingsForm.KeySourceChange(Sender: TObject);
-Var
-  Stored: Boolean;
 Begin
-  Stored := KeySourceCombo.ItemIndex = 1;
-  KeyEnvLabel.Visible := Not Stored;
-  KeyEnvEdit.Visible := Not Stored;
-  KeyValueLabel.Visible := Stored;
-  KeyValueEdit.Visible := Stored;
+  ShowKeyEditors(KeySourceCombo.ItemIndex = 1, KeyEnvLabel, KeyEnvEdit, KeyValueLabel, KeyValueEdit);
+End;
+
+Procedure TAssistantSettingsForm.OpenRouterKeySourceChange(Sender: TObject);
+Begin
+  ShowKeyEditors(OpenRouterKeySourceCombo.ItemIndex = 1, OpenRouterKeyEnvLabel, OpenRouterKeyEnvEdit,
+    OpenRouterKeyValueLabel, OpenRouterKeyValueEdit);
+End;
+
+Procedure TAssistantSettingsForm.FillOpenRouterModels;
+Var
+  I, Selected, CatalogueIndex: Integer;
+  Filter: String;
+  Model: TOpenRouterModel;
+Begin
+  Filter := LowerCase(Trim(OpenRouterFilterEdit.Text));
+  Selected := -1;
+  FFillingModels := True;
+  OpenRouterModelList.Items.BeginUpdate;
+  Try
+    OpenRouterModelList.Items.Clear;
+    For I := 0 To High(FOpenRouterCatalogue) Do
+      Begin
+        Model := FOpenRouterCatalogue[I];
+        If (Filter <> '') And (Pos(Filter, LowerCase(Model.Name)) = 0) And (Pos(Filter, LowerCase(Model.Id)) = 0) Then
+          Continue;
+        OpenRouterModelList.Items.AddObject(OpenRouterModelLine(Model), TObject(PtrInt(I)));
+        If Model.Id = FOpenRouterModelId Then
+          Selected := OpenRouterModelList.Items.Count - 1;
+      End;
+    OpenRouterModelList.ItemIndex := Selected;
+  Finally
+    OpenRouterModelList.Items.EndUpdate;
+    FFillingModels := False;
+  End;
+  If FindOpenRouterModel(FOpenRouterCatalogue, FOpenRouterModelId, Model) Then
+    OpenRouterDetailLabel.Caption := OpenRouterModelDetail(Model)
+  Else If FOpenRouterModelId <> '' Then
+    OpenRouterDetailLabel.Caption := FOpenRouterModelId
+  Else
+    OpenRouterDetailLabel.Caption := '';
+  If Selected >= 0 Then
+    Begin
+      CatalogueIndex := PtrInt(OpenRouterModelList.Items.Objects[Selected]);
+      If (CatalogueIndex >= 0) And (CatalogueIndex <= High(FOpenRouterCatalogue)) Then
+        OpenRouterDetailLabel.Caption := OpenRouterModelDetail(FOpenRouterCatalogue[CatalogueIndex]);
+    End;
+End;
+
+Procedure TAssistantSettingsForm.OpenRouterFilterChange(Sender: TObject);
+Begin
+  If FLoading Or FFillingModels Then
+    Exit;
+  FillOpenRouterModels;
+End;
+
+Procedure TAssistantSettingsForm.OpenRouterModelSelectionChange(Sender: TObject; User: Boolean);
+Var
+  CatalogueIndex: Integer;
+Begin
+  If FLoading Or FFillingModels Or (OpenRouterModelList.ItemIndex < 0) Then
+    Exit;
+  CatalogueIndex := PtrInt(OpenRouterModelList.Items.Objects[OpenRouterModelList.ItemIndex]);
+  If (CatalogueIndex < 0) Or (CatalogueIndex > High(FOpenRouterCatalogue)) Then
+    Exit;
+  FOpenRouterModelId := FOpenRouterCatalogue[CatalogueIndex].Id;
+  OpenRouterDetailLabel.Caption := OpenRouterModelDetail(FOpenRouterCatalogue[CatalogueIndex]);
+  If User Then
+    ConnectionNamingChanged(OpenRouterModelList);
+End;
+
+Procedure TAssistantSettingsForm.LoadOpenRouterConnection(Item: TAssistantConnection);
+Var
+  ErrorText: String;
+Begin
+  OpenRouterBaseValue.Caption := AssistantOpenRouterApiBase;
+  If Item.KeySource = 'stored' Then
+    OpenRouterKeySourceCombo.ItemIndex := 1
+  Else
+    OpenRouterKeySourceCombo.ItemIndex := 0;
+  If Item.KeyEnv <> '' Then
+    OpenRouterKeyEnvEdit.Text := Item.KeyEnv
+  Else
+    OpenRouterKeyEnvEdit.Text := AssistantOpenRouterKeyEnv;
+  OpenRouterKeyValueEdit.Text := Item.KeyValue;
+  OpenRouterKeySourceChange(Nil);
+  FOpenRouterModelId := Item.Model;
+  FOpenRouterCatalogueJson := Item.CachedModelsJson;
+  SetLength(FOpenRouterCatalogue, 0);
+  ErrorText := '';
+  If FOpenRouterCatalogueJson <> '' Then
+    ParseOpenRouterCatalogue(FOpenRouterCatalogueJson, FOpenRouterCatalogue, ErrorText);
+  OpenRouterFilterEdit.Text := '';
+  FillOpenRouterModels;
+  If Item.MaxOutputTokens < 0 Then
+    OpenRouterMaxOutputEdit.Value := 0
+  Else If Item.MaxOutputTokens > OpenRouterMaxOutputEdit.MaxValue Then
+    OpenRouterMaxOutputEdit.Value := OpenRouterMaxOutputEdit.MaxValue
+  Else
+    OpenRouterMaxOutputEdit.Value := Item.MaxOutputTokens;
+  OpenRouterApprovalCombo.ItemIndex := ApprovalIndex(Item.ApprovalMode);
+  OpenRouterStatusLabel.Caption := '';
+  ShowConnectionUsage(Item, OpenRouterCreditsLabel);
+  StartPlanUsageRefresh(Item);
+End;
+
+Procedure TAssistantSettingsForm.StoreOpenRouterConnection(Item: TAssistantConnection);
+Begin
+  If Not Assigned(Item) Then
+    Exit;
+  Item.Preset := '';
+  Item.ApiBase := AssistantOpenRouterApiBase;
+  Item.WireApi := AssistantWireChatCompletions;
+  If OpenRouterKeySourceCombo.ItemIndex = 1 Then
+    Item.KeySource := 'stored'
+  Else
+    Item.KeySource := 'env';
+  Item.KeyEnv := Trim(OpenRouterKeyEnvEdit.Text);
+  Item.KeyValue := OpenRouterKeyValueEdit.Text;
+  Item.Model := FOpenRouterModelId;
+  Item.CachedModelsJson := FOpenRouterCatalogueJson;
+  Item.MaxOutputTokens := OpenRouterMaxOutputEdit.Value;
+  Item.ApprovalMode := ApprovalFromIndex(OpenRouterApprovalCombo.ItemIndex);
+End;
+
+Function TAssistantSettingsForm.OpenRouterSelectedModel: String;
+Begin
+  Result := FOpenRouterModelId;
+End;
+
+Procedure TAssistantSettingsForm.RestoreOpenRouterModel(Const ModelId: String; Index: Integer);
+Begin
+  If FOpenRouterModelId = ModelId Then
+    Exit;
+  FOpenRouterModelId := ModelId;
+  If OpenRouterModelList.ItemIndex <> Index Then
+    FillOpenRouterModels;
+End;
+
+Procedure TAssistantSettingsForm.RefreshOpenRouterModelsClick(Sender: TObject);
+Var
+  Item: TAssistantConnection;
+  Client: TOpenRouterClient;
+  Models: TOpenRouterModelArray;
+  ErrorText: String;
+Begin
+  If (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then
+    Exit;
+  StoreConnection;
+  Item := Connections[SelectedConnection];
+  If Item.Backend <> 'openrouter' Then
+    Exit;
+  Client := TOpenRouterClient.Create;
+  Try
+    OpenRouterStatusLabel.Caption := 'Contacting OpenRouter…';
+    Application.ProcessMessages;
+    If Not Client.ListCatalogue(Item, Models, ErrorText) Then
+      Begin
+        OpenRouterStatusLabel.Caption := ErrorText;
+        Exit;
+      End;
+    FOpenRouterCatalogue := Models;
+    FOpenRouterCatalogueJson := OpenRouterCatalogueJson(Models);
+    Item.CachedModelsJson := FOpenRouterCatalogueJson;
+    FillOpenRouterModels;
+    ConnectionNamingChanged(OpenRouterModelList);
+    OpenRouterStatusLabel.Caption := Format('%d models available.', [Length(Models)]);
+  Finally
+    Client.Free;
+  End;
+End;
+
+Procedure TAssistantSettingsForm.RefreshOpenRouterCreditsClick(Sender: TObject);
+Var
+  Item: TAssistantConnection;
+Begin
+  If (SelectedConnection < 0) Or (SelectedConnection >= Connections.Count) Then
+    Exit;
+  StoreConnection;
+  Item := Connections[SelectedConnection];
+  If Item.Backend <> 'openrouter' Then
+    Exit;
+  OpenRouterCreditsLabel.Caption := 'Reading credits…';
+  StartPlanUsageRefresh(Item);
 End;
 
 Procedure TAssistantSettingsForm.RefreshCompatibleModels;
@@ -2117,7 +2342,9 @@ Begin
       Else If Assigned(Page) And (Page.BackendId = 'codex') Then
         KeptIndex := CodexFrame.ModelCombo.ItemIndex
       Else If Assigned(Page) And (Page.BackendId = 'openai-compatible') Then
-        KeptIndex := CompatibleModelCombo.ItemIndex;
+        KeptIndex := CompatibleModelCombo.ItemIndex
+      Else If Assigned(Page) And (Page.BackendId = 'openrouter') Then
+        KeptIndex := OpenRouterModelList.ItemIndex;
     End;
   If FLoading Then
     Exit;
@@ -2154,6 +2381,8 @@ Begin
             Item.Model := XaiModelIdFromDisplay(Item.Model)
           Else If Item.Backend = 'codex' Then
             Item.CachedModelsJson := CodexFrame.CachedModelsJson
+          Else If Item.Backend = 'openrouter' Then
+            Item.CachedModelsJson := FOpenRouterCatalogueJson
           Else If Item.Backend = 'claude' Then
             Begin
               Item.CachedModelsJson := ClaudeModelsJson;

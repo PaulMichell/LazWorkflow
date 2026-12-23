@@ -16,9 +16,9 @@ Unit AssistantAccountUsage;
   team management API, and this unit does not read a team id. claude stays
   unregistered: plan
   quota is an interactive screen, not a JSON result this program owns.
-  openai-compatible is registered, but only AssistantOpenRouterApiBase is
-  queried, via GET /key. A custom base returns unknown and does not open a
-  socket. codex is registered. That read is a short-lived app-server and is
+  openrouter is registered. GET /credits is the account balance and needs a
+  management key; GET /key is the per-key limit and works with the chat key.
+  A Generic Endpoint is not registered and does not open a socket. codex is registered. That read is a short-lived app-server and is
   not sent on the live turn client. A plan run does not pause it.
   Codex captions are remaining percent, matching the app's Usage remaining
   panel, not the raw usedPercent field. A missing registration is unknown,
@@ -102,7 +102,7 @@ Type
     Body: String;
   End;
 
-/// False for an unregistered backend and for a custom OpenAI-compatible base. Does not open a socket.
+/// False for an unregistered backend, including a Generic Endpoint. Does not open a socket.
 Function AccountUsageReportsPlan(Const Backend, ApiBase: String): Boolean;
 /// Dialog text and whether the click should start or follow a plan-usage read. Does not query.
 Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, AttemptId: String;
@@ -144,7 +144,7 @@ Procedure SetAccountUsageCompatibleTransport(GetFn: TCompatibleHttpGet; PostFn: 
 Implementation
 
 Uses
-  Classes, DateUtils, base64, fpjson, jsonparser, AssistantCodexUsage, AssistantHttps, WorkflowLog;
+  Classes, DateUtils, base64, fpjson, jsonparser, AssistantCodexUsage, AssistantHttps, AssistantOpenRouter, WorkflowLog;
 
 Type
   TAccountUsageRegistration = Record
@@ -276,9 +276,10 @@ End;
 
 Function AccountUsageReportsPlan(Const Backend, ApiBase: String): Boolean;
 Begin
+  { ApiBase stays in the signature. A Generic Endpoint is not registered, so it never reports. }
   Result := AccountUsageRegistered(Backend);
-  If Result And (Backend = 'openai-compatible') And (ApiBase <> AssistantOpenRouterApiBase) Then
-    Result := False;
+  If ApiBase = '' Then
+    Result := Result;
 End;
 
 Function AccountUsageClick(Const ConnectionId, Backend, ApiBase, Caption, Hint, AttemptId: String;
@@ -1136,12 +1137,28 @@ Begin
     End;
 End;
 
-Function QueryCompatibleAccountUsage(Connection: TAssistantConnection; Const RuntimePath, ProfileDir: String;
+Procedure ApplyOpenRouterCredits(Var Snapshot: TAccountUsageSnapshot; Purchased, Used: Double);
+Var
+  AccountText: String;
+Begin
+  AccountText := 'Account ' + FormatCredits(Purchased - Used) + ' of $' + FormatAmount(Purchased) + ' purchased.';
+  Snapshot.Known := True;
+  Snapshot.Caption := FormatCredits(Purchased - Used);
+  If Snapshot.Hint = '' Then
+    Snapshot.Hint := AccountText
+  Else If Pos('Account ', Snapshot.Hint) <> 1 Then
+    Snapshot.Hint := AccountText + ' ' + Snapshot.Hint;
+  NoteFetched(Snapshot);
+End;
+
+Function QueryOpenRouterAccountUsage(Connection: TAssistantConnection; Const RuntimePath, ProfileDir: String;
   Out Snapshot: TAccountUsageSnapshot; Out ErrorText: String): Boolean;
 Var
-  Client: TAssistantCompatibleClient;
-  Body: String;
-  StatusCode: Integer;
+  Client: TOpenRouterClient;
+  KeyBody, CreditsBody, KeyError, CreditsError: String;
+  KeyStatus, CreditsStatus: Integer;
+  Purchased, Used, Remaining: Double;
+  KeyOk, CreditsOk: Boolean;
 Begin
   ClearAccountUsageSnapshot(Snapshot);
   ErrorText := '';
@@ -1150,32 +1167,46 @@ Begin
   If Not Assigned(Connection) Then
     Exit;
   Snapshot.ConnectionId := Connection.Id;
-  If Connection.ApiBase <> AssistantOpenRouterApiBase Then
-    Exit;
   If Assigned(AccountGet) And Assigned(AccountPost) Then
-    Client := TAssistantCompatibleClient.CreateForTransport(AccountGet, AccountPost)
+    Client := TOpenRouterClient.CreateForTransport(AccountGet, AccountPost)
   Else
-    Client := TAssistantCompatibleClient.Create;
+    Client := TOpenRouterClient.Create;
   Try
-    If Not Client.FetchOpenRouterKey(Connection, Body, StatusCode, ErrorText) Then
-      Begin
-        Result := False;
-        Snapshot.Known := False;
-        If ErrorText = '' Then
-          ErrorText := 'OpenRouter key usage request failed.';
-        Exit;
-      End;
-    If StatusCode <> 200 Then
-      Begin
-        Result := False;
-        Snapshot.Known := False;
-        ErrorText := 'OpenRouter key usage was not returned.';
-        Exit;
-      End;
-    Result := ParseOpenRouterAccountUsage(Body, Connection.Id, Snapshot, ErrorText);
+    KeyOk := Client.FetchKey(Connection, KeyBody, KeyStatus, KeyError);
+    CreditsOk := Client.FetchCredits(Connection, CreditsBody, CreditsStatus, CreditsError);
   Finally
     Client.Free;
   End;
+  If KeyOk And (KeyStatus = 200) Then
+    KeyOk := ParseOpenRouterAccountUsage(KeyBody, Connection.Id, Snapshot, KeyError)
+  Else
+    KeyOk := False;
+  If CreditsOk And (CreditsStatus = 200) And ParseOpenRouterCredits(CreditsBody, Purchased, Used, Remaining, CreditsError) Then
+    Begin
+      ApplyOpenRouterCredits(Snapshot, Purchased, Used);
+      If Snapshot.Caption = '' Then
+        Snapshot.Caption := FormatCredits(Remaining);
+      ErrorText := '';
+      Result := True;
+      Exit;
+    End;
+  { A parsed key with no balance is still a completed read. Credits may be refused. }
+  If KeyOk Then
+    Begin
+      If CreditsStatus = 403 Then
+        Snapshot.Hint := Trim(Snapshot.Hint + ' Account credits need a management key.');
+      ErrorText := '';
+      Result := True;
+      Exit;
+    End;
+  Result := False;
+  Snapshot.Known := False;
+  If CreditsError <> '' Then
+    ErrorText := CreditsError
+  Else If KeyError <> '' Then
+    ErrorText := KeyError
+  Else
+    ErrorText := 'OpenRouter credit usage was not returned.';
 End;
 
 Const
@@ -1877,8 +1908,8 @@ Initialization
 
 InitCriticalSection(RegistryLock);
 RegistryReady := True;
-{ claude and a custom base stay quiet. A later official call is a new query here. }
-RegisterAccountUsageQuery('openai-compatible', @QueryCompatibleAccountUsage);
+{ claude and a Generic Endpoint stay quiet. A later official call is a new query here. }
+RegisterAccountUsageQuery('openrouter', @QueryOpenRouterAccountUsage);
 RegisterAccountUsageQuery('codex', @QueryCodexAccountUsage);
 RegisterAccountUsageQuery('grok', @QueryGrokAccountUsage);
 

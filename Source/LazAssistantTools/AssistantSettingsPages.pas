@@ -18,6 +18,8 @@ Type
   TAssistantSettingsPage = Class
     Function BackendId: String; virtual; abstract;
     Function KindCaption: String; virtual; abstract;
+    /// One line at the top of the connector, naming the interface it talks to.
+    Function SummaryText: String; Virtual;
     { Component name of the host panel already on the settings form. }
     Function PanelName: String; virtual; abstract;
     Procedure Load(Host: TComponent; Item: TAssistantConnection); virtual;
@@ -93,6 +95,11 @@ Begin
   For I := 0 To High(Pages) Do
     If Pages[I].Busy(Host) Then
       Exit(True);
+End;
+
+Function TAssistantSettingsPage.SummaryText: String;
+Begin
+  Result := KindCaption;
 End;
 
 Procedure TAssistantSettingsPage.Load(Host: TComponent; Item: TAssistantConnection);

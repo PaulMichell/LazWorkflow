@@ -93,14 +93,14 @@ Function ProfileImageAdapterId(Const Backend, Delivery: String): String;
 Begin
   If Delivery = AssistantImageDeliveryToolPrompt Then
     Begin
-      If (Backend = 'grok') Or (Backend = 'openai-compatible') Then
+      If (Backend = 'grok') Or (Backend = 'openai-compatible') Or (Backend = 'openrouter') Then
         Result := AssistantImageAdapterImages
       Else If Backend = '' Then
         Result := ''
       Else
         Result := Backend + '-images';
     End
-  Else If Backend = 'openai-compatible' Then
+  Else If (Backend = 'openai-compatible') Or (Backend = 'openrouter') Then
     Result := AssistantImageAdapterChat
   Else If Backend = 'grok' Then
     Result := AssistantImageAdapterResponses

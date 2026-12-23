@@ -1,7 +1,7 @@
 Unit AssistantCompatibleSettings;
 
-{ OpenAI-compatible connection settings page. The settings form asks the registry.
-  (c) 2026 Michell Computing. }
+{ Generic Endpoint connection settings page. The settings form asks the registry.
+  The stored backend id stays openai-compatible. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -11,17 +11,13 @@ Unit AssistantCompatibleSettings;
 Interface
 
 Uses
-  Classes, AssistantSettingsPages;
-
-Implementation
-
-Uses
-  SysUtils, AssistantConnections, AssistantSettingsForm;
+  Classes, AssistantSettingsPages, AssistantConnections;
 
 Type
   TCompatibleSettingsPage = Class(TAssistantSettingsPage)
     Function BackendId: String; Override;
     Function KindCaption: String; Override;
+    Function SummaryText: String; Override;
     Function PanelName: String; Override;
     Procedure Load(Host: TComponent; Item: TAssistantConnection); Override;
     Procedure Store(Host: TComponent; Item: TAssistantConnection); Override;
@@ -30,6 +26,11 @@ Type
     Procedure RestoreModelText(Host: TComponent; Const Text: String; Index: Integer); Override;
   End;
 
+Implementation
+
+Uses
+  SysUtils, AssistantSettingsForm;
+
 Function TCompatibleSettingsPage.BackendId: String;
 Begin
   Result := 'openai-compatible';
@@ -37,7 +38,12 @@ End;
 
 Function TCompatibleSettingsPage.KindCaption: String;
 Begin
-  Result := 'OpenAI-compatible endpoint';
+  Result := 'Generic Endpoint';
+End;
+
+Function TCompatibleSettingsPage.SummaryText: String;
+Begin
+  Result := 'Generic Endpoint supporting any /v1/chat/completions compatible server';
 End;
 
 Function TCompatibleSettingsPage.PanelName: String;

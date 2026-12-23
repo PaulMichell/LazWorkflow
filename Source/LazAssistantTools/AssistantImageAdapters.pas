@@ -803,7 +803,7 @@ Begin
     Exit;
   If Profile.Backend = 'grok' Then
     Body := BuildGrokImageBody(Profile.ImageModel, Prompt, Shape)
-  Else If Profile.Backend = 'openai-compatible' Then
+  Else If (Profile.Backend = 'openai-compatible') Or (Profile.Backend = 'openrouter') Then
     Body := BuildCompatibleImageBody(Profile.ImageModel, Prompt, Shape)
   Else
     Begin
@@ -811,7 +811,7 @@ Begin
       Exit;
     End;
   Headers := 'Authorization: Bearer ' + Token;
-  If Profile.Preset = 'openrouter' Then
+  If (Profile.Backend = 'openrouter') Or (Profile.Preset = 'openrouter') Then
     Headers := Headers + LineEnding + 'X-Title: LazWorkflow';
   StatusCode := 0;
   ResponseBody := '';

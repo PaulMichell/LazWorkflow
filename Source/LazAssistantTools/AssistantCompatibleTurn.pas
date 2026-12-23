@@ -1,9 +1,10 @@
 Unit AssistantCompatibleTurn;
 
-{ OpenAI-compatible interactive turn (c) 2026 Michell Computing.
+{ Generic Endpoint interactive turn (c) 2026 Michell Computing.
 
   Streams chat completions, then runs the IDE tools the coordinator already offered.
-  The key is read when the turn starts and is not written to the event log. }
+  The key is read when the turn starts and is not written to the event log.
+  OpenRouter is a child of this turn and uses the same stream. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -19,9 +20,19 @@ Type
   TCompatibleTurnBackend = Class(TAssistantTurnBackend)
   Private
     Run: IInterface;
+  Protected
+    Function ExpectedBackend: String; Virtual;
+    Function ConnectorLabel: String; Virtual;
   Public
     Procedure Start(Const Request: TAssistantTurnRequest); Override;
     Procedure Cancel(Const RunId: String); Override;
+  End;
+
+  { Same chat-completions stream. The connection id is openrouter. }
+  TOpenRouterTurnBackend = Class(TCompatibleTurnBackend)
+  Protected
+    Function ExpectedBackend: String; Override;
+    Function ConnectorLabel: String; Override;
   End;
 
 Implementation
@@ -47,7 +58,7 @@ Type
   End;
 
   TCompatibleCall = Record
-    ApiBase, Model, Preset, KeySource, KeyEnv, KeyValue, WireApi: String;
+    Backend, ApiBase, Model, Preset, KeySource, KeyEnv, KeyValue, WireApi: String;
     MaxOutputTokens: Integer;
   End;
 
@@ -103,7 +114,8 @@ Begin
   End;
 End;
 
-Function CopyCompatibleCall(Const ConnectionId: String; Out Call: TCompatibleCall; Out ErrorText: String): Boolean;
+Function CopyCompatibleCall(Const ConnectionId, ExpectedBackend, ConnectorLabel: String; Out Call: TCompatibleCall;
+  Out ErrorText: String): Boolean;
 Var
   Store: TAssistantConnections;
   Item: TAssistantConnection;
@@ -114,7 +126,7 @@ Begin
   ErrorText := '';
   If Trim(ConnectionId) = '' Then
     Begin
-      ErrorText := 'No OpenAI-compatible connection is selected.';
+      ErrorText := 'No ' + ConnectorLabel + ' connection is selected.';
       Exit;
     End;
   If WorkflowSettingsDirectory = '' Then
@@ -129,7 +141,7 @@ Begin
     Except
       On E: Exception Do
         Begin
-          ErrorText := 'The OpenAI-compatible connection could not be read.';
+          ErrorText := 'The ' + ConnectorLabel + ' connection could not be read.';
           Exit;
         End;
     End;
@@ -140,11 +152,12 @@ Begin
           Item := Store[Index];
           Break;
         End;
-    If Not Assigned(Item) Or (Item.Backend <> 'openai-compatible') Then
+    If Not Assigned(Item) Or (Item.Backend <> ExpectedBackend) Then
       Begin
-        ErrorText := 'The OpenAI-compatible connection is no longer saved.';
+        ErrorText := 'The ' + ConnectorLabel + ' connection is no longer saved.';
         Exit;
       End;
+    Call.Backend := Item.Backend;
     Call.ApiBase := Item.ApiBase;
     Call.Model := Item.Model;
     Call.Preset := Item.Preset;
@@ -165,7 +178,7 @@ Var
 Begin
   Item := TAssistantConnection.Create;
   Try
-    Item.Backend := 'openai-compatible';
+    Item.Backend := Call.Backend;
     Item.ApiBase := Call.ApiBase;
     Item.Preset := Call.Preset;
     Item.KeySource := Call.KeySource;
@@ -584,11 +597,11 @@ Var
   CancelGate: ICompatibleRun;
 Begin
   If Assigned(Run) Then
-    Raise EAssistantTurnUnavailable.Create('OpenAI-compatible turn already started.');
+    Raise EAssistantTurnUnavailable.Create(ConnectorLabel + ' turn already started.');
   Value := Request.Snapshot;
   If Value.RunId = '' Then
-    Raise EAssistantTurnUnavailable.Create('OpenAI-compatible turn has no run.');
-  If Not CopyCompatibleCall(Value.Attribution.ConnectionId, Call, ErrorText) Then
+    Raise EAssistantTurnUnavailable.Create(ConnectorLabel + ' turn has no run.');
+  If Not CopyCompatibleCall(Value.Attribution.ConnectionId, ExpectedBackend, ConnectorLabel, Call, ErrorText) Then
     Raise EAssistantTurnUnavailable.Create(ErrorText);
   If Trim(Value.Model) <> '' Then
     Call.Model := Value.Model;
@@ -621,8 +634,29 @@ Begin
   Gate.RequestCancel;
 End;
 
+Function TCompatibleTurnBackend.ExpectedBackend: String;
+Begin
+  Result := 'openai-compatible';
+End;
+
+Function TCompatibleTurnBackend.ConnectorLabel: String;
+Begin
+  Result := 'Generic Endpoint';
+End;
+
+Function TOpenRouterTurnBackend.ExpectedBackend: String;
+Begin
+  Result := 'openrouter';
+End;
+
+Function TOpenRouterTurnBackend.ConnectorLabel: String;
+Begin
+  Result := 'OpenRouter';
+End;
+
 Initialization
 
 RegisterAssistantTurnFactory('openai-compatible', TCompatibleTurnBackend);
+RegisterAssistantTurnFactory('openrouter', TOpenRouterTurnBackend);
 
 End.

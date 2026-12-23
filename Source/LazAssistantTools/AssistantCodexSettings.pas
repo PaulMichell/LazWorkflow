@@ -74,6 +74,7 @@ Type
   TCodexSettingsPage = Class(TAssistantSettingsPage)
     Function BackendId: String; Override;
     Function KindCaption: String; Override;
+    Function SummaryText: String; Override;
     Function PanelName: String; Override;
     Procedure Load(Host: TComponent; Item: TAssistantConnection); Override;
     Procedure Store(Host: TComponent; Item: TAssistantConnection); Override;
@@ -90,6 +91,11 @@ End;
 Function TCodexSettingsPage.KindCaption: String;
 Begin
   Result := 'ChatGPT (Codex app)';
+End;
+
+Function TCodexSettingsPage.SummaryText: String;
+Begin
+  Result := 'ChatGPT subscription through the Codex app';
 End;
 
 Function TCodexSettingsPage.PanelName: String;

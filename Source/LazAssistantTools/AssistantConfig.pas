@@ -716,17 +716,22 @@ Begin
   ClampOutputTokens(Item.MaxOutputTokens);
   If Item.KeySource <> 'stored' Then
     Item.KeySource := 'env';
-  If Item.Backend <> 'openai-compatible' Then
-    Exit;
-  If Item.Preset <> 'openrouter' Then
-    Item.Preset := 'custom';
-  Item.WireApi := AssistantWireChatCompletions;
-  If Item.Preset = 'openrouter' Then
+  { An old OpenAI-compatible row whose preset was OpenRouter becomes the OpenRouter connector. }
+  If (Item.Backend = 'openai-compatible') And (Item.Preset = 'openrouter') Then
+    Item.Backend := 'openrouter';
+  If Item.Backend = 'openrouter' Then
     Begin
+      Item.Preset := '';
       Item.ApiBase := AssistantOpenRouterApiBase;
       If Item.KeyEnv = '' Then
         Item.KeyEnv := AssistantOpenRouterKeyEnv;
+      Item.WireApi := AssistantWireChatCompletions;
+      Exit;
     End;
+  If Item.Backend <> 'openai-compatible' Then
+    Exit;
+  Item.Preset := 'custom';
+  Item.WireApi := AssistantWireChatCompletions;
 End;
 
 Procedure TAssistantConfig.AdoptGrokSampling(Item: TAssistantConnection);
@@ -819,6 +824,7 @@ End;
 
 Function ConnectionObject(Item: TAssistantConnection; Config: TAssistantConfig): TJSONObject;
 Begin
+  NormalizeConnection(Item);
   Result := TJSONObject.Create;
   Result.Add('id', Item.Id);
   Result.Add('name', Item.Name);
@@ -848,21 +854,23 @@ Begin
       If Item.KeyValue <> '' Then
         Result.Add('key_value', Item.KeyValue);
     End;
-  If Item.Backend = 'openai-compatible' Then
+  If (Item.Backend = 'openai-compatible') Or (Item.Backend = 'openrouter') Then
     Begin
-      NormalizeConnection(Item);
-      Result.Add('preset', Item.Preset);
+      If Item.Backend = 'openai-compatible' Then
+        Result.Add('preset', Item.Preset);
       Result.Add('api_base', Item.ApiBase);
       Result.Add('key_source', Item.KeySource);
       Result.Add('key_env', Item.KeyEnv);
       { Stored key stays in this assistant section. Do not log KeyValue. }
       Result.Add('key_value', Item.KeyValue);
       Result.Add('wire_api', Item.WireApi);
+      If Item.Backend = 'openrouter' Then
+        Result.Add('max_output_tokens', Item.MaxOutputTokens);
     End;
   If (Item.Backend = 'codex') Or (Item.Backend = 'claude') Then
     Result.Add('runtime', Item.Runtime);
-  { Codex and Claude both cache the model list their program reported. }
-  If (Item.Backend = 'codex') Or (Item.Backend = 'claude') Then
+  { Codex, Claude and OpenRouter cache the model list their program reported. }
+  If (Item.Backend = 'codex') Or (Item.Backend = 'claude') Or (Item.Backend = 'openrouter') Then
     Result.Add('models_json', Item.CachedModelsJson);
   { Backend-owned object. Flat keys remain so an older reader still opens the file. }
   Result.Add('config', CloneConnectionConfig(Item));
@@ -890,7 +898,8 @@ Begin
   Item.CachedModelsJson := '';
   Cache := Obj.Find('models_json');
   { Kept until Refresh models replaces it, so opening Settings never asks the program again. }
-  If ((Item.Backend = 'codex') Or (Item.Backend = 'claude')) And Assigned(Cache) Then
+  If ((Item.Backend = 'codex') Or (Item.Backend = 'claude') Or (Item.Backend = 'openrouter') Or
+    (Obj.Get('preset', '') = 'openrouter')) And Assigned(Cache) Then
     If Cache.JSONType = jtString Then
       Item.CachedModelsJson := Cache.AsString;
   If Obj.Find('search_mode') <> Nil Then

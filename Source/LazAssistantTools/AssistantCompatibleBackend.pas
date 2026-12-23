@@ -1,9 +1,11 @@
 Unit AssistantCompatibleBackend;
 
-{ OpenAI-compatible capability row (c) 2026 Michell Computing.
+{ Generic Endpoint capability row (c) 2026 Michell Computing.
 
+  The stored id stays openai-compatible so an existing connection still opens.
   AssistantCompatibleTurn registers the chat-completions factory. Send is ready when a model is set.
-  The key is checked when the turn starts. Context compaction stays Absent. }
+  The key is checked when the turn starts. Context compaction stays Absent.
+  Account usage belongs to OpenRouter, not to an arbitrary base URL. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -12,10 +14,14 @@ Unit AssistantCompatibleBackend;
 
 Interface
 
-Implementation
-
 Uses
   AssistantCapabilities, AssistantConnections, fpjson;
+
+Function CompatibleCapabilitySet: TAssistantCapabilitySet;
+Procedure ApplyCompatibleConfig(Item: TAssistantConnection; Config: TJSONObject);
+Procedure CollectCompatibleConfig(Item: TAssistantConnection; Config: TJSONObject);
+
+Implementation
 
 Procedure ApplyCompatibleConfig(Item: TAssistantConnection; Config: TJSONObject);
 Begin
@@ -50,7 +56,6 @@ Begin
   Result[acImageOutput] := asNative;
   Result[acPhoneApproval] := asNative;
   Result[acEventsJSONL] := asNative;
-  Result[acAccountUsage] := asNative;
 End;
 
 Procedure RegisterCompatibleBackend;
@@ -58,7 +63,7 @@ Var
   Info: TAssistantBackendInfo;
 Begin
   Info.Id := 'openai-compatible';
-  Info.DisplayName := 'OpenAI-compatible';
+  Info.DisplayName := 'Generic Endpoint';
   Info.Support := CompatibleCapabilitySet;
   Info.ShowsEffort := False;
   Info.ReadyKind := erModel;
