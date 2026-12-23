@@ -8,16 +8,20 @@ object CodexConnectionFrame: TCodexConnectionFrame
   TabOrder = 0
   object PermissionsGroup: TGroupBox
     Left = 0
-    Height = 140
-    Top = 380
+    Height = 120
+    Top = 0
     Width = 660
     Align = alTop
+    AutoSize = True
+    BorderSpacing.Left = 4
+    BorderSpacing.Right = 4
+    BorderSpacing.Bottom = 4
     Caption = 'Permissions'
     ClientHeight = 120
     ClientWidth = 656
     TabOrder = 2
     object ApprovalLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 17
       Top = 4
       Width = 140
@@ -25,7 +29,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       ParentColor = False
     end
     object ApprovalCombo: TComboBox
-      Left = 12
+      Left = 4
       Height = 28
       Top = 24
       Width = 420
@@ -39,7 +43,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       TabOrder = 0
     end
     object PermissionNoteLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 48
       Top = 60
       Width = 620
@@ -51,16 +55,20 @@ object CodexConnectionFrame: TCodexConnectionFrame
   end
   object ModelGroup: TGroupBox
     Left = 0
-    Height = 170
-    Top = 210
+    Height = 160
+    Top = 0
     Width = 660
     Align = alTop
+    AutoSize = True
+    BorderSpacing.Left = 4
+    BorderSpacing.Right = 4
+    BorderSpacing.Bottom = 4
     Caption = 'Model'
     ClientHeight = 150
     ClientWidth = 656
     TabOrder = 1
     object ModelLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 17
       Top = 4
       Width = 40
@@ -68,7 +76,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       ParentColor = False
     end
     object ModelCombo: TComboBox
-      Left = 12
+      Left = 4
       Height = 28
       Top = 24
       Width = 620
@@ -79,7 +87,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       OnChange = ModelChanged
     end
     object EffortLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 17
       Top = 60
       Width = 100
@@ -87,7 +95,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       ParentColor = False
     end
     object EffortCombo: TComboBox
-      Left = 12
+      Left = 4
       Height = 28
       Top = 80
       Width = 300
@@ -100,7 +108,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       TabOrder = 1
     end
     object ModelNoteLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 32
       Top = 116
       Width = 620
@@ -113,16 +121,21 @@ object CodexConnectionFrame: TCodexConnectionFrame
   end
   object AccountGroup: TGroupBox
     Left = 0
-    Height = 210
+    Height = 200
     Top = 0
     Width = 660
     Align = alTop
+    AutoSize = True
+    BorderSpacing.Left = 4
+    BorderSpacing.Top = 4
+    BorderSpacing.Right = 4
+    BorderSpacing.Bottom = 4
     Caption = 'Account'
     ClientHeight = 190
     ClientWidth = 656
     TabOrder = 0
     object ExecutableLabel: TLabel
-      Left = 12
+      Left = 4
       Height = 17
       Top = 4
       Width = 420
@@ -130,7 +143,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       ParentColor = False
     end
     object RuntimeEdit: TEdit
-      Left = 12
+      Left = 4
       Height = 28
       Top = 24
       Width = 400
@@ -155,7 +168,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       TabOrder = 2
     end
     object SignInButton: TButton
-      Left = 12
+      Left = 4
       Height = 32
       Top = 60
       Width = 180
@@ -186,7 +199,7 @@ object CodexConnectionFrame: TCodexConnectionFrame
       TabOrder = 5
     end
     object ConnectionStatus: TLabel
-      Left = 12
+      Left = 4
       Height = 70
       Top = 100
       Width = 620

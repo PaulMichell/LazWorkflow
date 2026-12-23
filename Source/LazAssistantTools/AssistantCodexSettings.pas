@@ -90,7 +90,7 @@ End;
 
 Function TCodexSettingsPage.KindCaption: String;
 Begin
-  Result := 'ChatGPT (Codex app)';
+  Result := 'ChatGPT Account';
 End;
 
 Function TCodexSettingsPage.SummaryText: String;

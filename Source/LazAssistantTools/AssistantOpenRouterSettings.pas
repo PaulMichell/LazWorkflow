@@ -38,7 +38,7 @@ End;
 
 Function TOpenRouterSettingsPage.KindCaption: String;
 Begin
-  Result := 'OpenRouter';
+  Result := 'OpenRouter Endpoint';
 End;
 
 Function TOpenRouterSettingsPage.SummaryText: String;

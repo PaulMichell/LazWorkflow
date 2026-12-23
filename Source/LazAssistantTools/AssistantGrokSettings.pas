@@ -38,7 +38,7 @@ End;
 
 Function TGrokSettingsPage.KindCaption: String;
 Begin
-  Result := 'Grok account';
+  Result := 'Grok Account';
 End;
 
 Function TGrokSettingsPage.SummaryText: String;

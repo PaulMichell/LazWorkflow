@@ -70,8 +70,6 @@ Type
     NameLabel: TLabel;
     ConnectionNameEdit: TEdit;
     UseConnectionButton: TButton;
-    KindCaptionLabel: TLabel;
-    KindValueLabel: TLabel;
     ConnectorSummaryLabel: TLabel;
     ActiveConnectionLabel: TLabel;
     ImageOutputCheck: TCheckBox;
@@ -152,8 +150,9 @@ Type
     OpenRouterRefreshModelsButton: TButton;
     OpenRouterStatusLabel: TLabel;
     OpenRouterModelGroup: TGroupBox;
-    OpenRouterFilterLabel: TLabel;
-    OpenRouterFilterEdit: TEdit;
+    OpenRouterAuthorLabel: TLabel;
+    OpenRouterAuthorList: TListBox;
+    OpenRouterModelLabel: TLabel;
     OpenRouterModelList: TListBox;
     OpenRouterDetailLabel: TLabel;
     OpenRouterMaxLabel: TLabel;
@@ -218,7 +217,7 @@ Type
     Procedure TestConnectionClick(Sender: TObject);
     Procedure RefreshCompatibleClick(Sender: TObject);
     Procedure OpenRouterKeySourceChange(Sender: TObject);
-    Procedure OpenRouterFilterChange(Sender: TObject);
+    Procedure OpenRouterAuthorSelectionChange(Sender: TObject; User: Boolean);
     Procedure OpenRouterModelSelectionChange(Sender: TObject; User: Boolean);
     Procedure RefreshOpenRouterModelsClick(Sender: TObject);
     Procedure RefreshOpenRouterCreditsClick(Sender: TObject);
@@ -281,6 +280,7 @@ Type
     Procedure AddKind(Const Backend: String);
     Procedure RefreshGrokReasoningChoices(Const PreferredEffort: String);
     Procedure RefreshCompatibleModels;
+    Procedure FillOpenRouterAuthors;
     Procedure FillOpenRouterModels;
     Procedure ShowKeyEditors(Stored: Boolean; EnvLabel, EnvEdit, ValueLabel, ValueEdit: TControl);
   Public
@@ -363,11 +363,6 @@ Begin
     Result := 'xhigh'
   Else
     Result := 'high';
-End;
-
-Function KindCaption(Const Backend: String): String;
-Begin
-  Result := AssistantSettingsKindCaption(Backend);
 End;
 
 Function ApprovalIndex(Const Mode: String): Integer;
@@ -473,10 +468,9 @@ Begin
         TControl(Host).Visible := Page.BackendId = Backend;
     End;
   EmptyConnectionLabel.Visible := Backend = '';
-  KindValueLabel.Caption := KindCaption(Backend);
   Page := FindAssistantSettingsPage(Backend);
   If Assigned(Page) Then
-    ConnectorSummaryLabel.Caption := Page.SummaryText
+    ConnectorSummaryLabel.Caption := Page.KindCaption + ' - ' + Page.SummaryText
   Else
     ConnectorSummaryLabel.Caption := '';
   ConnectionNameEdit.Enabled := Backend <> '';
@@ -933,6 +927,14 @@ Begin
     PlanText := AccountUsagePlanText(Item.Id)
   Else If Assigned(Item) And ((Item.Backend = 'codex') Or (Item.Backend = 'openrouter')) Then
     PlanText := AccountUsageSettingsText(Item.Id);
+  { Prepaid credit is an amount left, not a percent of an allowance. Keep the turn line. }
+  If Assigned(Item) And ((Item.Backend = 'openrouter') Or (Item.Backend = 'openai-compatible')) Then
+    Begin
+      If PlanText = '' Then
+        PlanText := 'Credit balance was not reported.';
+      UsageLabel.Caption := UsageLabel.Caption + LineEnding + PlanText;
+      Exit;
+    End;
   If PlanText = '' Then
     Exit;
   If (Not Found) Or (Recorded.State <> UsageStateReported) Then
@@ -1326,47 +1328,91 @@ Begin
     OpenRouterKeyValueLabel, OpenRouterKeyValueEdit);
 End;
 
+Procedure TAssistantSettingsForm.FillOpenRouterAuthors;
+Var
+  Authors: TStringList;
+  I, Kept: Integer;
+  Author, KeptAuthor: String;
+Begin
+  KeptAuthor := 'All';
+  If (OpenRouterAuthorList.ItemIndex > 0) And (OpenRouterAuthorList.ItemIndex < OpenRouterAuthorList.Items.Count) Then
+    KeptAuthor := OpenRouterAuthorList.Items[OpenRouterAuthorList.ItemIndex];
+  Authors := TStringList.Create;
+  Try
+    Authors.Sorted := True;
+    Authors.Duplicates := dupIgnore;
+    Authors.CaseSensitive := False;
+    For I := 0 To High(FOpenRouterCatalogue) Do
+      Begin
+        Author := OpenRouterAuthorId(FOpenRouterCatalogue[I]);
+        If Author <> '' Then
+          Authors.Add(Author);
+      End;
+    FFillingModels := True;
+    OpenRouterAuthorList.Items.BeginUpdate;
+    Try
+      OpenRouterAuthorList.Items.Clear;
+      OpenRouterAuthorList.Items.Add('All');
+      For I := 0 To Authors.Count - 1 Do
+        OpenRouterAuthorList.Items.Add(Authors[I]);
+      Kept := OpenRouterAuthorList.Items.IndexOf(KeptAuthor);
+      If Kept < 0 Then
+        Kept := 0;
+      OpenRouterAuthorList.ItemIndex := Kept;
+    Finally
+      OpenRouterAuthorList.Items.EndUpdate;
+      FFillingModels := False;
+    End;
+  Finally
+    Authors.Free;
+  End;
+End;
+
 Procedure TAssistantSettingsForm.FillOpenRouterModels;
 Var
+  Lines: TStringList;
   I, Selected, CatalogueIndex: Integer;
-  Filter: String;
-  Model: TOpenRouterModel;
+  Author, Line: String;
+  ShowAuthor: Boolean;
 Begin
-  Filter := LowerCase(Trim(OpenRouterFilterEdit.Text));
+  Author := '';
+  ShowAuthor := OpenRouterAuthorList.ItemIndex <= 0;
+  If Not ShowAuthor Then
+    Author := OpenRouterAuthorList.Items[OpenRouterAuthorList.ItemIndex];
   Selected := -1;
+  Lines := TStringList.Create;
   FFillingModels := True;
   OpenRouterModelList.Items.BeginUpdate;
   Try
-    OpenRouterModelList.Items.Clear;
+    Lines.Sorted := True;
+    Lines.Duplicates := dupAccept;
+    Lines.CaseSensitive := False;
     For I := 0 To High(FOpenRouterCatalogue) Do
       Begin
-        Model := FOpenRouterCatalogue[I];
-        If (Filter <> '') And (Pos(Filter, LowerCase(Model.Name)) = 0) And (Pos(Filter, LowerCase(Model.Id)) = 0) Then
+        If (Author <> '') And (CompareText(OpenRouterAuthorId(FOpenRouterCatalogue[I]), Author) <> 0) Then
           Continue;
-        OpenRouterModelList.Items.AddObject(OpenRouterModelLine(Model), TObject(PtrInt(I)));
-        If Model.Id = FOpenRouterModelId Then
-          Selected := OpenRouterModelList.Items.Count - 1;
+        Line := OpenRouterChoiceLine(FOpenRouterCatalogue[I], ShowAuthor);
+        Lines.AddObject(Line, TObject(PtrInt(I)));
+      End;
+    OpenRouterModelList.Items.Clear;
+    For I := 0 To Lines.Count - 1 Do
+      Begin
+        OpenRouterModelList.Items.AddObject(Lines[I], Lines.Objects[I]);
+        CatalogueIndex := PtrInt(Lines.Objects[I]);
+        If (CatalogueIndex >= 0) And (CatalogueIndex <= High(FOpenRouterCatalogue)) And
+          (FOpenRouterCatalogue[CatalogueIndex].Id = FOpenRouterModelId) Then
+          Selected := I;
       End;
     OpenRouterModelList.ItemIndex := Selected;
   Finally
     OpenRouterModelList.Items.EndUpdate;
     FFillingModels := False;
+    Lines.Free;
   End;
-  If FindOpenRouterModel(FOpenRouterCatalogue, FOpenRouterModelId, Model) Then
-    OpenRouterDetailLabel.Caption := OpenRouterModelDetail(Model)
-  Else If FOpenRouterModelId <> '' Then
-    OpenRouterDetailLabel.Caption := FOpenRouterModelId
-  Else
-    OpenRouterDetailLabel.Caption := '';
-  If Selected >= 0 Then
-    Begin
-      CatalogueIndex := PtrInt(OpenRouterModelList.Items.Objects[Selected]);
-      If (CatalogueIndex >= 0) And (CatalogueIndex <= High(FOpenRouterCatalogue)) Then
-        OpenRouterDetailLabel.Caption := OpenRouterModelDetail(FOpenRouterCatalogue[CatalogueIndex]);
-    End;
+  OpenRouterDetailLabel.Caption := OpenRouterSelectedDetail(FOpenRouterModelId, FOpenRouterCatalogue);
 End;
 
-Procedure TAssistantSettingsForm.OpenRouterFilterChange(Sender: TObject);
+Procedure TAssistantSettingsForm.OpenRouterAuthorSelectionChange(Sender: TObject; User: Boolean);
 Begin
   If FLoading Or FFillingModels Then
     Exit;
@@ -1383,7 +1429,7 @@ Begin
   If (CatalogueIndex < 0) Or (CatalogueIndex > High(FOpenRouterCatalogue)) Then
     Exit;
   FOpenRouterModelId := FOpenRouterCatalogue[CatalogueIndex].Id;
-  OpenRouterDetailLabel.Caption := OpenRouterModelDetail(FOpenRouterCatalogue[CatalogueIndex]);
+  OpenRouterDetailLabel.Caption := OpenRouterSelectedDetail(FOpenRouterModelId, FOpenRouterCatalogue);
   If User Then
     ConnectionNamingChanged(OpenRouterModelList);
 End;
@@ -1409,7 +1455,7 @@ Begin
   ErrorText := '';
   If FOpenRouterCatalogueJson <> '' Then
     ParseOpenRouterCatalogue(FOpenRouterCatalogueJson, FOpenRouterCatalogue, ErrorText);
-  OpenRouterFilterEdit.Text := '';
+  FillOpenRouterAuthors;
   FillOpenRouterModels;
   If Item.MaxOutputTokens < 0 Then
     OpenRouterMaxOutputEdit.Value := 0
@@ -1481,6 +1527,7 @@ Begin
     FOpenRouterCatalogue := Models;
     FOpenRouterCatalogueJson := OpenRouterCatalogueJson(Models);
     Item.CachedModelsJson := FOpenRouterCatalogueJson;
+    FillOpenRouterAuthors;
     FillOpenRouterModels;
     ConnectionNamingChanged(OpenRouterModelList);
     OpenRouterStatusLabel.Caption := Format('%d models available.', [Length(Models)]);

@@ -120,6 +120,26 @@ Begin
       Dialog.LoadFromConfig;
       Dialog.SettingsPages.ActivePage := Dialog.ConnectionsPage;
       Dialog.Show;
+      Check('add menu lists the providers in order',
+        (Dialog.GrokAccountItem.Caption = 'Grok Account') And
+        (Dialog.ChatGptAccountItem.Caption = 'ChatGPT Account') And
+        (Dialog.ClaudeAccountItem.Caption = 'Claude Account') And
+        (Dialog.OpenRouterAccountItem.Caption = 'OpenRouter Endpoint') And
+        (Dialog.CompatibleAccountItem.Caption = 'Generic Endpoint') And
+        (Dialog.GrokAccountItem.MenuIndex < Dialog.ChatGptAccountItem.MenuIndex) And
+        (Dialog.ChatGptAccountItem.MenuIndex < Dialog.ClaudeAccountItem.MenuIndex) And
+        (Dialog.ClaudeAccountItem.MenuIndex < Dialog.OpenRouterAccountItem.MenuIndex) And
+        (Dialog.OpenRouterAccountItem.MenuIndex < Dialog.CompatibleAccountItem.MenuIndex));
+      Dialog.OpenRouterAccountItem.Click;
+      Check('OpenRouter heading is above the connection name',
+        (Dialog.ConnectorSummaryLabel.Top < Dialog.NameLabel.Top) And
+        (Dialog.ConnectorSummaryLabel.Caption =
+        'OpenRouter Endpoint - OpenRouter catalogue and credits over the chat completions API'));
+      Check('OpenRouter author list starts with All',
+        (Dialog.OpenRouterAuthorList.Items.Count >= 1) And (Dialog.OpenRouterAuthorList.Items[0] = 'All') And
+        (Dialog.OpenRouterAuthorList.ItemIndex = 0));
+      Check('OpenRouter shows that no model is selected yet', Dialog.OpenRouterDetailLabel.Caption = 'No model selected.');
+      Dialog.RemoveConnectionButton.Click;
       Dialog.CompatibleAccountItem.Click;
       Application.ProcessMessages;
       Check('connection name is visible and editable', Dialog.ConnectionNameEdit.Showing And Dialog.ConnectionNameEdit.Enabled And
@@ -425,7 +445,7 @@ Begin
         TMenuItem(CancelledDialog.FindComponent('OpenRouterAccountItem')).Click;
         Check('OpenRouter explains its catalogue and credits',
           TLabel(CancelledDialog.FindComponent('ConnectorSummaryLabel')).Caption =
-          'OpenRouter catalogue and credits over the chat completions API');
+          'OpenRouter Endpoint - OpenRouter catalogue and credits over the chat completions API');
         Check('OpenRouter fills the endpoint and default env name',
           (TLabel(CancelledDialog.FindComponent('OpenRouterBaseValue')).Caption = 'https://openrouter.ai/api/v1') And
           (TEdit(CancelledDialog.FindComponent('OpenRouterKeyEnvEdit')).Text = 'OPENROUTER_API_KEY'));
@@ -441,7 +461,7 @@ Begin
         TMenuItem(CancelledDialog.FindComponent('CompatibleAccountItem')).Click;
         Check('Generic Endpoint names the chat completions interface',
           TLabel(CancelledDialog.FindComponent('ConnectorSummaryLabel')).Caption =
-          'Generic Endpoint supporting any /v1/chat/completions compatible server');
+          'Generic Endpoint - Generic Endpoint supporting any /v1/chat/completions compatible server');
         Check('Generic Endpoint leaves the base URL editable',
           Not TEdit(CancelledDialog.FindComponent('CompatibleBaseEdit')).ReadOnly);
         Check('stored key edit is a password edit', TEdit(CancelledDialog.FindComponent('KeyValueEdit')).PasswordChar = '*');

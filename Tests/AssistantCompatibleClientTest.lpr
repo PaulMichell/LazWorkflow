@@ -255,6 +255,10 @@ Begin
         Catalogue, ErrorText) And (Length(Catalogue) = 1) And (Catalogue[0].Id = 'openai/gpt-4') And
       (Catalogue[0].Name = 'GPT-4') And (Catalogue[0].ContextLength = 8192) And Catalogue[0].HasPromptPrice And
       (Catalogue[0].Modality = 'text->text'));
+    Check('all authors keeps the author first', OpenRouterChoiceLine(Catalogue[0], True) = 'openai GPT-4');
+    Check('one author drops the author prefix', OpenRouterChoiceLine(Catalogue[0], False) = 'GPT-4');
+    Check('selected model stays visible without a catalogue row',
+      OpenRouterSelectedDetail('anthropic/claude', Catalogue) = 'Selected model: anthropic/claude');
     Check('credits parse reports purchased and used',
       ParseOpenRouterCredits('{"data":{"total_credits":100.5,"total_usage":25.75}}', Purchased, Used, Remaining,
         ErrorText) And (Purchased = 100.5) And (Used = 25.75) And (Abs(Remaining - 74.75) < 0.001));

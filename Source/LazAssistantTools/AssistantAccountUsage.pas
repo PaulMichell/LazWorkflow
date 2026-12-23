@@ -711,13 +711,33 @@ Begin
   Snapshot.FetchedAt := Now;
 End;
 
-Function OpenRouterHint(Payload: TJSONObject): String;
-Var
-  Daily: Double;
+Function CreditAndMoney(Value: Double): String;
 Begin
-  Result := 'Fetched ' + FormatDateTime('yyyy-mm-dd hh:nn', Now);
-  If NumberValue(Payload.Find('usage_daily'), Daily) Then
-    Result := 'Daily ' + FormatAmount(Daily) + '. ' + Result;
+  { OpenRouter credits are denominated in US dollars. Show both figures. }
+  Result := FormatAmount(Value) + ' credits ($' + FormatAmount(Value) + ')';
+End;
+
+Function AppendUsageWindow(Const LabelText: String; Payload: TJSONObject; Const FieldName, Current: String): String;
+Var
+  Amount: Double;
+Begin
+  Result := Current;
+  If Not NumberValue(Payload.Find(FieldName), Amount) Then
+    Exit;
+  If Result <> '' Then
+    Result := Result + '. ';
+  Result := Result + LabelText + ' ' + CreditAndMoney(Amount);
+End;
+
+Function OpenRouterHint(Payload: TJSONObject): String;
+Begin
+  Result := '';
+  Result := AppendUsageWindow('Daily', Payload, 'usage_daily', Result);
+  Result := AppendUsageWindow('This week', Payload, 'usage_weekly', Result);
+  Result := AppendUsageWindow('This month', Payload, 'usage_monthly', Result);
+  If Result <> '' Then
+    Result := Result + '. ';
+  Result := Result + 'Fetched ' + FormatDateTime('yyyy-mm-dd hh:nn', Now);
 End;
 
 Function ParseOpenRouterAccountUsage(Const Body, ConnectionId: String; Out Snapshot: TAccountUsageSnapshot;
@@ -760,7 +780,7 @@ Begin
       Begin
         Snapshot.Known := True;
         Snapshot.Caption := FormatCredits(Amount);
-        Snapshot.Hint := OpenRouterHint(Payload);
+        Snapshot.Hint := 'Remaining ' + CreditAndMoney(Amount) + '. ' + OpenRouterHint(Payload);
         NoteFetched(Snapshot);
         Result := True;
         Exit;
@@ -1141,7 +1161,7 @@ Procedure ApplyOpenRouterCredits(Var Snapshot: TAccountUsageSnapshot; Purchased,
 Var
   AccountText: String;
 Begin
-  AccountText := 'Account ' + FormatCredits(Purchased - Used) + ' of $' + FormatAmount(Purchased) + ' purchased.';
+  AccountText := 'Account ' + CreditAndMoney(Purchased - Used) + ' of ' + CreditAndMoney(Purchased) + ' purchased.';
   Snapshot.Known := True;
   Snapshot.Caption := FormatCredits(Purchased - Used);
   If Snapshot.Hint = '' Then

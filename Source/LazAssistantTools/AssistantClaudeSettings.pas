@@ -38,7 +38,7 @@ End;
 
 Function TClaudeSettingsPage.KindCaption: String;
 Begin
-  Result := 'Claude account';
+  Result := 'Claude Account';
 End;
 
 Function TClaudeSettingsPage.SummaryText: String;

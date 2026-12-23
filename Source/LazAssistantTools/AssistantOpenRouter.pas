@@ -42,6 +42,14 @@ Function OpenRouterModelLine(Const Model: TOpenRouterModel): String;
 Function OpenRouterModelDetail(Const Model: TOpenRouterModel): String;
 Function FindOpenRouterModel(Const Models: TOpenRouterModelArray; Const ModelId: String;
   Out Model: TOpenRouterModel): Boolean;
+/// Catalogue author, the id before the first slash. Empty when the id has none.
+Function OpenRouterAuthorId(Const Model: TOpenRouterModel): String;
+/// Model name with a leading author prefix removed.
+Function OpenRouterBareName(Const Model: TOpenRouterModel): String;
+/// All authors: author, then the bare name. One author: the bare name only.
+Function OpenRouterChoiceLine(Const Model: TOpenRouterModel; IncludeAuthor: Boolean): String;
+/// Stored model id, plus catalogue detail when that id has been loaded.
+Function OpenRouterSelectedDetail(Const ModelId: String; Const Models: TOpenRouterModelArray): String;
 Function ParseOpenRouterCredits(Const Body: String; Out Purchased, Used, Remaining: Double;
   Out ErrorText: String): Boolean;
 
@@ -265,6 +273,74 @@ Begin
   If Model.HasPromptPrice Or Model.HasCompletionPrice Then
     Result := Result + '   prompt ' + MillionText(Model.PromptPrice, Model.HasPromptPrice) +
       '  completion ' + MillionText(Model.CompletionPrice, Model.HasCompletionPrice) + ' per 1M tokens';
+End;
+
+Function OpenRouterAuthorId(Const Model: TOpenRouterModel): String;
+Var
+  Slash: Integer;
+Begin
+  Slash := Pos('/', Model.Id);
+  If Slash > 1 Then
+    Result := Copy(Model.Id, 1, Slash - 1)
+  Else
+    Result := '';
+End;
+
+Function StripLeadingMark(Const Text: String): String;
+Begin
+  Result := Trim(Text);
+  If Result = '' Then
+    Exit;
+  If (Length(Result) >= 3) And (Copy(Result, 1, 3) = '—') Then
+    Delete(Result, 1, 3)
+  Else If Result[1] In [':', '-', '/', ' '] Then
+    Delete(Result, 1, 1);
+  Result := Trim(Result);
+End;
+
+Function OpenRouterBareName(Const Model: TOpenRouterModel): String;
+Var
+  Name, Author, Rest: String;
+  Slash: Integer;
+Begin
+  Author := OpenRouterAuthorId(Model);
+  Name := Trim(Model.Name);
+  If Name = '' Then
+    Name := Model.Id;
+  If (Author <> '') And (Length(Name) > Length(Author)) And
+    (CompareText(Copy(Name, 1, Length(Author)), Author) = 0) Then
+    Begin
+      Rest := StripLeadingMark(Copy(Name, Length(Author) + 1, MaxInt));
+      If Rest <> '' Then
+        Exit(Rest);
+    End;
+  Slash := Pos('/', Model.Id);
+  If (Name = Model.Id) And (Slash > 0) Then
+    Exit(Copy(Model.Id, Slash + 1, MaxInt));
+  Result := Name;
+End;
+
+Function OpenRouterChoiceLine(Const Model: TOpenRouterModel; IncludeAuthor: Boolean): String;
+Var
+  Author, Bare: String;
+Begin
+  Bare := OpenRouterBareName(Model);
+  Author := OpenRouterAuthorId(Model);
+  If IncludeAuthor And (Author <> '') Then
+    Result := Author + ' ' + Bare
+  Else
+    Result := Bare;
+End;
+
+Function OpenRouterSelectedDetail(Const ModelId: String; Const Models: TOpenRouterModelArray): String;
+Var
+  Model: TOpenRouterModel;
+Begin
+  If Trim(ModelId) = '' Then
+    Exit('No model selected.');
+  Result := 'Selected model: ' + Trim(ModelId);
+  If FindOpenRouterModel(Models, ModelId, Model) Then
+    Result := Result + LineEnding + OpenRouterModelDetail(Model);
 End;
 
 Function FindOpenRouterModel(Const Models: TOpenRouterModelArray; Const ModelId: String;
