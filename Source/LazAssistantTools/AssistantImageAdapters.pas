@@ -5,7 +5,11 @@ Unit AssistantImageAdapters;
   builders share one response parser: exactly one image, b64_json first, and
   one download when the body has only a temporary URL. A failure returns the
   status and a short body, and tells the model not to retry. The file writer
-  does not use this unit. (c) 2026 Michell Computing. }
+  does not use this unit. (c) 2026 Michell Computing.
+
+  Size note: just over the 1000 line preference. The response adapters, the
+  request builders and the one post share the decoding and failure text here.
+  Reviewed 2026-12-23. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -23,10 +27,14 @@ Type
   { Fixture bytes for one temporary image URL. Nil uses a single HTTPS GET. }
   TGeneratedImageFetch = Function(Const Url, Headers: String; Out Data: TBytes; Out StatusCode: Integer;
     Out ResponseBody, ErrorText: String): Boolean;
+  { False stops waiting for the image endpoint. }
+  TGeneratedImageWait = Function: Boolean;
 
 Const
   { A hung image endpoint must not occupy the Build round budget. }
   AssistantImagePostTimeoutMs = 60000;
+  { OpenRouter sends nothing until the image is complete, and its slower models take over a minute. }
+  AssistantOpenRouterImagePostTimeoutMs = 300000;
   { Own line after a failed draw. The model must not try the call again. }
   AssistantImageDoNotRetryLine = 'Do not retry.';
 
@@ -34,8 +42,9 @@ Procedure SetGeneratedImagePost(Post: TGeneratedImagePost);
 Procedure SetGeneratedImageFetch(Fetch: TGeneratedImageFetch);
 /// POST this connection's image endpoint. The backend builds the JSON. Does not write a file.
 /// Shape is optional. A value this backend cannot express is omitted, not an error.
+/// The post runs on its own thread. MayContinue is called on this one until it ends; False cancels the wait.
 Function RequestProfileImage(Const Prompt, Shape: String; Out Image: TAssistantGeneratedImage;
-  Out ErrorText: String): Boolean;
+  Out ErrorText: String; MayContinue: TGeneratedImageWait = Nil): Boolean;
 Procedure RegisterBuiltinImageAdapters;
 
 Implementation
@@ -49,6 +58,23 @@ Var
   ImageFetch: TGeneratedImageFetch;
 
 Type
+  { One image post off the calling thread, so the IDE can repaint and accept Stop while the image is drawn. }
+  TImagePostThread = Class(TThread)
+  Private
+    Hook: TGeneratedImagePost;
+    { Set by whichever side finishes first. The second side releases the thread. }
+    Handoff: LongInt;
+  Protected
+    Procedure Execute; Override;
+  Public
+    Url, Body, Headers, ResponseBody, PostError: String;
+    StatusCode, TimeoutMs: Integer;
+    Posted: Boolean;
+    Constructor Create(Const NewUrl, NewBody, NewHeaders: String; NewTimeoutMs: Integer);
+    /// The caller has finished with this thread. Do not use it afterwards.
+    Procedure Leave;
+  End;
+
   TResponsesImageAdapter = Class(TInterfacedObject, IAssistantGeneratedImageAdapter)
     Function AdapterId: String;
     Function Collect(Const ResponseJson: String; Out Images: TAssistantGeneratedImageArray;
@@ -574,6 +600,58 @@ Begin
   End;
 End;
 
+{ The ratio itself, or a pixel size reduced to its ratio. Several OpenRouter models refuse a pixel size, and all of
+  them document aspect_ratio. Empty when the result is not one OpenRouter lists. }
+Function OpenRouterAspectRatio(Const Shape: String): String;
+Const
+  Ratios: Array[0..17] Of String = (
+    '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '1:2', '2:1', '1:4', '4:1', '1:8', '8:1',
+    '9:21', '21:9', 'auto');
+Var
+  I, Split, Width, Height, Divisor, Remainder: Integer;
+  Wanted: String;
+Begin
+  Result := '';
+  Wanted := LowerCase(Trim(Shape));
+  Split := Pos('x', Wanted);
+  If Split > 0 Then
+    Begin
+      Width := StrToIntDef(Copy(Wanted, 1, Split - 1), 0);
+      Height := StrToIntDef(Copy(Wanted, Split + 1, MaxInt), 0);
+      If (Width < 1) Or (Height < 1) Then
+        Exit;
+      Divisor := Width;
+      Remainder := Height;
+      While Remainder <> 0 Do
+        Begin
+          I := Divisor Mod Remainder;
+          Divisor := Remainder;
+          Remainder := I;
+        End;
+      Wanted := IntToStr(Width Div Divisor) + ':' + IntToStr(Height Div Divisor);
+    End;
+  For I := Low(Ratios) To High(Ratios) Do
+    If Wanted = Ratios[I] Then
+      Exit(Ratios[I]);
+End;
+
+Function BuildOpenRouterImageBody(Const ImageModel, Prompt, Shape: String): String;
+Var
+  Body: TJSONObject;
+  Ratio: String;
+Begin
+  Body := TJSONObject.Create;
+  Try
+    AddCommonImageFields(Body, ImageModel, Prompt);
+    Ratio := OpenRouterAspectRatio(Shape);
+    If Ratio <> '' Then
+      Body.Add('aspect_ratio', Ratio);
+    Result := Body.AsJSON;
+  Finally
+    Body.Free;
+  End;
+End;
+
 Function ProfileImageUrl(Const Profile: TAssistantProfileCall): String;
 Var
   Base: String;
@@ -757,14 +835,88 @@ Begin
       AssistantImageMaxFileBytes);
 End;
 
+Constructor TImagePostThread.Create(Const NewUrl, NewBody, NewHeaders: String; NewTimeoutMs: Integer);
+Begin
+  Url := NewUrl;
+  Body := NewBody;
+  Headers := NewHeaders;
+  TimeoutMs := NewTimeoutMs;
+  Hook := ImagePost;
+  FreeOnTerminate := False;
+  Inherited Create(False);
+End;
+
+Procedure TImagePostThread.Execute;
+Begin
+  Try
+    If Assigned(Hook) Then
+      Posted := Hook(Url, Body, Headers, ResponseBody, StatusCode, PostError)
+    Else
+      Posted := HttpsPostJson(Url, Body, Headers, ResponseBody, StatusCode, PostError, TimeoutMs);
+  Except
+    On Error: Exception Do
+      Begin
+        Posted := False;
+        PostError := Error.Message;
+      End;
+  End;
+  { The caller left first. Nobody else frees this thread. }
+  If InterlockedExchange(Handoff, 1) = 1 Then
+    FreeOnTerminate := True;
+End;
+
+Procedure TImagePostThread.Leave;
+Begin
+  If InterlockedExchange(Handoff, 1) = 0 Then
+    Exit;
+  WaitFor;
+  Free;
+End;
+
+{ The transport limit covers one silent read. The deadline here also bounds an endpoint that trickles. }
+Function PostImage(Const Url, Body, Headers: String; TimeoutMs: Integer; MayContinue: TGeneratedImageWait;
+  Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String; Out Cancelled: Boolean): Boolean;
+Var
+  Worker: TImagePostThread;
+  Started: QWord;
+Begin
+  Result := False;
+  ResponseBody := '';
+  StatusCode := 0;
+  ErrorText := '';
+  Cancelled := False;
+  Started := GetTickCount64;
+  Worker := TImagePostThread.Create(Url, Body, Headers, TimeoutMs);
+  Try
+    While Not Worker.Finished Do
+      Begin
+        Cancelled := Assigned(MayContinue) And Not MayContinue();
+        If Cancelled Then
+          Exit;
+        If GetTickCount64 - Started >= QWord(TimeoutMs) + 30000 Then
+          Begin
+            ErrorText := Format('No image after %d s.', [(GetTickCount64 - Started) Div 1000]);
+            Exit;
+          End;
+        Sleep(10);
+      End;
+    ResponseBody := Worker.ResponseBody;
+    StatusCode := Worker.StatusCode;
+    ErrorText := Worker.PostError;
+    Result := Worker.Posted;
+  Finally
+    Worker.Leave;
+  End;
+End;
+
 Function RequestProfileImage(Const Prompt, Shape: String; Out Image: TAssistantGeneratedImage;
-  Out ErrorText: String): Boolean;
+  Out ErrorText: String; MayContinue: TGeneratedImageWait): Boolean;
 Var
   Profile: TAssistantProfileCall;
   Url, Body, Headers, Token, ResponseBody, TemporaryUrl, BearerHeader: String;
   DownloadBody, DownloadError, ItemId: String;
-  StatusCode, DownloadStatus: Integer;
-  Posted: Boolean;
+  StatusCode, DownloadStatus, TimeoutMs: Integer;
+  Posted, Cancelled, OpenRouter: Boolean;
   DownloadData: TBytes;
   Parsed: TAssistantGeneratedImage;
 Begin
@@ -801,9 +953,15 @@ Begin
     End;
   If Not ProfileBearer(Profile, Token, ErrorText) Then
     Exit;
+  OpenRouter := (Profile.Backend = 'openrouter') Or (Profile.Preset = 'openrouter');
+  TimeoutMs := AssistantImagePostTimeoutMs;
+  If OpenRouter Then
+    TimeoutMs := AssistantOpenRouterImagePostTimeoutMs;
   If Profile.Backend = 'grok' Then
     Body := BuildGrokImageBody(Profile.ImageModel, Prompt, Shape)
-  Else If (Profile.Backend = 'openai-compatible') Or (Profile.Backend = 'openrouter') Then
+  Else If OpenRouter Then
+    Body := BuildOpenRouterImageBody(Profile.ImageModel, Prompt, Shape)
+  Else If Profile.Backend = 'openai-compatible' Then
     Body := BuildCompatibleImageBody(Profile.ImageModel, Prompt, Shape)
   Else
     Begin
@@ -815,11 +973,12 @@ Begin
     Headers := Headers + LineEnding + 'X-Title: LazWorkflow';
   StatusCode := 0;
   ResponseBody := '';
-  If Assigned(ImagePost) Then
-    Posted := ImagePost(Url, Body, Headers, ResponseBody, StatusCode, ErrorText)
-  Else
-    Posted := HttpsPostJson(Url, Body, Headers, ResponseBody, StatusCode, ErrorText,
-      AssistantImagePostTimeoutMs);
+  Posted := PostImage(Url, Body, Headers, TimeoutMs, MayContinue, ResponseBody, StatusCode, ErrorText, Cancelled);
+  If Cancelled Then
+    Begin
+      ErrorText := 'Cancelled.';
+      Exit;
+    End;
   If Not Posted Or (StatusCode < 200) Or (StatusCode >= 300) Then
     Begin
       ErrorText := ImageFailureText('Image endpoint', StatusCode, FailureBody(ResponseBody, ErrorText));

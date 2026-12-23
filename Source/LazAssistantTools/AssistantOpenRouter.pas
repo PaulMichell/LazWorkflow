@@ -3,7 +3,8 @@ Unit AssistantOpenRouter;
 { OpenRouter connector. A child of the Generic Endpoint chat client.
   The catalogue is the models list with name, context and price.
   Credits are GET /credits; a normal key still reads GET /key.
-  (c) 2026 Michell Computing. }
+  Image models have their own list, GET /images/models. Those that write_image
+  cannot use are left out. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -28,6 +29,9 @@ Type
   Public
     Function ListCatalogue(Connection: TAssistantConnection; Out Models: TOpenRouterModelArray;
       Out ErrorText: String): Boolean;
+    /// GET /images/models, reduced to the models write_image can use.
+    Function ListImageModels(Connection: TAssistantConnection; Out Models: TOpenRouterModelArray;
+      Out ErrorText: String): Boolean;
     /// GET /key. True when a status comes back, including a refusal.
     Function FetchKey(Connection: TAssistantConnection; Out Body: String; Out StatusCode: Integer;
       Out ErrorText: String): Boolean;
@@ -37,6 +41,11 @@ Type
   End;
 
 Function ParseOpenRouterCatalogue(Const Body: String; Out Models: TOpenRouterModelArray; Out ErrorText: String): Boolean;
+/// The image model list without models that need a source image or that only return SVG.
+Function ParseOpenRouterImageModels(Const Body: String; Out Models: TOpenRouterModelArray; Out ErrorText: String): Boolean;
+/// The image models cached on this connection. Empty until they have been loaded.
+Function OpenRouterImageModels(Connection: TAssistantConnection): TOpenRouterModelArray;
+Procedure StoreOpenRouterImageModels(Connection: TAssistantConnection; Const Models: TOpenRouterModelArray);
 Function OpenRouterCatalogueJson(Const Models: TOpenRouterModelArray): String;
 Function OpenRouterModelLine(Const Model: TOpenRouterModel): String;
 Function OpenRouterModelDetail(Const Model: TOpenRouterModel): String;
@@ -57,6 +66,10 @@ Implementation
 
 Uses
   Classes, fpjson, jsonparser;
+
+Const
+  { BackendConfig key. The settings file keeps that object whole, so the list is still there after a restart. }
+  ImageModelsKey = 'image_models_json';
 
 Procedure ClearModel(Out Model: TOpenRouterModel);
 Begin
@@ -169,7 +182,41 @@ Begin
   Result := True;
 End;
 
-Function ParseOpenRouterCatalogue(Const Body: String; Out Models: TOpenRouterModelArray; Out ErrorText: String): Boolean;
+{ write_image sends a prompt and saves a PNG, JPEG or WebP file. A model that needs a source image refuses that request,
+  and a vector model charges for an SVG that cannot be saved. An absent descriptor sets no limit. }
+Function DrawsFromPrompt(Item: TJSONObject): Boolean;
+Var
+  Parameters, Descriptor: TJSONObject;
+  Minimum: TJSONData;
+  Formats: TJSONArray;
+  I: Integer;
+Begin
+  Result := True;
+  Parameters := JsonObject(Item.Find('supported_parameters'));
+  If Not Assigned(Parameters) Then
+    Exit;
+  Descriptor := JsonObject(Parameters.Find('input_references'));
+  If Assigned(Descriptor) Then
+    Begin
+      Minimum := Descriptor.Find('min');
+      If Assigned(Minimum) And (Minimum.JSONType = jtNumber) And (Minimum.AsInteger > 0) Then
+        Exit(False);
+    End;
+  Descriptor := JsonObject(Parameters.Find('output_format'));
+  If Not Assigned(Descriptor) Or Not (Descriptor.Find('values') Is TJSONArray) Then
+    Exit;
+  Formats := TJSONArray(Descriptor.Find('values'));
+  If Formats.Count = 0 Then
+    Exit;
+  For I := 0 To Formats.Count - 1 Do
+    If (Formats.Items[I].JSONType = jtString) And ((Formats.Items[I].AsString = 'png') Or
+      (Formats.Items[I].AsString = 'jpeg') Or (Formats.Items[I].AsString = 'webp')) Then
+      Exit;
+  Result := False;
+End;
+
+Function ParseModelList(Const Body: String; ImageModelsOnly: Boolean; Out Models: TOpenRouterModelArray;
+  Out ErrorText: String): Boolean;
 Var
   Data: TJSONData;
   Root: TJSONObject;
@@ -201,7 +248,8 @@ Begin
     Count := 0;
     SetLength(Models, Arr.Count);
     For I := 0 To Arr.Count - 1 Do
-      If (Arr.Items[I] Is TJSONObject) And ReadModel(TJSONObject(Arr.Items[I]), Model) Then
+      If (Arr.Items[I] Is TJSONObject) And ReadModel(TJSONObject(Arr.Items[I]), Model) And
+        (Not ImageModelsOnly Or DrawsFromPrompt(TJSONObject(Arr.Items[I]))) Then
         Begin
           Models[Count] := Model;
           Inc(Count);
@@ -211,6 +259,34 @@ Begin
   Finally
     Data.Free;
   End;
+End;
+
+Function ParseOpenRouterCatalogue(Const Body: String; Out Models: TOpenRouterModelArray; Out ErrorText: String): Boolean;
+Begin
+  Result := ParseModelList(Body, False, Models, ErrorText);
+End;
+
+Function ParseOpenRouterImageModels(Const Body: String; Out Models: TOpenRouterModelArray; Out ErrorText: String): Boolean;
+Begin
+  Result := ParseModelList(Body, True, Models, ErrorText);
+End;
+
+Function OpenRouterImageModels(Connection: TAssistantConnection): TOpenRouterModelArray;
+Var
+  Cached, ErrorText: String;
+Begin
+  SetLength(Result, 0);
+  If Not Assigned(Connection) Or Not Assigned(Connection.BackendConfig) Then
+    Exit;
+  Cached := Connection.BackendConfig.Get(ImageModelsKey, '');
+  If Cached <> '' Then
+    ParseModelList(Cached, False, Result, ErrorText);
+End;
+
+Procedure StoreOpenRouterImageModels(Connection: TAssistantConnection; Const Models: TOpenRouterModelArray);
+Begin
+  If Assigned(Connection) And Assigned(Connection.BackendConfig) Then
+    Connection.BackendConfig.Strings[ImageModelsKey] := OpenRouterCatalogueJson(Models);
 End;
 
 Function OpenRouterCatalogueJson(Const Models: TOpenRouterModelArray): String;
@@ -420,6 +496,27 @@ Begin
       Exit;
     End;
   Result := ParseOpenRouterCatalogue(Body, Models, ErrorText);
+End;
+
+Function TOpenRouterClient.ListImageModels(Connection: TAssistantConnection; Out Models: TOpenRouterModelArray;
+  Out ErrorText: String): Boolean;
+Var
+  Body: String;
+  StatusCode: Integer;
+Begin
+  Result := False;
+  ErrorText := '';
+  SetLength(Models, 0);
+  If Not OpenRouterConnection(Connection, ErrorText) Then
+    Exit;
+  If Not FetchGet(Connection, '/images/models', Body, StatusCode, ErrorText) Then
+    Exit;
+  If StatusCode <> 200 Then
+    Begin
+      ErrorText := 'OpenRouter image model list was not returned.';
+      Exit;
+    End;
+  Result := ParseOpenRouterImageModels(Body, Models, ErrorText);
 End;
 
 Function TOpenRouterClient.FetchKey(Connection: TAssistantConnection; Out Body: String; Out StatusCode: Integer;

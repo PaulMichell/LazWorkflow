@@ -56,7 +56,8 @@ the model the same view of the project that you have:
   - **Claude**, through the installed Claude Code program on your Claude subscription. Lazarus tools are offered to
     Claude Code through a built-in MCP broker, so edits, builds and Git still go through the IDE and its approval
     dialogs. Credits for Claude come from a running turn, not from a separate read.
-  - **OpenRouter**, with a model catalogue and the credit balance, over the chat completions API.
+  - **OpenRouter**, with a model catalogue and the credit balance, over the chat completions API. Tick *May Draw
+    Images* and choose one of its image models to let it save a still image into the project.
   - **Generic Endpoint**, any `/v1/chat/completions` compatible server, including a local model server.
 - **Modes that match how you work.** Chat, Inspect, Document, Plan and Build. Each mode gives the model a different set
   of tools. Inspect can read but not change anything. Build can edit, compile and run.

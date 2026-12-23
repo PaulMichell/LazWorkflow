@@ -285,6 +285,8 @@ Type
     Procedure RefreshCompatibleModels;
     Procedure FillOpenRouterAuthors;
     Procedure FillOpenRouterModels;
+    Procedure FillOpenRouterImageModels(Item: TAssistantConnection);
+    Function LoadOpenRouterImageModels(Item: TAssistantConnection): String;
     Procedure ShowKeyEditors(Stored: Boolean; EnvLabel, EnvEdit, ValueLabel, ValueEdit: TControl);
   Public
     Destructor Destroy; Override;
@@ -531,7 +533,9 @@ Begin
       Begin
         ImageModelCombo.Items.Add(AssistantGrokImageModel);
         ImageModelCombo.Items.Add('grok-imagine-image');
-      End;
+      End
+    Else If Item.Backend = 'openrouter' Then
+      FillOpenRouterImageModels(Item);
   Finally
     ImageModelCombo.Items.EndUpdate;
   End;
@@ -1427,6 +1431,49 @@ Begin
   OpenRouterDetailLabel.Caption := OpenRouterSelectedDetail(FOpenRouterModelId, FOpenRouterCatalogue);
 End;
 
+{ Clearing the list can clear the field, so the chosen id is put back. }
+Procedure TAssistantSettingsForm.FillOpenRouterImageModels(Item: TAssistantConnection);
+Var
+  Models: TOpenRouterModelArray;
+  Ids: TStringList;
+  Kept: String;
+  I: Integer;
+Begin
+  Kept := ImageModelCombo.Text;
+  Models := OpenRouterImageModels(Item);
+  Ids := TStringList.Create;
+  Try
+    For I := 0 To High(Models) Do
+      Ids.Add(Models[I].Id);
+    Ids.Sort;
+    ImageModelCombo.Items.Assign(Ids);
+  Finally
+    Ids.Free;
+  End;
+  ImageModelCombo.Text := Kept;
+End;
+
+{ Returns the status text. A failed read keeps the list that was already cached. }
+Function TAssistantSettingsForm.LoadOpenRouterImageModels(Item: TAssistantConnection): String;
+Var
+  Client: TOpenRouterClient;
+  Models: TOpenRouterModelArray;
+  ErrorText: String;
+Begin
+  Client := TOpenRouterClient.Create;
+  Try
+    If Not Client.ListImageModels(Item, Models, ErrorText) Then
+      Exit('Image models: ' + ErrorText);
+  Finally
+    Client.Free;
+  End;
+  StoreOpenRouterImageModels(Item, Models);
+  FillOpenRouterImageModels(Item);
+  Result := Format('%d image models available.', [Length(Models)]);
+  If Trim(ImageModelCombo.Text) = '' Then
+    Result := Result + ' Choose one in Image Model.';
+End;
+
 Procedure TAssistantSettingsForm.OpenRouterAuthorSelectionChange(Sender: TObject; User: Boolean);
 Begin
   If FLoading Or FFillingModels Then
@@ -1480,6 +1527,8 @@ Begin
     OpenRouterMaxOutputEdit.Value := Item.MaxOutputTokens;
   OpenRouterApprovalCombo.ItemIndex := ApprovalIndex(Item.ApprovalMode);
   OpenRouterStatusLabel.Caption := '';
+  If Item.ImageOutput And (Length(OpenRouterImageModels(Item)) = 0) Then
+    OpenRouterStatusLabel.Caption := 'Refresh Models also lists the image models.';
   ShowConnectionUsage(Item, OpenRouterCreditsLabel);
   StartPlanUsageRefresh(Item);
 End;
@@ -1545,7 +1594,10 @@ Begin
     FillOpenRouterAuthors;
     FillOpenRouterModels;
     ConnectionNamingChanged(OpenRouterModelList);
-    OpenRouterStatusLabel.Caption := Format('%d models available.', [Length(Models)]);
+    ErrorText := Format('%d models available.', [Length(Models)]);
+    If ImageOutputCheck.Checked Then
+      ErrorText := ErrorText + ' ' + LoadOpenRouterImageModels(Item);
+    OpenRouterStatusLabel.Caption := ErrorText;
   Finally
     Client.Free;
   End;
@@ -2416,6 +2468,14 @@ Begin
       If (Connections[SelectedConnection].Backend = 'grok') And (Trim(ImageModelCombo.Text) = '') Then
         ImageModelCombo.Text := AssistantGrokImageModel;
       ApplyImageOutputTurnedOn(Connections[SelectedConnection]);
+    End;
+  If ImageOutputCheck.Checked And (Backend = 'openrouter') And (ImageModelCombo.Items.Count = 0) Then
+    Begin
+      { The key on the page may not be stored yet. }
+      StoreConnection;
+      OpenRouterStatusLabel.Caption := 'Reading the image models…';
+      OpenRouterStatusLabel.Update;
+      OpenRouterStatusLabel.Caption := LoadOpenRouterImageModels(Connections[SelectedConnection]);
     End;
   { Turning the flag on must not replace the chat model with the image model. }
   If Assigned(Page) Then

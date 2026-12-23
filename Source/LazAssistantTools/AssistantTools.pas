@@ -4093,9 +4093,19 @@ Begin
     WriteImageTurnError := 'write_image failed.';
 End;
 
+{ Called while the image endpoint draws. Only the outermost capture on the IDE thread pumps, as in RunProcessCapture. }
+Function ImageDrawMayContinue: Boolean;
+Begin
+  If GCaptureDepth = 1 Then
+    Result := Not SearchShouldStop
+  Else
+    Result := Not ToolsShouldStop;
+End;
+
 Function ToolWriteImage(Const ArgumentsJson: String; Out ResultText, ErrorText: String;
   Out ImageRefs: TAssistantImageRefArray): Boolean;
 Var
+  Drawn: Boolean;
   Path, Prompt, Shape, Resolved, Relative, RequestedRelative, ExpectedMime, SniffedMime, ImageModel, ChosenExt: String;
   Overwrite: Boolean;
   Image: TAssistantGeneratedImage;
@@ -4157,7 +4167,13 @@ Begin
       Exit;
     End;
   ImageModel := Trim(Profile.ImageModel);
-  If Not RequestProfileImage(Prompt, Shape, Image, ErrorText) Then
+  Inc(GCaptureDepth);
+  Try
+    Drawn := RequestProfileImage(Prompt, Shape, Image, ErrorText, @ImageDrawMayContinue);
+  Finally
+    Dec(GCaptureDepth);
+  End;
+  If Not Drawn Then
     Begin
       FailWrite;
       Exit;

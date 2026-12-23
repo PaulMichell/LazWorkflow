@@ -97,10 +97,24 @@ Var
   PostBody, FetchBody: String;
   PostOk, FetchOk: Boolean;
   FetchBytes: TBytes;
+  PostDelayMs, WaitCalls: Integer;
+
+Function KeepWaiting: Boolean;
+Begin
+  Inc(WaitCalls);
+  Result := True;
+End;
+
+Function StopWaiting: Boolean;
+Begin
+  Inc(WaitCalls);
+  Result := WaitCalls < 3;
+End;
 
 Function FixturePost(Const Url, Body, Headers: String; Out ResponseBody: String; Out StatusCode: Integer;
   Out PostError: String): Boolean;
 Begin
+  Sleep(PostDelayMs);
   Inc(Posts);
   SeenUrl := Url;
   SeenBody := Body;
@@ -237,6 +251,39 @@ Begin
       RequestProfileImage('a tree', '1024x1024', Image, ErrorText) And (ErrorText = '') And (Posts = 1) And
       (Pos('"size"', SeenBody) = 0) And (Pos('aspect_ratio', SeenBody) = 0) And
       BodyField('model', AssistantGrokImageModel));
+    Item := Store.AddStored('openrouter-draw', 'OpenRouter draw', 'openrouter');
+    Item.Model := 'kept-chat-model';
+    Item.ImageModel := 'openai/gpt-image-2';
+    Item.ApiBase := AssistantOpenRouterApiBase;
+    Item.KeySource := 'stored';
+    Item.KeyValue := 'test-key';
+    Item.ImageOutput := True;
+    Store.ActiveId := Item.Id;
+    Store.Save;
+    Posts := 0;
+    Check('OpenRouter posts its image model and the ratio',
+      RequestProfileImage('a boat', '16:9', Image, ErrorText) And (ErrorText = '') And (Posts = 1) And
+      (SeenUrl = AssistantOpenRouterApiBase + '/images/generations') And
+      BodyField('model', 'openai/gpt-image-2') And BodyField('aspect_ratio', '16:9') And
+      (Pos('"size"', SeenBody) = 0) And (Pos('kept-chat-model', SeenBody) = 0));
+    Check('OpenRouter receives a pixel size as its ratio',
+      RequestProfileImage('a boat', '1536x1024', Image, ErrorText) And BodyField('aspect_ratio', '3:2') And
+      (Pos('"size"', SeenBody) = 0));
+    Check('a ratio OpenRouter does not list is omitted',
+      RequestProfileImage('a boat', '1000x999', Image, ErrorText) And (Pos('aspect_ratio', SeenBody) = 0) And
+      (Pos('"size"', SeenBody) = 0));
+    PostDelayMs := 200;
+    WaitCalls := 0;
+    Check('the caller is called while the image is drawn',
+      RequestProfileImage('a boat', '', Image, ErrorText, @KeepWaiting) And (WaitCalls > 1) And
+      (Image.Mime = 'image/png'));
+    WaitCalls := 0;
+    Check('the caller can stop waiting',
+      (Not RequestProfileImage('a boat', '', Image, ErrorText, @StopWaiting)) And (ErrorText = 'Cancelled.') And
+      (WaitCalls = 3) And (Length(Image.Bytes) = 0));
+    { The abandoned post still uses the fixture. Let it end. }
+    Sleep(400);
+    PostDelayMs := 0;
     Item := Store.AddStored('codex-draw', 'Codex draw', 'codex');
     Item.Model := 'codex-model';
     Item.ImageModel := 'should-not-post';

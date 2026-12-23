@@ -11,7 +11,7 @@ Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Controls, Classes, SysUtils, StdCtrls, ExtCtrls, Graphics, ComCtrls, Spin, Menus,
   LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, AssistantTestIDEHost,
-  AssistantSettingsForm, AssistantTestSettingsFrame;
+  AssistantSettingsForm, AssistantTestSettingsFrame, AssistantConnections, AssistantOpenRouter;
 
 Const
   MinimumGap = 4;
@@ -188,6 +188,61 @@ Begin
   End;
 End;
 
+{ A cached image model list fills the Image Model field without a network read, and the chosen id is saved. }
+Procedure CheckOpenRouterImageModels;
+Const
+  Chosen = 'vendor/b-image';
+Var
+  Store: TAssistantConnections;
+  Item: TAssistantConnection;
+  Models: TOpenRouterModelArray;
+  Dialog: TAssistantSettingsForm;
+  ErrorText: String;
+Begin
+  If Not ParseOpenRouterCatalogue('{"data":[{"id":"vendor/b-image"},{"id":"vendor/a-image"}]}', Models, ErrorText) Then
+    Fail('image models', ErrorText);
+  Store := TAssistantConnections.Create(ConfigRoot);
+  Try
+    Item := Store.AddStored('image-fixture', 'Image fixture', 'openrouter');
+    Item.ApiBase := AssistantOpenRouterApiBase;
+    Item.KeySource := 'stored';
+    Item.Model := 'vendor/chat';
+    StoreOpenRouterImageModels(Item, Models);
+    Store.ActiveId := Item.Id;
+    If Not Store.Save Then
+      Fail('image models', 'the fixture was not saved');
+  Finally
+    Store.Free;
+  End;
+  Dialog := TAssistantSettingsForm.Create(Nil);
+  Try
+    Dialog.LoadFromConfig;
+    Dialog.SettingsPages.ActivePage := Dialog.ConnectionsPage;
+    Dialog.Show;
+    If (Dialog.ImageModelCombo.Items.Count <> 2) Or (Dialog.ImageModelCombo.Items[0] <> 'vendor/a-image') Then
+      Fail('image models', 'the cached list is not offered');
+    Dialog.ImageOutputCheck.Checked := True;
+    Dialog.ImageModelCombo.Text := Chosen;
+    CheckView(Dialog, 'openrouter-image-models');
+    Dialog.UseConnectionButton.Click;
+    If Dialog.OpenRouterSelectedModel <> 'vendor/chat' Then
+      Fail('image models', 'the chat model changed');
+  Finally
+    Dialog.Free;
+  End;
+  Store := TAssistantConnections.Create(ConfigRoot);
+  Try
+    Store.Load;
+    If (Store.Count <> 1) Or Not Store[0].ImageOutput Or (Store[0].ImageModel <> Chosen) Or
+      (Store[0].Model <> 'vendor/chat') Or (Length(OpenRouterImageModels(Store[0])) <> 2) Then
+      Fail('image models', 'the choice and the list were not saved');
+    Store.ClearStored;
+    Store.Save;
+  Finally
+    Store.Free;
+  End;
+End;
+
 { The Tests page is streamed. Check that its fields are wired by saving and loading a command. }
 Procedure CheckTestCommand;
 Var
@@ -242,6 +297,7 @@ Begin
     CheckTestCommand;
     CheckScale(100);
     CheckScale(150);
+    CheckOpenRouterImageModels;
   Finally
     LazarusIDE := Nil;
     IDE.Free;

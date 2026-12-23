@@ -18,6 +18,15 @@ Uses
 Const
   FixtureKey = 'fixture-secret-key';
   ModelListBody = '{"data":[{"id":"openai/gpt-4.1"},{"id":"meta/llama"}]}';
+  { Cut down from GET /images/models on 2026-12-23: a raster model, an edit model, a vector model, and one with no
+    output_format descriptor. }
+  ImageModelListBody = '{"data":[' +
+    '{"id":"openai/gpt-image-2","name":"GPT Image 2","supported_parameters":{' +
+    '"output_format":{"type":"enum","values":["png","jpeg","webp"]},"input_references":{"type":"range","min":0,"max":16}}},' +
+    '{"id":"krea/k3-edit","name":"K3 Edit","supported_parameters":{"input_references":{"type":"range","min":1,"max":8}}},' +
+    '{"id":"recraft/vector","name":"Vector","supported_parameters":{"output_format":{"type":"enum","values":["svg"]}}},' +
+    '{"id":"google/gemini-image","name":"Gemini Image","supported_parameters":{' +
+    '"input_references":{"type":"range","min":0,"max":14}}}]}';
   UsageBody = '{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}],' +
     '"usage":{"prompt_tokens":12,"completion_tokens":4,"cost":0.5}}';
   NoUsageBody = '{"choices":[{"message":{"role":"assistant","content":"plain answer"}}]}';
@@ -259,6 +268,22 @@ Begin
     Check('one author drops the author prefix', OpenRouterChoiceLine(Catalogue[0], False) = 'GPT-4');
     Check('selected model stays visible without a catalogue row',
       OpenRouterSelectedDetail('anthropic/claude', Catalogue) = 'Selected model: anthropic/claude');
+    PrepareConnection(Connection, '', 0);
+    NextStatus := 200;
+    NextBody := ImageModelListBody;
+    Check('image list keeps only models that draw a saved format from a prompt',
+      Client.ListImageModels(Connection, Catalogue, ErrorText) And (Length(Catalogue) = 2) And
+      (Catalogue[0].Id = 'openai/gpt-image-2') And (Catalogue[1].Id = 'google/gemini-image'));
+    Check('image list uses its own path', LastUrl = AssistantOpenRouterApiBase + '/images/models');
+    Check('image list starts empty', Length(OpenRouterImageModels(Connection)) = 0);
+    StoreOpenRouterImageModels(Connection, Catalogue);
+    CollectConnectionConfig(Connection);
+    Catalogue := OpenRouterImageModels(Connection);
+    Check('image list is cached on the connection', (Length(Catalogue) = 2) And
+      (Catalogue[1].Id = 'google/gemini-image') And (Connection.CachedModelsJson = ''));
+    NextStatus := 503;
+    Check('a refused image list is an error', (Not Client.ListImageModels(Connection, Catalogue, ErrorText)) And
+      (ErrorText <> '') And (Length(Catalogue) = 0) And (Pos(FixtureKey, ErrorText) = 0));
     Check('credits parse reports purchased and used',
       ParseOpenRouterCredits('{"data":{"total_credits":100.5,"total_usage":25.75}}', Purchased, Used, Remaining,
         ErrorText) And (Purchased = 100.5) And (Used = 25.75) And (Abs(Remaining - 74.75) < 0.001));
