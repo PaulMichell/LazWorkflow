@@ -619,28 +619,14 @@ Begin
   Result := StringReplace(Text, ',', '.', []);
 End;
 
-Function FormatCredits(Value: Double): String;
-Var
-  Text: String;
-  DotAt: Integer;
+Function FormatAmount(Value: Double): String;
 Begin
-  Text := DotDecimal(FormatFloat('0.00####', Value));
-  DotAt := Pos('.', Text);
-  While (DotAt > 0) And (Length(Text) > DotAt + 2) And (Text[Length(Text)] = '0') Do
-    Delete(Text, Length(Text), 1);
-  Result := 'Left $' + Text;
+  Result := DotDecimal(FormatFloat('0.00', Value));
 End;
 
-Function FormatAmount(Value: Double): String;
-Var
-  Text: String;
-  DotAt: Integer;
+Function FormatCredits(Value: Double): String;
 Begin
-  Text := DotDecimal(FormatFloat('0.####', Value));
-  DotAt := Pos('.', Text);
-  If DotAt = Length(Text) Then
-    Delete(Text, DotAt, 1);
-  Result := Text;
+  Result := 'Left $' + FormatAmount(Value);
 End;
 
 Function PercentText(Value: Double): String;

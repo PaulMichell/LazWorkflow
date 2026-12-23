@@ -100,6 +100,15 @@ Begin
     '{"data":{"limit_remaining":18.2,"usage_daily":1.25}}', 'or-1', Snapshot, ErrorText) And Snapshot.Known And
     (ErrorText = '') And (Snapshot.ConnectionId = 'or-1'));
   CheckText('openrouter balance caption is Left', Snapshot.Caption, 'Left $18.20');
+  CheckText('openrouter daily use has two decimal places', Snapshot.Hint,
+    'Remaining 18.20 credits ($18.20). Daily 1.25 credits ($1.25). Fetched ' + FormatDateTime('yyyy-mm-dd hh:nn', Now));
+  Check('openrouter monetary use rounds to two decimals', ParseOpenRouterAccountUsage(
+    '{"data":{"limit_remaining":18.236,"usage_daily":2,"usage_weekly":3.456,"usage_monthly":4.2}}',
+    'or-rounded', Snapshot, ErrorText) And Snapshot.Known);
+  CheckText('openrouter rounded balance is Left', Snapshot.Caption, 'Left $18.24');
+  CheckText('openrouter rounded use has two decimal places', Snapshot.Hint,
+    'Remaining 18.24 credits ($18.24). Daily 2.00 credits ($2.00). This week 3.46 credits ($3.46). ' +
+    'This month 4.20 credits ($4.20). Fetched ' + FormatDateTime('yyyy-mm-dd hh:nn', Now));
 
   Check('free request counter is shown', ParseOpenRouterAccountUsage(
     '{"data":{"limit_remaining":null,"free_model_daily_requests":{"remaining":12}}}', 'or-free', Snapshot, ErrorText) And
