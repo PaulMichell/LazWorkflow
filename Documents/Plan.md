@@ -360,7 +360,9 @@ Accepted by the user on 24 December 2026, after testing the optional install wit
 - Dictate briefly in each window, to confirm that the move did not change what was accepted in 5.2.
 
 ### 6.7 Add a safe installer for Vosk and its model
-Status: not started
+Status: complete
+
+Result: `SpeechInstallerTest` passes, also under `--heaptrc`. With `LAZ_TEST_SPEECH_DOWNLOAD=1` it also installed the two real downloads into a scratch folder. `SpeechInstaller.pas` is not yet listed in `LazWorkflowSpeech.lpk`, because the assistant's tools may not edit package files. Add it in the Lazarus package editor before 6.8.
 
 Requested by the user on 24 December 2026. A new user now has to download two archives and put the files in the right places by hand. This item adds the code that does it, and 6.8 adds the button.
 
