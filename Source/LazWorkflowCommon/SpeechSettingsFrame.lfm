@@ -1,0 +1,250 @@
+object SpeechSettingsFrame: TSpeechSettingsFrame
+  Left = 0
+  Height = 400
+  Top = 0
+  Width = 560
+  ClientHeight = 400
+  ClientWidth = 560
+  TabOrder = 0
+  DesignLeft = 300
+  DesignTop = 200
+  object SpeechGroup: TGroupBox
+    Left = 0
+    Height = 400
+    Top = 0
+    Width = 560
+    Align = alClient
+    Caption = 'Speech input'
+    ChildSizing.LeftRightSpacing = 8
+    ChildSizing.TopBottomSpacing = 8
+    ChildSizing.HorizontalSpacing = 8
+    ChildSizing.VerticalSpacing = 6
+    ClientHeight = 380
+    ClientWidth = 556
+    TabOrder = 0
+    object EngineLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = EngineCombo
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 15
+      Width = 128
+      Caption = 'Engine:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object EngineCombo: TComboBox
+      AnchorSideLeft.Control = EngineLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = SpeechGroup
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 8
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      ItemHeight = 0
+      OnChange = EngineComboChange
+      Style = csDropDownList
+      TabOrder = 0
+    end
+    object LanguageLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = LanguageCombo
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 53
+      Width = 128
+      Caption = 'Language:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object LanguageCombo: TComboBox
+      AnchorSideLeft.Control = LanguageLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = EngineCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 46
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      ItemHeight = 0
+      Items.Strings = (
+        'en-GB'
+        'en-US'
+      )
+      OnEditingDone = OptionEditingDone
+      TabOrder = 1
+      Text = 'en-GB'
+    end
+    object EngineLibraryLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = EngineLibraryEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 91
+      Width = 128
+      Caption = 'Vosk library:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object EngineLibraryEdit: TEdit
+      AnchorSideLeft.Control = EngineLibraryLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = LanguageCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 84
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      OnEditingDone = OptionEditingDone
+      TabOrder = 2
+      TextHint = 'Found automatically'
+    end
+    object CaptureLibraryLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = CaptureLibraryEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 129
+      Width = 128
+      Caption = 'PortAudio library:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object CaptureLibraryEdit: TEdit
+      AnchorSideLeft.Control = CaptureLibraryLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = EngineLibraryEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 122
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      OnEditingDone = OptionEditingDone
+      TabOrder = 3
+      TextHint = 'Found automatically'
+    end
+    object ModelFolderLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = ModelFolderEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 167
+      Width = 128
+      Caption = 'Model folder:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object ModelFolderEdit: TEdit
+      AnchorSideLeft.Control = ModelFolderLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = CaptureLibraryEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 160
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      OnEditingDone = OptionEditingDone
+      TabOrder = 4
+    end
+    object InputDeviceLabel: TLabel
+      AnchorSideLeft.Control = SpeechGroup
+      AnchorSideTop.Control = InputDeviceEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
+      Height = 18
+      Top = 205
+      Width = 128
+      Caption = 'Microphone:'
+      Constraints.MinWidth = 128
+      ParentColor = False
+    end
+    object InputDeviceEdit: TEdit
+      AnchorSideLeft.Control = InputDeviceLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = ModelFolderEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 32
+      Top = 198
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      OnEditingDone = OptionEditingDone
+      TabOrder = 5
+      TextHint = 'System default'
+    end
+    object ModelNoteLabel: TLabel
+      AnchorSideLeft.Control = InputDeviceEdit
+      AnchorSideTop.Control = InputDeviceEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 54
+      Top = 236
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      Caption = 'With Vosk, the model decides the language, not the setting above. Vosk has no British English model. Its usual English model is for US English, so spellings may be American.'
+      ParentColor = False
+      WordWrap = True
+    end
+    object TestButton: TButton
+      AnchorSideLeft.Control = InputDeviceEdit
+      AnchorSideTop.Control = ModelNoteLabel
+      AnchorSideTop.Side = asrBottom
+      Left = 144
+      Height = 33
+      Top = 296
+      Width = 100
+      Action = TestAction
+      AutoSize = True
+      Constraints.MinWidth = 100
+      TabOrder = 6
+    end
+    object StatusLabel: TLabel
+      AnchorSideLeft.Control = InputDeviceEdit
+      AnchorSideTop.Control = TestButton
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 18
+      Top = 335
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      Caption = 'Not checked yet.'
+      ParentColor = False
+      WordWrap = True
+    end
+  end
+  object ActionList: TActionList
+    Left = 24
+    Top = 296
+    object TestAction: TAction
+      Caption = 'Test'
+      Hint = 'Load the engine and its model once. The microphone is not used.'
+      OnExecute = TestActionExecute
+    end
+  end
+end

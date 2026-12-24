@@ -35,8 +35,8 @@ Uses
   Classes, SysUtils, Process;
 
 Const
-  CoreTestNames: Array[0..73] Of String = (
-    'SpeechEngineTest', 'SpeechDictationTest', 'SpeechSessionTest', 'SpeechCaptureTest', 'SpeechEngineVoskTest',
+  CoreTestNames: Array[0..74] Of String = (
+    'SpeechEngineTest', 'SpeechDictationTest', 'SpeechSessionTest', 'SpeechCaptureTest', 'SpeechEngineVoskTest', 'SpeechConfigTest',
     'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
     'AssistantCompatibleClientTest',
     'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest', 'AssistantToolGatewayTest',
@@ -57,8 +57,8 @@ Const
     'AssistantMonitorPulseTest', 'AssistantMonitorStoreTest', 'AssistantMonitorImageTest',
     'AssistantMonitorCommandsTest', 'AssistantMonitorPairTest', 'AssistantMonitorFormLoadTest',
     'AssistantMonitorFixtureTest', 'AssistantMonitorListenTest');
-  GuiTestNames: Array[0..19] Of String = (
-    'PluginFormLifetimeTest', 'SpellMemoInputTest', 'AssistantSubagentsTest', 'AssistantHarnessTest',
+  GuiTestNames: Array[0..20] Of String = (
+    'PluginFormLifetimeTest', 'SpellMemoInputTest', 'SpeechSettingsFrameTest', 'AssistantSubagentsTest', 'AssistantHarnessTest',
     'AssistantEditorEditsTest', 'AssistantBuildWorkspaceTest', 'AssistantBuildDependenciesTest',
     'AssistantChangeSetsTest', 'AssistantWorkspaceTest', 'AssistantCodeToolsTest', 'AssistantSettingsTest',
     'AssistantProviderTest', 'AssistantReconnectTest', 'MarkdownLayoutTest', 'AssistantTraceViewTest',
