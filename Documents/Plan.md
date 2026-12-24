@@ -77,9 +77,9 @@ Change `Source/SpellingControls/SpellMemo.pas`. The additions know nothing about
 Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one undo step; undo restores the replaced selection; earlier history survives; typing and `Text :=` close the span once; accented text is placed correctly; and existing checks still pass. Run it with `--gui`.
 
 ### 2.2 Create the `SpeechInput` package and engine registry
-Status: blocked
+Status: complete
 
-User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3), `SpeechSession.pas` (from 2.4), `SpeechLibrary.pas` and `SpeechCapture.pas` (from 3.2), and `SpeechEngineVosk.pas` (from 3.3) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
+Committed in 14458bfd. `--package-check` passes. `--independent` passes apart from `assistant-package-build`, which cannot find `PascalStyleFormat`. That failure is older than this plan: the runner leaves `Source/Tools` out of that check's search path.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
@@ -177,12 +177,10 @@ Done when JSON parsing and missing-file cases pass without the library, and a sh
 ## 4. Settings and forms
 
 ### 4.1 Save speech options and add a settings page
-Status: blocked
-
-User action: make the package changes in 2.2 first, because the packages do not compile until then. While `Packages/LazWorkflowCommon.lpk` is open, also add `SpeechConfig.pas` and `SpeechSettingsFrame.pas` from `Source/LazWorkflowCommon`. Then set this to `in progress` and run the item again to build the packages and commit the Speech tab.
+Status: complete
 
 - Committed in bef7d82c: `SpeechConfig`, `SpeechSettingsFrame`, `SpeechConfigTest` and `SpeechSettingsFrameTest`.
-- Written but not committed: the Speech tab in `AssistantSettingsForm` (`.pas` and `.lfm`), the frame's registration in `RegLazWorkflowCommon.pas`, the new page in `AssistantSettingsLayoutTest`, and a line in `README.md`. The tests pass with these changes. `LazWorkflowCommon` stops at "Can't find unit SpeechEngine", so an IDE rebuild fails until 2.2 is done.
+- Committed in 98957bcf: the Speech tab in `AssistantSettingsForm`, the frame's registration, and the new page in `AssistantSettingsLayoutTest`. The three tests pass and the packages build.
 
 - Add `SpeechConfig.pas`, storing a `speech` section through `ReadWorkflowSection` and `WriteWorkflowSection`: engine, language, library paths, model folder and input device.
 - The default language is `en-GB`. The default model folder is `speech` under `WorkflowSettingsDirectory`.
