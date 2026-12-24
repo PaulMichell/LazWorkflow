@@ -4,7 +4,8 @@ Unit SpellMemo;
 
   Size note: exceeds the 1000 line preference. Wrap layout, caret/selection,
   undo grouping and spell markup are one painted control so edits and
-  underlines stay widgetset-free. Reviewed 2026-12-08: host config stays
+  underlines stay widgetset-free. Reviewed 2026-12-24: the provisional
+  span belongs here because it shares selection and undo state. Host config stays
   outside this unit; language, library path, and dictionary settings are properties. }
 
 {$IFDEF FPC}
@@ -94,6 +95,12 @@ Type
     FApplyingHistory: Boolean;
     FLastEditTick: QWord;
     FMenuHistory: Boolean;
+    ProvisionalOpen: Boolean;
+    ProvisionalStart: Integer; { UTF-8 characters, as in SelStart }
+    ProvisionalSelLength: Integer; { length of the selection noted when the span opened }
+    ProvisionalRemoved: String; { that selection's text; still in the memo while ProvisionalText is empty }
+    ProvisionalText: String;
+    FOnProvisionalClosed: TNotifyEvent;
     FPaintLines: TSpellPaintLineArray;
     FContentHeight: Integer;
     FScrollBar: TScrollBar;
@@ -157,6 +164,9 @@ Type
     Procedure RememberEdit(Const Entry: TSpellUndoEntry);
     Procedure ApplyTextChange(CharStart, RemoveCount: Integer; Const Inserted: String; NewSelStart, NewSelLength: Integer);
     Procedure ReplaceRange(CharStart, RemoveCount: Integer; Const Inserted: String; Kind: TSpellEditKind);
+    Procedure CloseProvisional;
+    Procedure CloseProvisionalIfCaretLeft;
+    Function ProvisionalChanged: Boolean;
     Function SpellActive: Boolean;
     Procedure ReplaceActiveWord(Const NewText: String);
     Procedure SetWordWrap(Value: Boolean);
@@ -235,6 +245,12 @@ Type
     Procedure Undo;
     Procedure Redo;
     Procedure NoteMenuShortcut;
+    /// Opens a span at the selection for text that may still be revised. The text is unchanged until the first non-empty update.
+    Procedure BeginProvisional;
+    /// Replaces the span's text without an undo entry. Empty text puts the original selection back.
+    Procedure UpdateProvisional(Const NewText: String);
+    /// Keeps the span's text as one undo step and closes the span. Does not raise OnProvisionalClosed.
+    Procedure CommitProvisional;
 
     Property SelStart: Integer Read FSelStart Write SetSelStart;
     Property SelLength: Integer Read FSelLength Write SetSelLength;
@@ -268,6 +284,9 @@ Type
     Property WordWrap: Boolean Read FWordWrap Write SetWordWrap Default True;
     Property OnChange: TNotifyEvent Read FOnChange Write FOnChange;
     Property OnPaste: TNotifyEvent Read FOnPaste Write FOnPaste;
+    { Raised when an edit, undo, redo, host replacement, read-only change or caret move commits an open span.
+      An edit continues after the handler returns, so the handler must not open another span. }
+    Property OnProvisionalClosed: TNotifyEvent Read FOnProvisionalClosed Write FOnProvisionalClosed;
     Property OnClick;
     Property OnDblClick;
     Property OnEnter;
@@ -564,6 +583,7 @@ Begin
   Clean := NormaliseMemoText(Value);
   If FText = Clean Then
     Exit;
+  CloseProvisional;
   { A host replacement is not a text edit. Drop history so undo cannot return
     a previous prompt after a load, a clear, or a sent message. }
   ClearUndoHistory;
@@ -686,6 +706,7 @@ Procedure TSpellMemo.SetReadOnly(Value: Boolean);
 Begin
   If FReadOnly = Value Then
     Exit;
+  CloseProvisional;
   FReadOnly := Value;
   If Assigned(FEditUndoItem) Then
     FEditUndoItem.Enabled := CanUndo;
@@ -736,6 +757,7 @@ Begin
   EnsureCaretInView;
   UpdateCaret;
   Invalidate;
+  CloseProvisionalIfCaretLeft;
 End;
 
 Procedure TSpellMemo.SetSelLength(Value: Integer);
@@ -743,6 +765,7 @@ Begin
   FSelLength := Value;
   ClampSelection;
   Invalidate;
+  CloseProvisionalIfCaretLeft;
 End;
 
 Function TSpellMemo.GetSelText: String;
@@ -767,6 +790,7 @@ Begin
   FSelLength := CharCount;
   FSelAnchor := 0;
   Invalidate;
+  CloseProvisionalIfCaretLeft;
 End;
 
 Function TSpellMemo.GetTextLen: Integer;
@@ -1511,6 +1535,95 @@ Begin
   UpdateCaret;
   Invalidate;
   RestartDebounce;
+  CloseProvisionalIfCaretLeft;
+End;
+
+Function TSpellMemo.ProvisionalChanged: Boolean;
+Begin
+  Result := ProvisionalOpen And (ProvisionalText <> '') And (ProvisionalText <> ProvisionalRemoved);
+End;
+
+Procedure TSpellMemo.BeginProvisional;
+Begin
+  If FReadOnly Then
+    Exit;
+  CommitProvisional;
+  ProvisionalRemoved := SelText;
+  ProvisionalStart := FSelStart;
+  ProvisionalSelLength := FSelLength;
+  ProvisionalText := '';
+  ProvisionalOpen := True;
+End;
+
+Procedure TSpellMemo.UpdateProvisional(Const NewText: String);
+Var
+  Clean: String;
+  ShownLength: Integer;
+Begin
+  If Not ProvisionalOpen Then
+    Exit;
+  Clean := NormaliseMemoText(NewText);
+  If Clean = ProvisionalText Then
+    Exit;
+  If ProvisionalText = '' Then
+    ShownLength := ProvisionalSelLength
+  Else
+    ShownLength := UTF8Length(ProvisionalText);
+  { Set before the change: OnChange may make an edit that closes the span. }
+  ProvisionalText := Clean;
+  If Clean = '' Then
+    ApplyTextChange(ProvisionalStart, ShownLength, ProvisionalRemoved, ProvisionalStart, ProvisionalSelLength)
+  Else
+    ApplyTextChange(ProvisionalStart, ShownLength, Clean, ProvisionalStart + UTF8Length(Clean), 0);
+End;
+
+Procedure TSpellMemo.CommitProvisional;
+Var
+  Entry: TSpellUndoEntry;
+Begin
+  If Not ProvisionalOpen Then
+    Exit;
+  If ProvisionalChanged Then
+    Begin
+      Entry.CharStart := ProvisionalStart;
+      Entry.Removed := ProvisionalRemoved;
+      Entry.Inserted := ProvisionalText;
+      Entry.UndoSelStart := ProvisionalStart;
+      Entry.UndoSelLength := ProvisionalSelLength;
+      Entry.RedoSelStart := ProvisionalStart + UTF8Length(ProvisionalText);
+      Entry.RedoSelLength := 0;
+      Entry.Kind := ekDiscrete;
+      RememberEdit(Entry);
+    End;
+  ProvisionalOpen := False;
+  ProvisionalText := '';
+  ProvisionalRemoved := '';
+End;
+
+Procedure TSpellMemo.CloseProvisional;
+Begin
+  If Not ProvisionalOpen Then
+    Exit;
+  CommitProvisional;
+  If Assigned(FOnProvisionalClosed) Then
+    FOnProvisionalClosed(Self);
+End;
+
+Procedure TSpellMemo.CloseProvisionalIfCaretLeft;
+Var
+  Inside: Boolean;
+Begin
+  If Not ProvisionalOpen Then
+    Exit;
+  { Before any text arrives, the next update would replace the noted selection.
+    Close on any change to it, so text the user has deselected is never lost. }
+  If ProvisionalText = '' Then
+    Inside := (FSelStart = ProvisionalStart) And (FSelLength = ProvisionalSelLength)
+  Else
+    Inside := (FSelStart >= ProvisionalStart) And
+      (FSelStart + FSelLength <= ProvisionalStart + UTF8Length(ProvisionalText));
+  If Not Inside Then
+    CloseProvisional;
 End;
 
 Procedure TSpellMemo.ClearUndoHistory;
@@ -1630,6 +1743,7 @@ Var
 Begin
   If FReadOnly Or FApplyingHistory Then
     Exit;
+  CloseProvisional;
   Clean := NormaliseMemoText(Inserted);
   Total := CharCount;
   If CharStart < 0 Then
@@ -1684,18 +1798,20 @@ End;
 
 Function TSpellMemo.CanUndo: Boolean;
 Begin
-  Result := (Not FReadOnly) And (FUndoIndex > 0);
+  { Undo and Redo commit an open span first, so report the history as it will be then. }
+  Result := (Not FReadOnly) And ((FUndoIndex > 0) Or ProvisionalChanged);
 End;
 
 Function TSpellMemo.CanRedo: Boolean;
 Begin
-  Result := (Not FReadOnly) And (FUndoIndex < Length(FUndoStack));
+  Result := (Not FReadOnly) And (FUndoIndex < Length(FUndoStack)) And (Not ProvisionalChanged);
 End;
 
 Procedure TSpellMemo.Undo;
 Var
   Entry: TSpellUndoEntry;
 Begin
+  CloseProvisional;
   If Not CanUndo Then
     Exit;
   Dec(FUndoIndex);
@@ -1712,6 +1828,7 @@ Procedure TSpellMemo.Redo;
 Var
   Entry: TSpellUndoEntry;
 Begin
+  CloseProvisional;
   If Not CanRedo Then
     Exit;
   Entry := FUndoStack[FUndoIndex];
@@ -2545,6 +2662,7 @@ Begin
   ResetCaretBlink;
   Invalidate;
   RestartDebounce;
+  CloseProvisionalIfCaretLeft;
 End;
 
 Procedure TSpellMemo.ReplaceActiveWord(Const NewText: String);

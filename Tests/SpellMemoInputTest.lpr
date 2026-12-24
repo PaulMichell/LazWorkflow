@@ -8,10 +8,15 @@ Uses
 Type
   TInputMemo = Class(TSpellMemo)
   Public
+    ClosedCount: Integer;
+    ClosedText: String;
+    Procedure NoteClosed(Sender: TObject);
+    Procedure StartProvisional(Const Value: String; NewSelStart, NewSelLength: Integer);
     Procedure TypeText(Const Value: String);
     Procedure Press(Key: Word; Shift: TShiftState = []);
     Procedure CheckWrap(Const Value: String; AWidth: Integer);
     Procedure CheckUndo;
+    Procedure CheckProvisional;
     Procedure ApplyAmpersandSuggestion;
     Procedure CheckRightClickKeepsSelection;
   End;
@@ -187,6 +192,140 @@ Begin
   RedoItem.Click;
   Check('redo command restores it', Text = 'menu');
   Application.ProcessMessages;
+End;
+
+Procedure TInputMemo.NoteClosed(Sender: TObject);
+Begin
+  Inc(ClosedCount);
+  ClosedText := Text;
+End;
+
+Procedure TInputMemo.StartProvisional(Const Value: String; NewSelStart, NewSelLength: Integer);
+Begin
+  Text := Value;
+  SelStart := NewSelStart;
+  SelLength := NewSelLength;
+  ClosedCount := 0;
+  ClosedText := '';
+  BeginProvisional;
+End;
+
+Procedure TInputMemo.CheckProvisional;
+Var
+  Index: Integer;
+Begin
+  OnProvisionalClosed := @NoteClosed;
+
+  { One undo step for a long dictation, with the earlier typing still below it. }
+  Clear;
+  TypeText('keep hello');
+  SelStart := 5;
+  SelLength := 5;
+  ClosedCount := 0;
+  BeginProvisional;
+  UpdateProvisional('');
+  Check('silence keeps the selection', (Text = 'keep hello') And (SelText = 'hello'));
+  For Index := 1 To 300 Do
+    UpdateProvisional('word ' + IntToStr(Index));
+  Check('updates replace the span', (Text = 'keep word 300') And (SelStart = 13) And (SelLength = 0));
+  Check('own updates do not close the span', ClosedCount = 0);
+  CommitProvisional;
+  Check('commit keeps the text and raises no event', (Text = 'keep word 300') And (ClosedCount = 0));
+  UpdateProvisional('late');
+  Check('an update after commit is ignored', Text = 'keep word 300');
+  Undo;
+  Check('300 updates undo as one step', Text = 'keep hello');
+  Check('undo restores the replaced provisional selection', (SelStart = 5) And (SelLength = 5));
+  Redo;
+  Check('redo restores the committed span', (Text = 'keep word 300') And (SelStart = 13));
+  Undo;
+  Undo;
+  Check('earlier history survives', Text = 'keep ');
+  Undo;
+  Undo;
+  Check('earlier history reaches its start', (Text = '') And Not CanUndo);
+
+  { Silence and withdrawn text leave the text, selection and redo history alone. }
+  Clear;
+  TypeText('abc');
+  Undo;
+  BeginProvisional;
+  UpdateProvisional('');
+  CommitProvisional;
+  Check('a silent span keeps redo', CanRedo And Not CanUndo);
+  StartProvisional('hello', 1, 3);
+  UpdateProvisional('x');
+  UpdateProvisional('');
+  Check('withdrawn text restores the selection', (Text = 'hello') And (SelStart = 1) And (SelLength = 3));
+  CommitProvisional;
+  Check('withdrawn text adds no undo step', Not CanUndo);
+
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  TypeText('xy');
+  Check('typing closes the span once', (Text = 'aonexyb') And (ClosedCount = 1) And (ClosedText = 'aoneb'));
+  UpdateProvisional('late');
+  Check('an update after typing is ignored', Text = 'aonexyb');
+  Undo;
+  Check('typing after the span is its own step', Text = 'aoneb');
+  Undo;
+  Check('the closed span is one step', (Text = 'ab') And (ClosedCount = 1));
+
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  Text := 'loaded';
+  Check('replacing the text closes the span once', (ClosedCount = 1) And (ClosedText = 'aoneb'));
+  Check('replacing the text still drops history', (Text = 'loaded') And Not CanUndo);
+  UpdateProvisional('late');
+  Check('an update after replacement is ignored', Text = 'loaded');
+
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  Check('open span text can be undone', CanUndo And Not CanRedo);
+  Undo;
+  Check('undo closes the span and removes it', (Text = 'ab') And (ClosedCount = 1) And (ClosedText = 'aoneb'));
+  BeginProvisional;
+  Redo;
+  Check('redo closes a silent span', (Text = 'aoneb') And (ClosedCount = 2));
+
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  ReadOnly := True;
+  Check('read-only closes the span and keeps its text', (Text = 'aoneb') And (ClosedCount = 1));
+  BeginProvisional;
+  UpdateProvisional('no');
+  Check('read-only refuses a span', Text = 'aoneb');
+  ReadOnly := False;
+  Undo;
+  Check('the span closed by read-only is one step', Text = 'ab');
+
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  Press(VK_LEFT);
+  Check('a caret move inside keeps the span', (SelStart = 3) And (ClosedCount = 0));
+  UpdateProvisional('three');
+  Check('the next update follows a caret move inside', (Text = 'athreeb') And (SelStart = 6));
+  Press(VK_RIGHT);
+  Check('a caret move outside closes the span', (SelStart = 7) And (ClosedCount = 1) And (Text = 'athreeb'));
+  StartProvisional('ab', 1, 0);
+  UpdateProvisional('one');
+  SelectAll;
+  Check('selecting beyond the span closes it', (SelLength = 5) And (ClosedCount = 1));
+  StartProvisional('hello', 1, 3);
+  SelStart := 2;
+  UpdateProvisional('lost');
+  Check('text deselected before speech is not replaced', (Text = 'hello') And (ClosedCount = 1));
+
+  StartProvisional('café 😀 fin', 5, 1);
+  UpdateProvisional('é');
+  UpdateProvisional('été naïve');
+  Check('accented text is placed by character', (Text = 'café été naïve fin') And (SelStart = 14));
+  UpdateProvisional('où'+#13#10+'là');
+  Check('accented text is replaced by character', (Text = 'café où'+#10+'là fin') And (SelStart = 10));
+  CommitProvisional;
+  Undo;
+  Check('undo restores the emoji selection', (Text = 'café 😀 fin') And (SelStart = 5) And (SelText = '😀'));
+  OnProvisionalClosed := Nil;
 End;
 
 Procedure TInputMemo.ApplyAmpersandSuggestion;
@@ -365,6 +504,8 @@ Begin
     Memo.Press(VK_END);
     Check('unwrapped End', Memo.SelStart = Length(Prompt));
     Memo.CheckUndo;
+    Memo.CheckProvisional;
+    WriteLn('ok provisional span');
     Memo.ApplyAmpersandSuggestion;
     Memo.CheckRightClickKeepsSelection;
     Memo.TypeText(' pending at destruction');
