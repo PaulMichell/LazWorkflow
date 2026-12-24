@@ -29,6 +29,8 @@ Type
     Constructor Create(Const NewOptions: TSpeechEngineOptions); Override;
     Destructor Destroy; Override;
     Class Function Kind: TSpeechEngineKind; Override;
+    { So that no microphone is opened. SpeechCaptureTest covers an engine that is sent audio. }
+    Class Function CapturesOwnAudio: Boolean; Override;
     Class Function CheckAvailable(Const EngineOptions: TSpeechEngineOptions; Out Reason: String): Boolean; Override;
     Function Load: Boolean; Override;
     Procedure Poll; Override;
@@ -156,6 +158,11 @@ End;
 Class Function TFakeEngine.Kind: TSpeechEngineKind;
 Begin
   Result := spkVosk;
+End;
+
+Class Function TFakeEngine.CapturesOwnAudio: Boolean;
+Begin
+  Result := True;
 End;
 
 Class Function TFakeEngine.CheckAvailable(Const EngineOptions: TSpeechEngineOptions; Out Reason: String): Boolean;

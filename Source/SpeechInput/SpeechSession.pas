@@ -10,7 +10,7 @@ Unit SpeechSession;
 Interface
 
 Uses
-  Classes, SysUtils, SpeechEngine;
+  Classes, SysUtils, SpeechEngine, SpeechCapture;
 
 Type
   TSpeechSessionEvent = Procedure(Sender: TObject; ResultSession: Integer) Of Object;
@@ -40,6 +40,7 @@ Type
     EngineKind: TSpeechEngineKind;
     EngineOptions: TSpeechEngineOptions;
     Engine: TSpeechEngine;
+    Capture: TSpeechCapture; { created for the first session of an engine that does not capture its own audio }
     RunningSession: Integer;
     ReadyPosted: Boolean;
     WakeEvent: PRTLEvent;
@@ -50,6 +51,12 @@ Type
     NewestSession: Integer;
     EngineLoaded: Boolean;
     Closed: Boolean;
+    Overflows: Integer; { in the running session }
+    Procedure NoteOverflows(Count: Integer);
+    Procedure StartEngine;
+    Procedure FeedEngine;
+    Procedure FinishEngine;
+    Procedure CloseCapture;
     Procedure AddResult(Kind: TSpeechResultKind; ResultSession: Integer; Const ResultText: String);
     Procedure PostResult(Kind: TSpeechResultKind; Const ResultText: String);
     Procedure PostReady;
@@ -71,6 +78,7 @@ Type
     Destructor Destroy; Override;
     Function UsesEngine(Kind: TSpeechEngineKind; Const Options: TSpeechEngineOptions): Boolean;
     Function IsLoaded: Boolean;
+    Function OverflowCount: Integer;
     /// False when the worker has ended or is about to, so the command would never run.
     Function PostCommand(Kind: TSpeechCommandKind; CommandSession: Integer): Boolean;
     /// No handler is called after this. The worker ends as soon as the engine returns.
@@ -97,6 +105,7 @@ Type
     RetiredWorkers: TFPList;
     DestroyedFlag: PBoolean; { tells a running DeliverResult that its handler freed this object }
     Function GetActive: Boolean;
+    Function GetInputOverflows: Integer;
     Procedure RetireWorker;
     Procedure FreeRetiredWorker(Index: Integer);
     Procedure FreeFinishedWorkers;
@@ -116,6 +125,8 @@ Type
     /// The session that events are being raised for, or zero.
     Property Session: Integer Read FSession;
     Property Active: Boolean Read GetActive;
+    /// How many times sound was lost in the newest session because recognition fell behind. For the log.
+    Property InputOverflows: Integer Read GetInputOverflows;
     /// The engine is loaded and listening.
     Property OnReady: TSpeechSessionEvent Read FOnReady Write FOnReady;
     Property OnPartial: TSpeechSessionTextEvent Read FOnPartial Write FOnPartial;
@@ -125,14 +136,16 @@ Type
     Property OnFailure: TSpeechSessionTextEvent Read FOnFailure Write FOnFailure;
   End;
 
-Const
-  SpeechSampleRate = 16000;
-
 Implementation
+
+Uses
+  Math;
 
 Const
   { How often a running engine is polled. A command wakes the worker sooner. }
   PollIntervalMs = 20;
+  { The most sound that is still recognised after a stop: one second. }
+  MaxLastBlocks = 10;
 
 Function RaisedText(Raised: TObject): String;
 Begin
@@ -172,7 +185,8 @@ Function TSpeechWorker.UsesEngine(Kind: TSpeechEngineKind; Const Options: TSpeec
 Begin
   Result := (Kind = EngineKind) And (Options.Language = EngineOptions.Language) And
     (Options.EngineLibrary = EngineOptions.EngineLibrary) And (Options.CaptureLibrary = EngineOptions.CaptureLibrary) And
-    (Options.ModelFolder = EngineOptions.ModelFolder) And (Options.InputDevice = EngineOptions.InputDevice);
+    (Options.ModelFolder = EngineOptions.ModelFolder) And (Options.InputDevice = EngineOptions.InputDevice) And
+    (Options.SpeechFolder = EngineOptions.SpeechFolder);
 End;
 
 Function TSpeechWorker.IsLoaded: Boolean;
@@ -357,6 +371,96 @@ Begin
   End;
 End;
 
+Procedure TSpeechWorker.NoteOverflows(Count: Integer);
+Begin
+  EnterCriticalSection(StateLock);
+  Try
+    Overflows := Count;
+  Finally
+    LeaveCriticalSection(StateLock);
+  End;
+End;
+
+Function TSpeechWorker.OverflowCount: Integer;
+Begin
+  EnterCriticalSection(StateLock);
+  Try
+    Result := Overflows;
+  Finally
+    LeaveCriticalSection(StateLock);
+  End;
+End;
+
+Procedure TSpeechWorker.StartEngine;
+Var
+  SampleRate: Integer;
+Begin
+  SampleRate := SpeechSampleRate;
+  NoteOverflows(0);
+  If Not Engine.CapturesOwnAudio Then
+    Begin
+      If Not Assigned(Capture) Then
+        Capture := SpeechCaptureClass.Create(EngineOptions);
+      If Not Capture.Open Then
+        Begin
+          { The engine stays loaded, so the next start is quick once the microphone is back. }
+          PostResult(srkFailure, Capture.LastError);
+          Exit;
+        End;
+      SampleRate := Capture.SampleRate;
+    End;
+  Engine.Start(SampleRate);
+  If Engine.SessionActive Then
+    PostReady;
+End;
+
+Procedure TSpeechWorker.CloseCapture;
+Begin
+  If Assigned(Capture) Then
+    Capture.Close;
+End;
+
+Procedure TSpeechWorker.FeedEngine;
+Var
+  Samples: PSmallInt;
+  SampleCount: Integer;
+  State: TSpeechCaptureState;
+Begin
+  If Not Assigned(Capture) Then
+    Exit;
+  State := Capture.ReadBlock(Samples, SampleCount);
+  If Capture.OverflowCount > 0 Then
+    NoteOverflows(Capture.OverflowCount);
+  If State = scsBlock Then
+    Engine.AcceptAudio(Samples, SampleCount)
+  Else If State = scsFailed Then
+    Begin
+      Engine.Cancel;
+      Capture.Close;
+      PostResult(srkFailure, Capture.LastError);
+    End;
+End;
+
+Procedure TSpeechWorker.FinishEngine;
+Var
+  Samples: PSmallInt;
+  SampleCount, BlockIndex: Integer;
+Begin
+  { What was said just before the user stopped is still in the device. Sound goes on arriving, so the count is limited. }
+  If Assigned(Capture) And Engine.SessionActive Then
+    Begin
+      For BlockIndex := 1 To MaxLastBlocks Do
+        If Terminated Or (Capture.ReadBlock(Samples, SampleCount) <> scsBlock) Then
+          Break
+        Else
+          Engine.AcceptAudio(Samples, SampleCount);
+      If Capture.TakeRest(Samples, SampleCount) Then
+        Engine.AcceptAudio(Samples, SampleCount);
+    End;
+  CloseCapture;
+  Engine.Finish;
+End;
+
 Procedure TSpeechWorker.RunCommand(Const Command: TSpeechCommand);
 Begin
   If Command.Kind = sckStart Then
@@ -364,14 +468,12 @@ Begin
       Engine.Cancel;
       RunningSession := Command.Session;
       ReadyPosted := False;
-      Engine.Start(SpeechSampleRate);
-      If Engine.SessionActive Then
-        PostReady;
+      StartEngine;
     End
   Else If Command.Session = RunningSession Then
     Begin
       If Command.Kind = sckFinish Then
-        Engine.Finish
+        FinishEngine
       Else
         Engine.Cancel;
     End;
@@ -383,6 +485,8 @@ Var
 Begin
   If Terminated Then
     Exit;
+  { Free Pascal traps floating point conditions that C and C++ libraries expect to pass silently. This is per thread. }
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   If Not LoadEngine Then
     Exit;
   While Not Terminated Do
@@ -390,11 +494,16 @@ Begin
       RunCommand(Command)
     Else If Engine.SessionActive Then
       Begin
+        FeedEngine;
         Engine.Poll;
         RTLEventWaitFor(WakeEvent, PollIntervalMs);
       End
     Else
-      RTLEventWaitFor(WakeEvent);
+      Begin
+        { However the session ended, the microphone is not left on. }
+        CloseCapture;
+        RTLEventWaitFor(WakeEvent);
+      End;
   Engine.Cancel;
 End;
 
@@ -404,7 +513,11 @@ Begin
     Try
       RunEngine;
     Finally
-      FreeAndNil(Engine);
+      Try
+        FreeAndNil(Capture);
+      Finally
+        FreeAndNil(Engine);
+      End;
     End;
   Except
     CloseWithFailure(RaisedText(ExceptObject));
@@ -440,6 +553,13 @@ End;
 Function TSpeechSession.GetActive: Boolean;
 Begin
   Result := FSession <> 0;
+End;
+
+Function TSpeechSession.GetInputOverflows: Integer;
+Begin
+  Result := 0;
+  If Assigned(Worker) Then
+    Result := Worker.OverflowCount;
 End;
 
 Procedure TSpeechSession.RetireWorker;

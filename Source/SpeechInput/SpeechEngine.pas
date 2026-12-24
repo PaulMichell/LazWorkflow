@@ -24,6 +24,8 @@ Type
     CaptureLibrary: String;
     ModelFolder: String;
     InputDevice: String;
+    { Where libraries and models are kept. The host supplies it, because this package does not know the settings folder. }
+    SpeechFolder: String;
   End;
 
   TSpeechTextEvent = Procedure(Sender: TObject; Const SpokenText: String) Of Object;
@@ -85,6 +87,8 @@ Type
 Const
   { The same on every platform. It does not depend on which engine units are linked or on their order. }
   DefaultSpeechEngineKind = spkVosk;
+  { The rate asked of the microphone. A device that refuses it gives another, which is passed to Start. }
+  SpeechSampleRate = 16000;
 
 Function EmptySpeechEngineOptions: TSpeechEngineOptions;
 
