@@ -257,11 +257,9 @@ Result, 24 December 2026:
 - `AssistantSettingsTest` and `AssistantEditorEditsTest` were not run. They are the known failures in `CLAUDE.md`.
 
 ### 5.2 Try dictation in the running IDE
-Status: blocked
+Status: complete
 
 Accepted by the user on 24 December 2026, after trying dictation in the running IDE: it works well. Results for the individual checks below were not recorded.
-
-User action: none left to test. Only the status line is out of date, because Plan mode cannot commit and so cannot mark an item complete. Set it to `complete` with the next commit in Build mode.
 
 - Dictate several sentences in each memo. Undo removes one segment at a time.
 - Type, paste, send and close the window while listening.
@@ -275,7 +273,7 @@ User action: none left to test. Only the status line is out of date, because Pla
 The aim is that someone who updates LazWorkflow and does nothing else gets no new package, button or settings page. The speech engine, capture and session units do not change. Work in this order, because the project tools cannot edit an existing `.lpk` and every commit must compile.
 
 ### 6.1 Add the connection point and move both windows onto it
-Status: not started
+Status: in progress
 
 - Add `Source/LazWorkflowCommon/MemoDictation.pas`. It declares an abstract `TMemoDictation` component with what the windows already use: `Memo`, `Toggle`, `StopAndKeep`, `Listening`, `StatusText` and `OnStateChanged`. It uses no `Speech*` unit.
 - Add one registration procedure for the controller class, and one function that creates a controller or returns `Nil` when no class is registered.
