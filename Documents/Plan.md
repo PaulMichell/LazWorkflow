@@ -226,11 +226,21 @@ Done when `RepositoryOnlyInstall` passes and dictated text enables Commit throug
 ## 5. Linux acceptance
 
 ### 5.1 Run the automated checks
-Status: not started
+Status: complete
 
 - Record the baseline failures first, then run the full runner, `--gui`, `--independent` and `--package-check`, with output under `Temporary/`.
 - Run the new non-GUI tests with `--heaptrc`. Report known failures from `CLAUDE.md` separately.
 - Confirm that the packages compile and the tests start with neither PortAudio nor Vosk present.
+
+Result, 24 December 2026:
+
+- Every speech, memo and dictation-form test passes. The six non-GUI speech tests also pass under `--heaptrc`. `--package-check` passes for every package.
+- With PortAudio and the speech folder hidden from the process, the speech tests, `DictationFormsTest` and `--package-check` still pass. The recognition fixture is skipped with its reason. No program links to either library.
+- The baseline is a full core run made at 10:57 that day, before item 2.2. These fail the same way in it: `AssistantOfferSnapshotTest`, `RepositorySafetyTest`, `AssistantAccountUsageTest`, `AssistantMonitorStoreTest`, `AssistantMonitorFormLoadTest`, `AssistantMonitorFixtureTest`, and the builds of `AssistantWorkTargetTest`, `AssistantGitTest`, `ClaudeCaptureTest` and `AssistantArchiveRollbackTest`.
+- `AssistantTurnCoordinatorTest` is intermittent. The baseline program passed at 10:57 and failed when run again, and the current program has also done both.
+- `AssistantBuildWorkspaceTest`, `AssistantChangeSetsTest`, `AssistantWorkspaceTest` and `AssistantCodeToolsTest` do not build. They have no GUI baseline run, but the names and routines they miss are in units that the speech work did not change.
+- `--independent` passes except `assistant-package-build`, which cannot find `PascalStyleFormat` because the runner omits `Source/Tools`.
+- `AssistantSettingsTest` and `AssistantEditorEditsTest` were not run. They are the known failures in `CLAUDE.md`.
 
 ### 5.2 Try dictation in the running IDE
 Status: blocked
