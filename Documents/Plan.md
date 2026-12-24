@@ -79,7 +79,7 @@ Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one un
 ### 2.2 Create the `SpeechInput` package and engine registry
 Status: blocked
 
-User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3), `SpeechSession.pas` (from 2.4), and `SpeechLibrary.pas` and `SpeechCapture.pas` (from 3.2) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
+User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3), `SpeechSession.pas` (from 2.4), `SpeechLibrary.pas` and `SpeechCapture.pas` (from 3.2), and `SpeechEngineVosk.pas` (from 3.3) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
@@ -162,7 +162,9 @@ Status: complete
 Done when a missing library, no device, a refused rate and a stalled read each give a clear reason through a test double.
 
 ### 3.3 Add `SpeechEngineVosk`
-Status: not started
+Status: blocked
+
+User action: after 3.1 puts `libvosk.so` and the unpacked model in `~/.lazarus/speech/`, set this to `in progress` and run the item again. The engine and `SpeechEngineVoskTest` are written, and every check that needs no library passes. The one check left is that real Vosk hears "please open the window and close the door" in `Tests/Fixtures/Speech/open-the-window.wav`. The test skips it until the files are there. Section 4 does not have to wait for this.
 
 - Load `libvosk` through `SpeechLibrary`. Bind only the functions used. The unit has no platform conditionals.
 - Mask floating point exceptions on the worker before loading the library or model. Free Pascal enables traps that C++ numeric libraries do not expect.
