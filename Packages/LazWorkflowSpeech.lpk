@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="6">
+    <Name Value="LazWorkflowSpeech"/>
+    <Type Value="RunAndDesignTime"/>
+    <Author Value="Michell Computing"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <IncludeFiles Value="../Source/LazWorkflowSpeech"/>
+        <OtherUnitFiles Value="../Source/LazWorkflowSpeech"/>
+        <UnitOutputDirectory Value="../Lib/$(TargetCPU)-$(TargetOS)/LazWorkflowSpeech"/>
+      </SearchPaths>
+      <CodeGeneration>
+        <SmartLinkUnit Value="True"/>
+      </CodeGeneration>
+    </CompilerOptions>
+    <Description Value="Optional dictation for the LazWorkflow windows. Adds the Dictate buttons and the Speech settings page."/>
+    <License Value="LGPL-2.1-or-later with static linking exception"/>
+    <Version Minor="2"/>
+    <Files>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/RegLazWorkflowSpeech.pas"/>
+        <HasRegisterProc Value="True"/>
+        <UnitName Value="RegLazWorkflowSpeech"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechConfig.pas"/>
+        <UnitName Value="SpeechConfig"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechSettingsFrame.pas"/>
+        <UnitName Value="SpeechSettingsFrame"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechSettingsFrame.lfm"/>
+        <Type Value="LFM"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechMemoController.pas"/>
+        <UnitName Value="SpeechMemoController"/>
+      </Item>
+    </Files>
+    <RequiredPkgs>
+      <Item>
+        <PackageName Value="SpeechInput"/>
+        <DefaultFilename Value="SpeechInput.lpk"/>
+      </Item>
+      <Item>
+        <PackageName Value="LazWorkflowCommon"/>
+        <DefaultFilename Value="LazWorkflowCommon.lpk"/>
+      </Item>
+      <Item>
+        <PackageName Value="SpellingControls"/>
+        <DefaultFilename Value="SpellingControls.lpk"/>
+      </Item>
+      <Item>
+        <PackageName Value="LCL"/>
+      </Item>
+      <Item>
+        <PackageName Value="IDEIntf"/>
+      </Item>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>

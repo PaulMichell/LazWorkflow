@@ -510,9 +510,9 @@ End;
 
 Procedure AddUnitFlags(Command: TStrings; UnitDirs: TStrings);
 Const
-  SourceNames: Array[0..7] Of String = (
-    'SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'Tools',
-    'LazAssistantMonitor');
+  SourceNames: Array[0..8] Of String = (
+    'SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazWorkflowSpeech', 'LazStyledText',
+    'LazRepositoryTools', 'Tools', 'LazAssistantMonitor');
 Var
   I: Integer;
 Begin
@@ -1028,19 +1028,17 @@ Begin
     RepoFile('Tests/IndependentInstallTest.lpr'), True, 240, UnitDirs) And Result;
 End;
 
+{ Each package is linked only when its turn comes. The speech packages are optional and come last, so a package that
+  needs one of them fails here. }
 Procedure RunPackageCheck;
+Const
+  Names: Array[0..6] Of String = (
+    'SpellingControls', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'LazAssistantTools', 'SpeechInput',
+    'LazWorkflowSpeech');
 Var
   Lazbuild, Pcp: String;
-  Names: Array[0..4] Of String;
-  Command: TStringList;
   I: Integer;
-  Linked: Boolean;
 Begin
-  Names[0] := 'SpellingControls';
-  Names[1] := 'SpeechInput';
-  Names[2] := 'LazWorkflowCommon';
-  Names[3] := 'LazStyledText';
-  Names[4] := 'LazAssistantTools';
   Lazbuild := IncludeTrailingPathDelimiter(LazarusRoot) + 'lazbuild';
   {$IFDEF WINDOWS}
   If Not FileExists(Lazbuild) And FileExists(Lazbuild + '.exe') Then
@@ -1048,18 +1046,17 @@ Begin
   {$ENDIF}
   Pcp := IncludeTrailingPathDelimiter(OutputDir) + 'package-config';
   ForceDirectories(Pcp);
-  Linked := True;
   For I := 0 To High(Names) Do
-    Linked := RunArgs(Names[I] + '-package-link',
-      [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--add-package-link',
-      PackageFile(Names[I])], 90) And Linked;
-  If Not Linked Then
-    Exit;
-  For I := 0 To High(Names) Do
-    If Not RunArgs(Names[I] + '-lazbuild-package',
-      [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--skip-dependencies', '--build-all',
-      PackageFile(Names[I])], 90) Then
-      Break;
+    Begin
+      If Not RunArgs(Names[I] + '-package-link',
+        [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--add-package-link',
+        PackageFile(Names[I])], 90) Then
+        Break;
+      If Not RunArgs(Names[I] + '-lazbuild-package',
+        [Lazbuild, '--pcp=' + Pcp, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--skip-dependencies', '--build-all',
+        PackageFile(Names[I])], 90) Then
+        Break;
+    End;
 End;
 
 Function RunSuite: Boolean;

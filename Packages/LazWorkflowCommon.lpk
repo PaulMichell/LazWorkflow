@@ -85,22 +85,11 @@
         <UnitName Value="CanvasUtils"/>
       </Item>
       <Item>
-        <Filename Value="../Source/LazWorkflowCommon/SpeechSettingsFrame.pas"/>
-        <UnitName Value="SpeechSettingsFrame"/>
-      </Item>
-      <Item>
-        <Filename Value="../Source/LazWorkflowCommon/SpeechConfig.pas"/>
-        <UnitName Value="SpeechConfig"/>
-      </Item>
-      <Item>
-        <Filename Value="../Source/LazWorkflowCommon/SpeechSettingsFrame.lfm"/>
-        <Type Value="LFM"/>
+        <Filename Value="../Source/LazWorkflowCommon/MemoDictation.pas"/>
+        <UnitName Value="MemoDictation"/>
       </Item>
     </Files>
     <RequiredPkgs>
-      <Item>
-        <PackageName Value="SpeechInput"/>
-      </Item>
       <Item>
         <PackageName Value="SpellingControls"/>
         <DefaultFilename Value="SpellingControls.lpk"/>

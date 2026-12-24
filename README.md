@@ -43,8 +43,9 @@ the model the same view of the project that you have:
 | **LazAssistantMonitor** | A remote monitor. Follow and steer a running assistant turn from your phone over the local network. |
 | **LazStyledText** | Styled edit, memo and virtual-list controls with a compact Markdown loader. You can use these in your own applications. |
 | **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
-| **SpeechInput** | Foundation for on-device speech input: microphone capture and a Vosk engine. The Vosk and PortAudio libraries and a speech model are not included. The **Dictate** buttons beside the assistant prompt and the commit message use it. Its options are on the Speech page of the assistant settings. No IDE dependency. |
 | **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
+| **LazWorkflowSpeech** | Optional. Dictation into the assistant prompt and the commit message: adds the **Dictate** buttons and the Speech page of the assistant settings. Needs SpeechInput. |
+| **SpeechInput** | Optional. On-device speech input for ordinary applications: microphone capture and a Vosk engine. The Vosk and PortAudio libraries and a speech model are not included. No IDE dependency. |
 
 ### Project Assistant
 
@@ -125,14 +126,30 @@ happens in the IDE.
    *Use → Install*, in this order:
 
    1. `Packages/SpellingControls.lpk`
-   2. `Packages/SpeechInput.lpk`
-   3. `Packages/LazStyledText.lpk`
-   4. `Packages/LazWorkflowCommon.lpk`
-   5. `Packages/LazRepositoryTools.lpk`
-   6. `Packages/LazAssistantTools.lpk`
-   7. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
+   2. `Packages/LazStyledText.lpk`
+   3. `Packages/LazWorkflowCommon.lpk`
+   4. `Packages/LazRepositoryTools.lpk`
+   5. `Packages/LazAssistantTools.lpk`
+   6. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
+   7. `Packages/SpeechInput.lpk` and then `Packages/LazWorkflowSpeech.lpk` (optional, for dictation)
 
 3. Rebuild the IDE when asked. After any later change to a package, rebuild with *Tools → Build Lazarus* to see it.
+
+### Add dictation (optional)
+
+Nothing else needs the two speech packages. Without them there are no Dictate buttons and no Speech settings page.
+
+1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
+2. Install PortAudio. On Debian this is the `libportaudio2` package.
+3. Put the [Vosk](https://alphacephei.com/vosk/) library and an unpacked Vosk model in a folder named `speech` inside your
+   Lazarus configuration folder (`~/.lazarus/speech` on Linux). You can choose other places on the Speech page of the
+   assistant settings.
+4. Choose *Test* on that page to check that the engine loads.
+
+Speech is recognised on your computer. Sound is never saved or sent anywhere. It has been tried on Linux only so far.
+
+If you installed `SpeechInput` before `LazWorkflowSpeech` existed, delete the `Lib` folder in this repository before you
+rebuild. It can hold old compiled copies of units that have moved.
 
 ### Your first assistant session
 
