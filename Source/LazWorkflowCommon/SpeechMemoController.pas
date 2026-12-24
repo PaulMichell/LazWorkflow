@@ -10,17 +10,16 @@ Unit SpeechMemoController;
 Interface
 
 Uses
-  Classes, ExtCtrls, StdCtrls, ActnList, SpellMemo, SpeechDictation;
+  Classes, ExtCtrls, SpellMemo, MemoDictation, SpeechDictation;
 
 Type
   { Owned by a form, but created with Create(Nil) and freed by it, so that the designer never streams it. Main thread only.
 
     One speech session serves every controller. The model is therefore loaded once, only one memo listens at a time, and
     closing a form does not wait for a load. While dictating, the controller owns the memo's OnProvisionalClosed. }
-  TSpeechMemoController = Class(TComponent)
+  TSpeechMemoController = Class(TMemoDictation)
   Private
     FMemo: TSpellMemo;
-    FOnStateChanged: TNotifyEvent;
     Dictation: TSpeechDictation;
     DeadlineTimer: TTimer;
     EngineSession: Integer; { the shared session's number for this dictation, or zero }
@@ -28,9 +27,6 @@ Type
     HeardReady: Boolean;
     ShownListening: Boolean;
     ShownStatus: String;
-    Function GetListening: Boolean;
-    Function GetStatusText: String;
-    Procedure SetMemo(NewMemo: TSpellMemo);
     Procedure StartDictation;
     Procedure OpenSpan;
     Procedure ApplyStep(Const Step: TDictationStep);
@@ -45,25 +41,17 @@ Type
     Procedure SpeechSessionEnded(Sender: TObject; ResultSession: Integer);
     Procedure SpeechFailure(Sender: TObject; ResultSession: Integer; Const ResultText: String);
   Protected
+    Function GetListening: Boolean; Override;
+    Function GetMemo: TSpellMemo; Override;
+    Function GetStatusText: String; Override;
+    Procedure SetMemo(NewMemo: TSpellMemo); Override;
     Procedure Notification(AComponent: TComponent; Operation: TOperation); Override;
   Public
     Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
-    /// Starts dictating at the caret, or asks for the last words and stops. Starting ends dictation in any other memo.
-    Procedure Toggle;
-    /// Keeps the text shown and ends at once. Later results are ignored.
-    Procedure StopAndKeep;
-    Property Memo: TSpellMemo Read FMemo Write SetMemo;
-    /// True from the start command until the session ends, including while the model loads and the last words arrive.
-    Property Listening: Boolean Read GetListening;
-    /// What dictation is doing, or why it last ended. Empty when there is nothing to report.
-    Property StatusText: String Read GetStatusText;
-    /// Listening or StatusText has changed. The handler must not free the controller.
-    Property OnStateChanged: TNotifyEvent Read FOnStateChanged Write FOnStateChanged;
+    Procedure Toggle; Override;
+    Procedure StopAndKeep; Override;
   End;
-
-/// Shows the same command text and status in every window. The status is also the label's hint, in case it is cut off.
-Procedure ShowDictationState(Controller: TSpeechMemoController; DictateAction: TAction; StatusLabel: TLabel);
 
 Implementation
 
@@ -72,7 +60,6 @@ Uses
 
 Const
   DeadlineIntervalMs = 200;
-  CommandHint = 'Speak instead of typing. Recognition is on this computer only.';
   ReadOnlyMessage = 'This text cannot be changed, so there is nowhere to dictate.';
 
 Var
@@ -80,21 +67,6 @@ Var
   ActiveController: TSpeechMemoController = Nil;
   { Each dictation numbers its own sessions from one, so two controllers would clash in the shared session. }
   LastEngineSession: Integer = 0;
-
-Procedure ShowDictationState(Controller: TSpeechMemoController; DictateAction: TAction; StatusLabel: TLabel);
-Begin
-  If Controller.Listening Then
-    DictateAction.Caption := 'Stop Dictation'
-  Else
-    DictateAction.Caption := 'Dictate';
-  If Controller.StatusText = '' Then
-    DictateAction.Hint := CommandHint
-  Else
-    DictateAction.Hint := Controller.StatusText;
-  StatusLabel.Caption := Controller.StatusText;
-  StatusLabel.Hint := Controller.StatusText;
-  StatusLabel.Visible := Controller.StatusText <> '';
-End;
 
 Constructor TSpeechMemoController.Create(TheOwner: TComponent);
 Begin
@@ -108,7 +80,7 @@ End;
 
 Destructor TSpeechMemoController.Destroy;
 Begin
-  FOnStateChanged := Nil;
+  OnStateChanged := Nil;
   If Assigned(Dictation) Then
     Memo := Nil;
   FreeAndNil(DeadlineTimer);
@@ -119,6 +91,11 @@ End;
 Function TSpeechMemoController.GetListening: Boolean;
 Begin
   Result := Dictation.Active;
+End;
+
+Function TSpeechMemoController.GetMemo: TSpellMemo;
+Begin
+  Result := FMemo;
 End;
 
 Function TSpeechMemoController.GetStatusText: String;
@@ -269,8 +246,8 @@ Begin
     Exit;
   ShownListening := Listening;
   ShownStatus := StatusText;
-  If Assigned(FOnStateChanged) Then
-    FOnStateChanged(Self);
+  If Assigned(OnStateChanged) Then
+    OnStateChanged(Self);
 End;
 
 Procedure TSpeechMemoController.MemoProvisionalClosed(Sender: TObject);
@@ -316,6 +293,10 @@ Begin
   If ResultSession = EngineSession Then
     ApplyStep(Dictation.Failed(Dictation.Session, ResultText));
 End;
+
+Initialization
+
+RegisterMemoDictation(TSpeechMemoController);
 
 Finalization
 

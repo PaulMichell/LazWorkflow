@@ -22,7 +22,7 @@ Uses
   AssistantToolBroker, AssistantMCPBridge, AssistantClaudeTurn,
   AssistantTurnContracts, AssistantTurnCoordinator, AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
   AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark,
-  SpeechMemoController;
+  MemoDictation;
 
 Type
   TAssistantMonitorPlanRows = Array Of TAssistantMonitorPlanRow;
@@ -261,7 +261,7 @@ Type
     FInputDropArmed: Boolean;
     FInputHeight: Integer;
     FComposerLayoutLock: Boolean;
-    Dictation: TSpeechMemoController; { Created without an owner and freed in Destroy, so it is never streamed. }
+    Dictation: TMemoDictation; { Nil without the speech package. Has no owner and is freed in Destroy, so it is never streamed. }
     FDisplaySystemNote: String; { Optional system/error note for the current surface. }
     FDisplayDurationMs: Integer; { Stored turn wall time when browsing history. }
     FDisplayThinkingMs: Integer; { Stored thinking time when browsing history. }

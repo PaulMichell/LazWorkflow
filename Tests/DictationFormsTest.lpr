@@ -12,7 +12,8 @@ Program DictationFormsTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Classes, SysUtils, Graphics, Process, FileUtil, AssistantTestIDEHost, BaseIDEIntf, LazConfigStorage,
-  WorkflowSettings, SpellMemo, SpeechEngine, SpeechDictation, FakeSpeechEngine, ManageRepositoryForm, ProjectAssistantForm;
+  WorkflowSettings, SpellMemo, SpeechEngine, SpeechDictation, SpeechMemoController, FakeSpeechEngine,
+  ManageRepositoryForm, ProjectAssistantForm;
 
 Var
   FailureCount: Integer;

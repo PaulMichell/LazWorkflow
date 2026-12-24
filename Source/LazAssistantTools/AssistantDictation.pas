@@ -22,15 +22,13 @@ Procedure Seam_ReleaseDictation(Form: TProjectAssistantForm);
 Implementation
 
 Uses
-  SysUtils, SpeechMemoController;
+  SysUtils, MemoDictation;
 
 Procedure Seam_PrepareDictation(Form: TProjectAssistantForm);
 Begin
-  If Assigned(Form.Dictation) Or Not Assigned(Form.InputMemo) Then
-    Exit;
-  Form.Dictation := TSpeechMemoController.Create(Nil);
-  Form.Dictation.Memo := Form.InputMemo;
-  Form.Dictation.OnStateChanged := @Form.DictationStateChanged;
+  If Not Assigned(Form.Dictation) Then
+    Form.Dictation := CreateMemoDictation(Form.InputMemo, @Form.DictationStateChanged);
+  { Without the speech package there is no controller, and this hides the command. }
   Seam_DictationStateChanged(Form);
 End;
 

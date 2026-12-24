@@ -16,9 +16,10 @@ Procedure Register;
 
 Implementation
 
-{ SpeechMemoController is used only so that the package compiles it for the packages that need it. }
+{ SpeechMemoController registers dictation. MemoDictation is used only so that the package compiles it for the packages that need it. }
 Uses
-  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, SpeechSettingsFrame, SpeechMemoController, WorkflowLog;
+  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, SpeechSettingsFrame, MemoDictation, SpeechMemoController,
+  WorkflowLog;
 
 Procedure Register;
 Begin

@@ -7,7 +7,7 @@ Program PluginFormLifetimeTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Classes, SysUtils, Process, FileUtil,
   AssistantTestIDEHost, BaseIDEIntf, LazConfigStorage, WorkflowSettings, SpeechEngine, FakeSpeechEngine,
-  ManageRepositoryForm, ProjectAssistantForm, WorkflowEvents;
+  SpeechMemoController, ManageRepositoryForm, ProjectAssistantForm, WorkflowEvents;
 
 Function TestConfig(Const Filename: String; LoadFromDisk: Boolean): TConfigStorage;
 Begin

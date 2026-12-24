@@ -16,7 +16,7 @@ Interface
 
 Uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  ComCtrls, Menus, ActnList, Clipbrd, LCLIntf, LCLType, SynEdit, SrcEditorIntf, SpellMemo, SpeechMemoController, WorkflowEvents,
+  ComCtrls, Menus, ActnList, Clipbrd, LCLIntf, LCLType, SynEdit, SrcEditorIntf, SpellMemo, MemoDictation, WorkflowEvents,
   StatusFooterFrame,
   GitGraphModel, GitDiffView, GitJobRunner, GitService, GitHistoryIndex, ManageRepositoryHistory,
   ManageRepositoryChanges, ManageRepositoryFiles;
@@ -256,7 +256,7 @@ Type
     OpenScrollPath: String;
     OpenScrollTop: Integer;
     OpenScrollLeft: Integer;
-    Dictation: TSpeechMemoController; { Created without an owner and freed in Destroy, so it is never streamed. }
+    Dictation: TMemoDictation; { Nil without the speech package. Has no owner and is freed in Destroy, so it is never streamed. }
     Procedure DictationStateChanged(Sender: TObject);
     Procedure DetailTimerTimer(Sender: TObject);
     Procedure AutoRefreshTimerTimer(Sender: TObject);
@@ -576,9 +576,7 @@ Begin
   If Assigned(MessageLabel) Then
     MessageLabel.Caption := 'Commit message';
   MessageEditor.Rescan;
-  Dictation := TSpeechMemoController.Create(Nil);
-  Dictation.Memo := MessageEditor;
-  Dictation.OnStateChanged := @DictationStateChanged;
+  Dictation := CreateMemoDictation(MessageEditor, @DictationStateChanged);
   DictationStateChanged(Nil);
 End;
 
