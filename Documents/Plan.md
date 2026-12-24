@@ -179,7 +179,12 @@ Done when JSON parsing and missing-file cases pass without the library, and a sh
 ## 4. Settings and forms
 
 ### 4.1 Save speech options and add a settings page
-Status: not started
+Status: blocked
+
+User action: make the package changes in 2.2 first, because the packages do not compile until then. While `Packages/LazWorkflowCommon.lpk` is open, also add `SpeechConfig.pas` and `SpeechSettingsFrame.pas` from `Source/LazWorkflowCommon`. Then set this to `in progress` and run the item again to build the packages and commit the Speech tab.
+
+- Committed in bef7d82c: `SpeechConfig`, `SpeechSettingsFrame`, `SpeechConfigTest` and `SpeechSettingsFrameTest`.
+- Written but not committed: the Speech tab in `AssistantSettingsForm` (`.pas` and `.lfm`), the frame's registration in `RegLazWorkflowCommon.pas`, the new page in `AssistantSettingsLayoutTest`, and a line in `README.md`. The tests pass with these changes. `LazWorkflowCommon` stops at "Can't find unit SpeechEngine", so an IDE rebuild fails until 2.2 is done.
 
 - Add `SpeechConfig.pas`, storing a `speech` section through `ReadWorkflowSection` and `WriteWorkflowSection`: engine, language, library paths, model folder and input device.
 - The default language is `en-GB`. The default model folder is `speech` under `WorkflowSettingsDirectory`.
