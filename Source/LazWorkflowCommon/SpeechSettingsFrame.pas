@@ -10,12 +10,12 @@ Unit SpeechSettingsFrame;
 Interface
 
 Uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ActnList, SpeechConfig;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ActnList, MemoDictation, SpeechConfig;
 
 Type
   { Loading the settings checks for the engine's files on a worker. Only the Test command loads a model, and nothing here
     opens the microphone. }
-  TSpeechSettingsFrame = Class(TFrame)
+  TSpeechSettingsFrame = Class(TFrame, IDictationSettings)
     ActionList: TActionList;
     TestAction: TAction;
     SpeechGroup: TGroupBox;
@@ -351,6 +351,7 @@ Initialization
 
 RetiredChecks := TFPList.Create;
 RegisterClass(TSpeechSettingsFrame);
+RegisterDictationSettings(TSpeechSettingsFrame);
 
 Finalization
 

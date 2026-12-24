@@ -13,10 +13,29 @@ Program DictationAbsentTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Controls, Classes, SysUtils, Graphics, Process, FileUtil, AssistantTestIDEHost, BaseIDEIntf, LazConfigStorage,
-  WorkflowSettings, MemoDictation, ManageRepositoryForm, ProjectAssistantForm;
+  LazIDEIntf, ProjectIntf, fpjson, SpellCheckerConfig, WorkflowSettings, MemoDictation, ManageRepositoryForm, ProjectAssistantForm,
+  AssistantSettingsForm;
+
+Type
+  TIDE = Class(TLazIDEInterface)
+  Public
+    Function GetActiveProject: TLazProject; Override;
+    Class Function GetPrimaryConfigPath: String; Override;
+  End;
 
 Var
   FailureCount: Integer;
+  ConfigRoot: String;
+
+Function TIDE.GetActiveProject: TLazProject;
+Begin
+  Result := Nil;
+End;
+
+Class Function TIDE.GetPrimaryConfigPath: String;
+Begin
+  Result := ConfigRoot;
+End;
 
 Procedure Check(Const Note: String; Passed: Boolean);
 Begin
@@ -157,6 +176,61 @@ Begin
   End;
 End;
 
+Function SpeechSectionText: String;
+Var
+  Section: TJSONObject;
+Begin
+  Section := ReadWorkflowSection('speech');
+  Try
+    Result := '';
+    If Assigned(Section) Then
+      Result := Section.AsJSON;
+  Finally
+    Section.Free;
+  End;
+End;
+
+{ Someone may have used speech before and removed the package. Their options must survive a save. }
+Procedure TestSettings;
+Var
+  Dialog: TAssistantSettingsForm;
+  Section: TJSONObject;
+  Saved, ErrorText: String;
+  IDE: TIDE;
+Begin
+  Section := TJSONObject.Create(['engine', 'vosk', 'language', 'fr-FR', 'later_option', 7]);
+  Try
+    Check('a speech section from an earlier install', WriteWorkflowSection('speech', Section, ErrorText));
+  Finally
+    Section.Free;
+  End;
+  Saved := SpeechSectionText;
+  WorkflowSpellConfig.SetStorageFileName(WorkflowSettingsPath);
+  IDE := TIDE.Create(Nil);
+  LazarusIDE := IDE;
+  Try
+    Dialog := TAssistantSettingsForm.Create(Nil);
+    Try
+      Dialog.LoadFromConfig;
+      Dialog.Show;
+      PumpFor(300);
+      Capture(Dialog, 'settings');
+      Check('the Speech page is hidden', Not Dialog.SpeechPage.TabVisible);
+      Check('the other pages are not', Dialog.SpellingPage.TabVisible And Dialog.TestsPage.TabVisible);
+      Dialog.SaveToConfig;
+    Finally
+      Dialog.Free;
+    End;
+  Finally
+    LazarusIDE := Nil;
+    IDE.Free;
+  End;
+  Section := ReadWorkflowSection('assistant');
+  Check('the dialog saved its own options', Assigned(Section) And (Section.Count > 0));
+  Section.Free;
+  Check('saving keeps the speech section', (Saved <> '') And (SpeechSectionText = Saved));
+End;
+
 Var
   Root, Settings: String;
   Guid: TGuid;
@@ -170,6 +244,7 @@ Begin
     Settings := Root + '-settings';
     ForceDirectories(Root);
     ForceDirectories(Settings);
+    ConfigRoot := Settings;
     SetWorkflowSettingsDirectory(Settings);
     Git(Root, ['init', '--quiet']);
     Git(Root, ['config', 'user.name', 'Test']);
@@ -188,6 +263,7 @@ Begin
       Check('no speech package is registered', Not Assigned(CreateMemoDictation(Nil, Nil)));
       TestPrompt;
       TestCommitMessage(Root);
+      TestSettings;
     Finally
       SetWorkflowSettingsDirectory('');
       DeleteDirectory(Root, False);

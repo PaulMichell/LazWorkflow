@@ -10,7 +10,7 @@ Program AssistantSettingsLayoutTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Controls, Classes, SysUtils, StdCtrls, ExtCtrls, Graphics, ComCtrls, Spin, Menus,
-  LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, AssistantTestIDEHost,
+  LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, SpeechSettingsFrame, AssistantTestIDEHost,
   AssistantSettingsForm, AssistantTestSettingsFrame, AssistantConnections, AssistantOpenRouter;
 
 Const
@@ -165,7 +165,9 @@ Begin
     CheckView(Dialog, 'spelling' + Suffix);
     Dialog.SettingsPages.ActivePage := Dialog.SpeechPage;
     CheckView(Dialog, 'speech' + Suffix);
-    If Dialog.GlobalSpeechSettings.EngineCombo.Text <> 'Vosk' Then
+    If (Dialog.SpeechPage.ControlCount <> 1) Or Not (Dialog.SpeechPage.Controls[0] Is TSpeechSettingsFrame) Then
+      Fail('speech' + Suffix, 'the page has no settings frame')
+    Else If TSpeechSettingsFrame(Dialog.SpeechPage.Controls[0]).EngineCombo.Text <> 'Vosk' Then
       Fail('speech' + Suffix, 'the page did not load its settings');
     Dialog.SettingsPages.ActivePage := Dialog.TestsPage;
     CheckView(Dialog, 'tests' + Suffix);

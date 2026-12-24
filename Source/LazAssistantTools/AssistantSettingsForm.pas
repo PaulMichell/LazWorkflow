@@ -23,7 +23,7 @@ Uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls, Menus,
   ButtonPanel, ComCtrls, Spin, Grids, AssistantConnections, AssistantCodexSettings, AssistantSettingsPages,
   AssistantOpenRouter,
-  SpellCheckerSettingsFrame, SpeechSettingsFrame, AssistantTestSettingsFrame;
+  SpellCheckerSettingsFrame, AssistantTestSettingsFrame;
 
 Type
   TAssistantSettingsForm = Class(TForm)
@@ -189,7 +189,6 @@ Type
     SpellingPage: TTabSheet;
     GlobalSpellSettings: TSpellCheckerSettingsFrame;
     SpeechPage: TTabSheet;
-    GlobalSpeechSettings: TSpeechSettingsFrame;
     TestsPage: TTabSheet;
     ProjectTestSettings: TAssistantTestSettingsFrame;
     ButtonPanel: TButtonPanel;
@@ -255,6 +254,10 @@ Type
     FOpenRouterCatalogue: TOpenRouterModelArray;
     FOpenRouterModelId: String;
     FOpenRouterCatalogueJson: String;
+    SpeechFrame: TCustomFrame; { Nil without the speech package. Owned by the dialog, but not streamed. }
+    Procedure AddSpeechSettings;
+    Procedure LoadSpeechSettings;
+    Procedure SaveSpeechSettings;
     Procedure EnsureStaticChoices;
     Procedure UpdateCompactAvailability;
     Function SettingsProjectRoot: String;
@@ -318,7 +321,7 @@ Implementation
 {$R *.lfm}
 
 Uses
-  AssistantWorkTarget, AssistantConfig, AssistantService, GrokOAuth, AssistantSkills, AssistantHttps, WorkflowLog,
+  AssistantWorkTarget, AssistantConfig, AssistantService, GrokOAuth, AssistantSkills, AssistantHttps, WorkflowLog, MemoDictation,
   AssistantConversation, ProjectAssistantForm, AssistantXaiProvider, AssistantCompatibleClient, AssistantClaudeClient, AssistantClaudeStream,
   AssistantUsage, AssistantAccountUsage, AssistantAccountWorker,
   AssistantGrokSettings, AssistantClaudeSettings, AssistantCompatibleSettings, AssistantOpenRouterSettings,
@@ -555,6 +558,35 @@ Begin
     ImageModelLabel.Caption := 'This connection cannot draw.';
 End;
 
+{ The page is streamed, so its place is fixed. Its frame comes from the speech package, when that is installed. }
+Procedure TAssistantSettingsForm.AddSpeechSettings;
+Begin
+  SpeechFrame := CreateDictationSettings(Self);
+  SpeechPage.TabVisible := Assigned(SpeechFrame);
+  If Not Assigned(SpeechFrame) Then
+    Exit;
+  SpeechFrame.BorderSpacing.Around := Scale96ToForm(8);
+  SpeechFrame.Align := alClient;
+  SpeechFrame.Parent := SpeechPage;
+End;
+
+Procedure TAssistantSettingsForm.LoadSpeechSettings;
+Var
+  SpeechSettings: IDictationSettings;
+Begin
+  If Supports(SpeechFrame, IDictationSettings, SpeechSettings) Then
+    SpeechSettings.LoadFromConfig;
+End;
+
+Procedure TAssistantSettingsForm.SaveSpeechSettings;
+Var
+  SpeechSettings: IDictationSettings;
+  ErrorText: String;
+Begin
+  If Supports(SpeechFrame, IDictationSettings, SpeechSettings) And Not SpeechSettings.SaveToConfig(ErrorText) Then
+    WorkflowLogger.Error('AssistantSettings', 'Speech options were not saved. ' + ErrorText);
+End;
+
 Procedure TAssistantSettingsForm.FormCreate(Sender: TObject);
 Var
   I, Selected: Integer;
@@ -581,7 +613,8 @@ Begin
   Else
     ProjectTestSettings.Load('', '');
   GlobalSpellSettings.LoadFromConfig;
-  GlobalSpeechSettings.LoadFromConfig;
+  AddSpeechSettings;
+  LoadSpeechSettings;
   RefreshConnections;
   If Connections.Count > 0 Then
     Begin
@@ -2228,7 +2261,7 @@ Begin
   RefreshAuthStatus;
   PopulateModels(False);
   GlobalSpellSettings.LoadFromConfig;
-  GlobalSpeechSettings.LoadFromConfig;
+  LoadSpeechSettings;
   If ConnectionsList.ItemIndex >= 0 Then
     ConnectionChanged(Nil)
   Else
@@ -2238,7 +2271,6 @@ End;
 Procedure TAssistantSettingsForm.SaveToConfig;
 Var
   Item: TAssistantConnection;
-  ErrorText: String;
 Begin
   If Not Assigned(AssistantChatConfig) Then
     Exit;
@@ -2274,8 +2306,7 @@ Begin
   { A changed Claude executable or sign-in is checked again on its next turn. }
   ForgetClaudeAccounts;
   GlobalSpellSettings.SaveToConfig;
-  If Not GlobalSpeechSettings.SaveToConfig(ErrorText) Then
-    WorkflowLogger.Error('AssistantSettings', 'Speech options were not saved. ' + ErrorText);
+  SaveSpeechSettings;
   ProjectTestSettings.Save;
 End;
 
@@ -2535,6 +2566,5 @@ Initialization
 RegisterClass(TAssistantTestSettingsFrame);
 RegisterClass(TCodexConnectionFrame);
 RegisterClass(TSpellCheckerSettingsFrame);
-RegisterClass(TSpeechSettingsFrame);
 
 End.
