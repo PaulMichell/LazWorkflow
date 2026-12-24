@@ -287,7 +287,7 @@ Status: complete
 Done when `DictationAbsentTest` proves that both windows open with the Dictate button and status hidden, leave no gap in the button row, and still send, commit, hide and close; and when `SpeechMemoControllerTest`, `DictationFormsTest` and `PluginFormLifetimeTest` still pass.
 
 ### 6.2 Make the Speech settings page optional
-Status: in progress
+Status: complete
 
 - Let `MemoDictation` also register the settings frame class. Describe what the dialog needs, `LoadFromConfig` and `SaveToConfig`, as an interface that `TSpeechSettingsFrame` implements. Do not add an ancestor frame: the designer would then need that class to open the form.
 - Keep the empty `SpeechPage` tab in `AssistantSettingsForm.lfm`, so that its place in the page order is fixed, and remove the inline `GlobalSpeechSettings` frame from it.
@@ -299,7 +299,7 @@ Status: in progress
 Done when both tests pass, `SpeechSettingsFrameTest` still passes, and no unit in `LazAssistantTools` or `LazRepositoryTools` names a `Speech*` unit.
 
 ### 6.3 Stop `LazWorkflowCommon` from using the speech units
-Status: not started
+Status: in progress
 
 - Remove `SpeechSettingsFrame` and `SpeechMemoController` from `RegLazWorkflowCommon`, including the `RegisterNoIcon` entry and the comment above the uses clause. Keep `MemoDictation`.
 - Check that nothing else in `Source/LazWorkflowCommon` uses a `Speech*` unit, apart from the three units that 6.4 moves.
