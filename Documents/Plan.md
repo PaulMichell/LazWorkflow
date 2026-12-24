@@ -308,9 +308,9 @@ Status: complete
 Done when `--package-check` passes and the three speech units are used only by each other and by tests.
 
 ### 6.4 Move the speech units into the `LazWorkflowSpeech` package
-Status: blocked
+Status: complete
 
-User action: after 6.3, open `LazWorkflowCommon.lpk` in Lazarus and make the changes below. Save the package without rebuilding the IDE. Then set 6.4 and 6.5 to `not started` together.
+The user made these changes to `LazWorkflowCommon.lpk` in Lazarus on 24 December 2026, and the saved file was checked against the list:
 
 1. Remove `SpeechConfig.pas`, `SpeechSettingsFrame.pas`, `SpeechSettingsFrame.lfm`, and `SpeechMemoController.pas` if it was added. Remove them from the package only, not from the disk.
 2. Remove `SpeechInput` from the required packages.
@@ -328,9 +328,7 @@ Then, in Build mode:
 Done when `--package-check` builds every package, including the new one, and the speech tests pass from the new folder.
 
 ### 6.5 Prove that LazWorkflow installs without speech
-Status: blocked
-
-User action: set this to `not started` together with 6.4.
+Status: in progress
 
 - In `Tests/RunAssistantTests.pas`, remove `SpeechInput` from the `Restricted` lists for the common, repository and assistant packages, `AssistantMonitorAbsent`, `RepositoryOnlyInstall`, `AssistantOnlyInstall` and `IndependentInstallTest`. Also remove it from the package links in `RunMonitorPackage`, and correct the array bound. Each build then fails if a speech unit is still needed.
 - Add a `Restricted` build of `LazWorkflowSpeech` with only the folders it is allowed to use.
