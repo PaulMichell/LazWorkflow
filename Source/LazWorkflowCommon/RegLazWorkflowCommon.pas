@@ -16,8 +16,9 @@ Procedure Register;
 
 Implementation
 
+{ SpeechMemoController is used only so that the package compiles it for the packages that need it. }
 Uses
-  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, SpeechSettingsFrame, WorkflowLog;
+  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, SpeechSettingsFrame, SpeechMemoController, WorkflowLog;
 
 Procedure Register;
 Begin
