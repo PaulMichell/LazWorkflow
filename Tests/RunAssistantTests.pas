@@ -35,8 +35,8 @@ Uses
   Classes, SysUtils, Process;
 
 Const
-  CoreTestNames: Array[0..72] Of String = (
-    'SpeechEngineTest', 'SpeechDictationTest', 'SpeechSessionTest', 'SpeechCaptureTest',
+  CoreTestNames: Array[0..73] Of String = (
+    'SpeechEngineTest', 'SpeechDictationTest', 'SpeechSessionTest', 'SpeechCaptureTest', 'SpeechEngineVoskTest',
     'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
     'AssistantCompatibleClientTest',
     'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest', 'AssistantToolGatewayTest',

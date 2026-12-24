@@ -43,7 +43,7 @@ the model the same view of the project that you have:
 | **LazAssistantMonitor** | A remote monitor. Follow and steer a running assistant turn from your phone over the local network. |
 | **LazStyledText** | Styled edit, memo and virtual-list controls with a compact Markdown loader. You can use these in your own applications. |
 | **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
-| **SpeechInput** | Foundation for on-device speech input: the recognition engine interface and registry. No engine is included yet. No IDE dependency. |
+| **SpeechInput** | Foundation for on-device speech input: microphone capture and a Vosk engine. The Vosk and PortAudio libraries and a speech model are not included, and no window uses it yet. No IDE dependency. |
 | **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
 
 ### Project Assistant
