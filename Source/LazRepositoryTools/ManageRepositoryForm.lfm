@@ -608,13 +608,35 @@ object ManageRepositoryForm: TManageRepositoryForm
               ShowHint = True
               TabOrder = 1
             end
-            object PushCheckBox: TCheckBox
+            object DictateButton: TButton
               Left = 180
+              Height = 28
+              Top = 4
+              Width = 124
+              Action = DictateAction
+              ParentShowHint = False
+              ShowHint = True
+              TabOrder = 2
+            end
+            object PushCheckBox: TCheckBox
+              Left = 308
               Height = 28
               Top = 4
               Width = 203
               Caption = 'Push after successful commit'
-              TabOrder = 2
+              TabOrder = 3
+            end
+            object DictationStatusLabel: TLabel
+              Left = 519
+              Height = 28
+              Top = 4
+              Width = 1
+              BorderSpacing.Left = 8
+              Layout = tlCenter
+              ParentColor = False
+              ParentShowHint = False
+              ShowHint = True
+              Visible = False
             end
           end
         end
@@ -812,6 +834,11 @@ object ManageRepositoryForm: TManageRepositoryForm
     object SettingsAction: TAction
       Caption = 'Settings…'
       OnExecute = SettingsActionExecute
+    end
+    object DictateAction: TAction
+      Caption = 'Dictate'
+      Hint = 'Speak instead of typing. Recognition is on this computer only.'
+      OnExecute = DictateActionExecute
     end
     object StageAllAction: TAction
       Caption = 'Stage All'

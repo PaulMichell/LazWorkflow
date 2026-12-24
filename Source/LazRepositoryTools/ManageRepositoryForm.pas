@@ -16,7 +16,8 @@ Interface
 
 Uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  ComCtrls, Menus, ActnList, Clipbrd, LCLIntf, LCLType, SynEdit, SrcEditorIntf, SpellMemo, WorkflowEvents, StatusFooterFrame,
+  ComCtrls, Menus, ActnList, Clipbrd, LCLIntf, LCLType, SynEdit, SrcEditorIntf, SpellMemo, SpeechMemoController, WorkflowEvents,
+  StatusFooterFrame,
   GitGraphModel, GitDiffView, GitJobRunner, GitService, GitHistoryIndex, ManageRepositoryHistory,
   ManageRepositoryChanges, ManageRepositoryFiles;
 
@@ -103,6 +104,9 @@ Type
     CommitActionsPanel: TPanel;
     SuggestButton: TButton;
     CommitButton: TButton;
+    DictateAction: TAction;
+    DictateButton: TButton;
+    DictationStatusLabel: TLabel;
     PushCheckBox: TCheckBox;
     CommitSplitter: TSplitter;
     StagedPanel: TPanel;
@@ -165,6 +169,7 @@ Type
     Procedure IgnoredFilesActionExecute(Sender: TObject);
     Procedure SuggestMessageActionExecute(Sender: TObject);
     Procedure CommitActionExecute(Sender: TObject);
+    Procedure DictateActionExecute(Sender: TObject);
     Procedure ShowCommitActionExecute(Sender: TObject);
     Procedure CopyShaActionExecute(Sender: TObject);
     Procedure CheckoutActionExecute(Sender: TObject);
@@ -251,6 +256,8 @@ Type
     OpenScrollPath: String;
     OpenScrollTop: Integer;
     OpenScrollLeft: Integer;
+    Dictation: TSpeechMemoController; { Created without an owner and freed in Destroy, so it is never streamed. }
+    Procedure DictationStateChanged(Sender: TObject);
     Procedure DetailTimerTimer(Sender: TObject);
     Procedure AutoRefreshTimerTimer(Sender: TObject);
     Function GitDirStampChanged: Boolean;
@@ -309,6 +316,8 @@ Type
     Function PreviewEditPath(Out RelativePath, FullPath: String): Boolean;
     Procedure PreviewEditScroll(Editor: TSynEdit; Out TopLine, LeftChar: Integer);
     Procedure DiffEditFile(Sender: TObject);
+  Protected
+    Procedure VisibleChanged; Override;
   Public
     Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
@@ -422,6 +431,8 @@ End;
 Destructor TManageRepositoryForm.Destroy;
 Begin
   Destroying;
+  { While the message and the button still exist. }
+  FreeAndNil(Dictation);
   Application.RemoveAsyncCalls(Self);
   If Assigned(WorkflowEventBus) Then WorkflowEventBus.RemoveListener(Self);
   If Assigned(DiffView) Then DiffView.OnEditFile := Nil;
@@ -565,6 +576,33 @@ Begin
   If Assigned(MessageLabel) Then
     MessageLabel.Caption := 'Commit message';
   MessageEditor.Rescan;
+  Dictation := TSpeechMemoController.Create(Nil);
+  Dictation.Memo := MessageEditor;
+  Dictation.OnStateChanged := @DictationStateChanged;
+  DictationStateChanged(Nil);
+End;
+
+Procedure TManageRepositoryForm.DictationStateChanged(Sender: TObject);
+Begin
+  ShowDictationState(Dictation, DictateAction, DictationStatusLabel);
+End;
+
+Procedure TManageRepositoryForm.DictateActionExecute(Sender: TObject);
+Begin
+  If Not Assigned(Dictation) Then
+    Exit;
+  Dictation.Toggle;
+  { The next key goes to the message, not to the button. }
+  If Visible And MessageEditor.CanFocus Then
+    MessageEditor.SetFocus;
+End;
+
+Procedure TManageRepositoryForm.VisibleChanged;
+Begin
+  Inherited VisibleChanged;
+  { Closing the window may only hide it. The microphone must not stay on behind it. }
+  If (Not Visible) And Assigned(Dictation) Then
+    Dictation.StopAndKeep;
 End;
 
 Procedure TManageRepositoryForm.FormDestroy(Sender: TObject);
@@ -2860,6 +2898,9 @@ Var
 Begin
   If FRepoPath = '' Then
     Exit;
+  { What is shown is what is committed. }
+  If Assigned(Dictation) Then
+    Dictation.StopAndKeep;
   Msg := '';
   If Assigned(MessageEditor) Then
     Msg := Trim(MessageEditor.Text);

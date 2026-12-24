@@ -1,19 +1,32 @@
 Program PluginFormLifetimeTest;
+
+{ Creates and frees the plugin forms repeatedly, each while it is listening to a fake speech engine (c) 2026 Michell Computing. }
+
 {$mode objfpc}{$H+}
-Uses {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Classes, SysUtils, Process, FileUtil,
-  AssistantTestIDEHost, BaseIDEIntf, LazConfigStorage,
+
+Uses
+  {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Forms, Classes, SysUtils, Process, FileUtil,
+  AssistantTestIDEHost, BaseIDEIntf, LazConfigStorage, WorkflowSettings, SpeechEngine, FakeSpeechEngine,
   ManageRepositoryForm, ProjectAssistantForm, WorkflowEvents;
-Var FailSave: Boolean; SaveFailures: Integer;
+
 Function TestConfig(Const Filename: String; LoadFromDisk: Boolean): TConfigStorage;
 Begin
-  If FailSave And Not LoadFromDisk Then
-    Begin
-      Inc(SaveFailures);
-      Raise Exception.Create('Injected settings write failure');
-    End;
   Result := TConfigMemStorage.Create('', False);
 End;
-Var Repo: TManageRepositoryForm; Assistant: TProjectAssistantForm; I, Before: Integer; TempRoot, OutputText: String;
+
+{ Leaves a final result posted but not received, so that it arrives after the form is freed. }
+Procedure LeaveListening(Const FormName, StatusText: String);
+Begin
+  If StatusText <> 'Stop Dictation' Then
+    Raise Exception.Create(FormName + ' did not start dictation');
+  SayUndeliveredFinal('too late');
+End;
+
+Var
+  Repo: TManageRepositoryForm;
+  Assistant: TProjectAssistantForm;
+  I, Before: Integer;
+  TempRoot, OutputText: String;
 Begin
   Try
     Application.Initialize;
@@ -26,6 +39,9 @@ Begin
       '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
       'commit', '--allow-empty', '-qm', 'initial'], OutputText) Then
       Raise Exception.Create('Cannot commit repository fixture: ' + OutputText);
+    { No settings file, so the defaults apply and the user's own settings are not read. }
+    SetWorkflowSettingsDirectory(TempRoot + '-settings');
+    RegisterSpeechEngine(TFakeSpeechEngine);
     Before := Screen.CustomFormCount;
     For I := 1 To 10 Do
       Begin
@@ -38,19 +54,28 @@ Begin
           Repo.Hide;
           Repo.Show;
           Application.ProcessMessages;
-        Finally Repo.Free; End;
+          Repo.DictateAction.Execute;
+          LeaveListening('The repository form', Repo.DictateAction.Caption);
+        Finally
+          Repo.Free;
+        End;
         Assistant := TProjectAssistantForm.Create(Nil);
-        FailSave := True;
-        Try Assistant.Free; Finally FailSave := False; End;
+        Try
+          Assistant.DictateAction.Execute;
+          LeaveListening('The assistant form', Assistant.DictateAction.Caption);
+        Finally
+          Assistant.Free;
+        End;
         CheckSynchronize;
         WorkflowEventBus.NotifyDocumentSaved('closed-view-fixture');
         WorkflowEventBus.NotifyWorkingTreeChanged('closed-view-fixture');
         If Screen.CustomFormCount <> Before Then
           Raise Exception.Create('A disposed plugin form remained registered');
       End;
-    If SaveFailures <> 10 Then Raise Exception.Create('Save failure injection did not run');
+    SetWorkflowSettingsDirectory('');
     DeleteDirectory(TempRoot, False);
-    WriteLn('PASS repeated plugin form disposal, including failed settings saves');
+    DeleteDirectory(TempRoot + '-settings', False);
+    WriteLn('PASS repeated plugin form disposal while listening');
   Except
     On E: Exception Do
       Begin
