@@ -60,6 +60,10 @@ Type
 /// The folder to give to Vosk: the chosen folder, or the only model inside it. The speech folder is used when none is chosen.
 Function FindVoskModel(Const ModelFolder, SpeechFolder: String; Out FoundFolder, Reason: String): Boolean;
 
+/// One when the folder itself is a model, otherwise the number of models inside it. They need not be complete. LastFound ends with a
+/// path delimiter, and is empty when there are none.
+Function CountVoskModels(Const Folder: String; Out LastFound: String): Integer;
+
 /// Reads one text field of a Vosk result. False when it is not a JSON object with that field as text.
 Function ParseVoskText(Const ResultText, FieldName: String; Out SpokenText: String): Boolean;
 
@@ -144,10 +148,36 @@ Begin
       Lacks(GraphFolder + 'Gr.fst');
 End;
 
+Function CountVoskModels(Const Folder: String; Out LastFound: String): Integer;
+Var
+  Parent: String;
+  Search: TSearchRec;
+Begin
+  Result := 0;
+  LastFound := '';
+  Parent := IncludeTrailingPathDelimiter(Folder);
+  If IsModel(Parent) Then
+    Begin
+      LastFound := Parent;
+      Result := 1;
+    End
+  Else If FindFirst(Parent + AllFilesMask, faDirectory, Search) = 0 Then
+    Try
+      Repeat
+        If (Search.Name <> '.') And (Search.Name <> '..') And IsModel(Parent + Search.Name + PathDelim) Then
+          Begin
+            Inc(Result);
+            LastFound := Parent + Search.Name + PathDelim;
+          End;
+      Until FindNext(Search) <> 0;
+    Finally
+      FindClose(Search);
+    End;
+End;
+
 Function FindVoskModel(Const ModelFolder, SpeechFolder: String; Out FoundFolder, Reason: String): Boolean;
 Var
   Folder, Candidate, MissingFile: String;
-  Search: TSearchRec;
   ModelCount: Integer;
 Begin
   Result := False;
@@ -167,28 +197,15 @@ Begin
       Reason := 'The speech model folder was not found: ' + Folder + '. Install a Vosk model there, or choose another folder in Settings.';
       Exit;
     End;
-  Candidate := Folder;
-  If Not IsModel(Folder) Then
+  ModelCount := CountVoskModels(Folder, Candidate);
+  If ModelCount > 1 Then
     Begin
-      ModelCount := 0;
-      If FindFirst(Folder + AllFilesMask, faDirectory, Search) = 0 Then
-        Try
-          Repeat
-            If (Search.Name <> '.') And (Search.Name <> '..') And IsModel(Folder + Search.Name + PathDelim) Then
-              Begin
-                Inc(ModelCount);
-                Candidate := Folder + Search.Name + PathDelim;
-              End;
-          Until FindNext(Search) <> 0;
-        Finally
-          FindClose(Search);
-        End;
-      If ModelCount > 1 Then
-        Begin
-          Reason := 'There are several speech models in ' + Folder + '. Choose the folder of one of them in Settings.';
-          Exit;
-        End;
+      Reason := 'There are several speech models in ' + Folder + '. Choose the folder of one of them in Settings.';
+      Exit;
     End;
+  { Without a model, the reason names the first file that is missing from the folder itself. }
+  If ModelCount = 0 Then
+    Candidate := Folder;
   MissingFile := MissingModelFile(Candidate);
   Result := MissingFile = '';
   If Result Then
