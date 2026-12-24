@@ -49,6 +49,7 @@ Decided on 24 December 2026. Section 6 carries it out, before any Windows or mac
 ### Privacy and safety
 
 - Recognition is on the device only. An engine that would need an online service reports that it is unavailable.
+- The network is used only to install Vosk and a model, and only after the user has agreed to that download.
 - Audio is never written to disk. Recognised text is never logged.
 - A missing library, model or microphone must not stop the IDE from loading. No speech library is linked at compile time.
 - Loading and recognition do not run on the IDE thread. Stopping does not block it.
@@ -71,6 +72,7 @@ The locations are those after section 6. Until 6.4, `SpeechConfig`, `SpeechSetti
 | `MemoDictation` | `Source/LazWorkflowCommon` | Abstract dictation controller, its registration, and the shared button and status text |
 | `SpeechConfig`, `SpeechSettingsFrame` | `Source/LazWorkflowSpeech` | Saved options and their settings page |
 | `SpeechMemoController` | `Source/LazWorkflowSpeech` | Connects one session to one `TSpellMemo` |
+| `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs Vosk and a model when the user asks (6.7) |
 | `RegLazWorkflowSpeech` | `Source/LazWorkflowSpeech` | Designer registration for the optional package |
 
 All code follows `Documents/free-pascal-engineer.md`. Each item ends with a commit that compiles by itself.
@@ -357,6 +359,51 @@ User action: after 6.5, make both checks below and record the result here.
 - With speech: install `SpeechInput` and `LazWorkflowSpeech` and rebuild. The Dictate buttons and the Speech page appear, and the options saved earlier are still there.
 - Dictate briefly in each window, to confirm that the move did not change what was accepted in 5.2.
 
+### 6.7 Add a safe installer for Vosk and its model
+Status: not started
+
+Requested by the user on 24 December 2026. A new user now has to download two archives and put the files in the right places by hand. This item adds the code that does it, and 6.8 adds the button.
+
+- Add `Source/LazWorkflowSpeech/SpeechInstaller.pas`, with no LCL. It holds a table with one row for each download: platform and processor, engine library or model, web address, size, SHA-256, licence, and the files to keep.
+- Start with the two tested Linux x86-64 downloads in 3.1: Vosk 0.3.45 and `vosk-model-small-en-us-0.15`. Take their addresses and SHA-256 values from there, and state in the table that we computed those values. A platform without a row reports that automatic installation is not available there. Section 7 adds rows after testing.
+- Install into `DefaultSpeechFolder`: `libvosk.so` directly in it, and the model in its own subfolder. Install only what is missing. Never replace a library or a model, and add no second model, because `FindVoskModel` would then report several.
+- Work on a worker thread with progress and cancel. Use `TFPHTTPClient` with `opensslsockets` and follow redirects to HTTPS addresses only. Do not use `AssistantHttps`: it belongs to `LazAssistantTools`, which this package must not require. Report missing OpenSSL as a plain reason.
+- Download to a temporary folder inside the speech folder, so that the last step is a rename on the same disk. Stop if a download is larger than expected, and check its SHA-256 before opening it.
+- Unpack with `TUnZipper`. Refuse an archive entry with an absolute path or `..`. Move files into place only when that download is complete, and remove the temporary folder after success, failure or cancel.
+- Install nothing by running another program, and never ask for an administrator password.
+- Add the non-GUI test `SpeechInstallerTest` and register it. It uses small local archives through a replaceable download routine, so it needs no network. Cover success, wrong hash, oversized download, unsafe entry, cancel, download failure, a library or model that is already there, and an unsupported platform.
+
+Done when `SpeechInstallerTest` passes, also under `--heaptrc`, and every failure leaves the speech folder as it was.
+
+### 6.8 Add the Install button to the Speech page
+Status: not started
+
+- Add an `InstallAction` and an **Install Vosk…** button beside *Test* in `SpeechSettingsFrame.lfm`. While it runs, the button becomes *Cancel* and the status text shows progress.
+- Ask before any download. The question names each file, its web address, size and licence, and the destination folder. Cancel is the default answer.
+- Disable the button when nothing is missing, when the platform has no download, or when an engine other than Vosk is chosen. Give the reason in its hint.
+- Leave the saved paths alone. A library or model path that the user has set means that part is not offered.
+- PortAudio cannot be installed this way. If it is missing, show the command for Debian and Ubuntu, `sudo apt install libportaudio2`, with a *Copy* button. On other systems, say that PortAudio is needed from the system's package manager.
+- When the installation finishes, run the existing *Test* automatically. It must work without restarting the IDE, so check that an earlier failed library search is not remembered.
+- Closing Settings cancels the installation without waiting for the network, in the way that the frame already retires its checks.
+- Extend `SpeechSettingsFrameTest` for the question, refusal, progress, cancel, closing while it runs, each disabled state and the PortAudio advice. Use the replaceable download routine from 6.7.
+- Update the dictation steps in `README.md`: the button first, and the manual steps as the alternative. Say there that `libvosk.so` goes directly in the `speech` folder.
+- Compare a screenshot of the page with the current one, and check that no text is cut off.
+
+Done when `SpeechSettingsFrameTest`, `AssistantSettingsLayoutTest`, `DictationAbsentTest` and `--package-check` pass, and no test uses the network.
+
+### 6.9 Try the installer in the running IDE
+Status: blocked
+
+User action: after 6.8, do these steps on the Linux machine and record the result here.
+
+1. In Lazarus, open `Packages/LazWorkflowSpeech.lpk`, add `Source/LazWorkflowSpeech/SpeechInstaller.pas`, and save it. The project tools cannot edit an existing `.lpk`.
+2. Rebuild the IDE. Close it and rename `~/.lazarus/speech` to `speech-old`, so that there is nothing installed.
+3. Open the Speech page, choose *Install Vosk…*, and cancel part way. The `speech` folder should hold no partial files.
+4. Install again and let it finish. *Test* should pass without restarting the IDE. Then dictate a sentence.
+5. Delete `speech-old` when satisfied.
+
+Done when the installation and dictation work, and the changed `.lpk` is committed.
+
 ## 7. Vosk on Windows and macOS
 
 These items use the engine from section 3 and the package layout from section 6. They stay blocked so that Run Plan on Linux does not attempt work that needs another machine.
@@ -364,7 +411,7 @@ These items use the engine from section 3 and the package layout from section 6.
 ### 7.1 Run Vosk on Windows
 Status: blocked
 
-User action: after 6.6, set this to `not started` and run it on the Windows machine.
+User action: after 6.9, set this to `not started` and run it on the Windows machine.
 
 - Find the current Win64 Vosk release. Record its version and DLL names here. Keep the compiler runtime DLLs supplied with it in the same folder as `libvosk.dll`.
 - Find a 64-bit PortAudio DLL with a known source, or build one. Record its source and licence. Do not download or install anything without the user's approval.
@@ -372,13 +419,14 @@ User action: after 6.6, set this to `not started` and run it on the Windows mach
 - Check that Windows microphone privacy settings produce a clear failure. If blocked access gives only silence, show a "no sound received" message.
 - Build tests as described in `CLAUDE.md`, because the runner does not work on Windows yet.
 - Compile the packages with and without `SpeechInput` and `LazWorkflowSpeech`.
+- Add the tested Vosk download to the table in `SpeechInstaller`, including its runtime DLLs. Add PortAudio only if a trusted download was found.
 
 Done when the Win64 packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the Windows IDE.
 
 ### 7.2 Add macOS microphone permission
 Status: blocked
 
-User action: after 6.6, on a Mac, confirm who will maintain the Lazarus application bundle's `Info.plist`, then set this to `not started`.
+User action: after 6.9, on a Mac, confirm who will maintain the Lazarus application bundle's `Info.plist`, then set this to `not started`.
 
 - Microphone access needs `NSMicrophoneUsageDescription` in the bundle of the running program, which is Lazarus. macOS can terminate a program that asks without it. Vosk does not need the speech recognition key.
 - Complete `SpeechPermission.pas`: before PortAudio opens a device, read the key from the main bundle. If it is missing, report dictation as unavailable and do not open the microphone.
@@ -397,6 +445,7 @@ User action: set this to `not started` on the Mac after 7.2 is complete.
 - Find a PortAudio library for the same processor type and record its source.
 - Check whether macOS blocks a downloaded library because of quarantine or signing. Document the user's steps; do not remove protection automatically.
 - Compile the packages with and without `SpeechInput` and `LazWorkflowSpeech`.
+- If macOS accepts the downloaded library, add it to the table in `SpeechInstaller`. Otherwise leave automatic installation unavailable there.
 
 Done when the packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the macOS IDE.
 
