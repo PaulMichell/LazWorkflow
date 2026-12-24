@@ -118,10 +118,32 @@ Done when tests cover start and stop 100 times, destroy while loading, destroy w
 Written once for all platforms and tested on Linux. Windows and macOS differences stay inside `SpeechLibrary` and `SpeechPermission`.
 
 ### 3.1 Confirm PortAudio, Vosk and an English model
-Status: not started
+Status: blocked
+
+User action: approve the two downloads under "Proposed downloads" below, or fetch them yourself into `~/.lazarus/speech/`. Then set this to `in progress` and run the item again to confirm the files and record them. PortAudio needs nothing.
+
+Found on the Linux machine (Debian 13, x86-64) on 2026-12-24, searching `/usr`, `/opt` and the home folder:
+
+| Part | State | Details |
+|------|-------|---------|
+| PortAudio | Installed | `/usr/lib/x86_64-linux-gnu/libportaudio.so.2`, x86-64, Debian package `libportaudio2` 19.6.0-1.2+b3, MIT-style licence. The headers (`portaudio19-dev`) are also installed. |
+| Vosk | Missing | No `libvosk.so`. The configured Debian sources offer no `libvosk` or `vosk` package. |
+| Model | Missing | No unpacked model (no `final.mdl`). |
+
+Proposed downloads, neither of which has been fetched:
+
+| File | Download size | Licence |
+|------|------|---------|
+| `https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip` | 7,185,065 bytes | Apache 2.0 |
+| `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip` | 41,205,931 bytes | Apache 2.0 |
+
+- Use Vosk 0.3.45. The newest release, 0.3.50, has source code only. A `vosk-win64-0.3.45.zip` is also published, for 6.1.
+- `https://alphacephei.com/vosk/models` lists US English and Indian English models, and no British English model. The settings text in 4.1 must say that Vosk recognises US English, even though the default language there is `en-GB`, and that spellings may be American.
+- The small model is the one its authors recommend for desktop use, at about 300 MB of memory. `vosk-model-en-us-0.22-lgraph` (128 MB, Apache 2.0) has a lower published error rate, 7.82 against 9.85 on LibriSpeech, and is the next one to try if accuracy is poor. The `daanzu` dictation models are AGPL, so they are not proposed.
+
+Original instructions:
 
 - Check for `libportaudio.so.2`, `libvosk.so` and an unpacked model on the Linux machine. Record versions, model name, size and licence here.
-- The review could not read `/usr`, so none of these is confirmed as installed.
 - Check which English models Vosk currently offers. Do not assume a British English model exists. If only US English is available, say so in the settings text.
 - Do not download or install anything without the user's approval. If something is missing, set this item to `blocked` with a `User action:` line. Items 3.2 and 3.3 can still be written and tested for the missing-library case.
 
