@@ -273,7 +273,7 @@ Accepted by the user on 24 December 2026, after trying dictation in the running 
 The aim is that someone who updates LazWorkflow and does nothing else gets no new package, button or settings page. The speech engine, capture and session units do not change. Work in this order, because the project tools cannot edit an existing `.lpk` and every commit must compile.
 
 ### 6.1 Add the connection point and move both windows onto it
-Status: in progress
+Status: complete
 
 - Add `Source/LazWorkflowCommon/MemoDictation.pas`. It declares an abstract `TMemoDictation` component with what the windows already use: `Memo`, `Toggle`, `StopAndKeep`, `Listening`, `StatusText` and `OnStateChanged`. It uses no `Speech*` unit.
 - Add one registration procedure for the controller class, and one function that creates a controller or returns `Nil` when no class is registered.
@@ -287,7 +287,7 @@ Status: in progress
 Done when `DictationAbsentTest` proves that both windows open with the Dictate button and status hidden, leave no gap in the button row, and still send, commit, hide and close; and when `SpeechMemoControllerTest`, `DictationFormsTest` and `PluginFormLifetimeTest` still pass.
 
 ### 6.2 Make the Speech settings page optional
-Status: not started
+Status: in progress
 
 - Let `MemoDictation` also register the settings frame class. Describe what the dialog needs, `LoadFromConfig` and `SaveToConfig`, as an interface that `TSpeechSettingsFrame` implements. Do not add an ancestor frame: the designer would then need that class to open the form.
 - Keep the empty `SpeechPage` tab in `AssistantSettingsForm.lfm`, so that its place in the page order is fixed, and remove the inline `GlobalSpeechSettings` frame from it.
