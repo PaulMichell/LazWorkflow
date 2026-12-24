@@ -191,7 +191,7 @@ Status: complete
 Done when settings survive a save and reload, other sections of `LazWorkflow.json` are unchanged, and `AssistantSettingsLayoutTest` covers the new tab.
 
 ### 4.2 Add `SpeechMemoController`
-Status: not started
+Status: complete
 
 - Connect `SpeechSession`, `SpeechDictation` and the memo's provisional span. The controller is owned by the form but created with `Create(Nil)` and freed explicitly, so the designer never streams it.
 - Provide `Toggle`, `StopAndKeep`, `Listening`, `StatusText` and `OnStateChanged`.
@@ -202,7 +202,7 @@ Status: not started
 Done when a GUI test with a fake engine covers partial, final, several segments, typing during dictation, host replacement, memo destruction and switching memos.
 
 ### 4.3 Add dictation to the assistant prompt
-Status: not started
+Status: complete
 
 - Add `DictateAction` to the existing `ActionList` and a `DictateButton` after `StopButton` in `BottomBar`, both in the `.lfm`. The on-screen order becomes Send, Stop, Dictate, New.
 - The caption is "Dictate" when idle and "Stop Dictation" while listening. Do not rely on colour alone to show that the microphone is on.
@@ -215,7 +215,7 @@ Status: not started
 Done when `PluginFormLifetimeTest` closes the form while a fake engine is listening, and a test proves that Send uses the visible text and ignores a late final.
 
 ### 4.4 Add dictation to the commit message
-Status: not started
+Status: complete
 
 - Add the same action and button beside `MessageEditor` in `ManageRepositoryForm`, using `SpeechMemoController`.
 - Stop and keep the text before a commit reads the message. A suggested message, a cleared message or an amended message ends dictation.
