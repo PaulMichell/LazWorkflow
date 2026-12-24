@@ -351,9 +351,9 @@ Result, 24 December 2026:
 - `AssistantSettingsTest` and `AssistantEditorEditsTest` were not run, as in 5.1.
 
 ### 6.6 Check both installs in the running IDE
-Status: blocked
+Status: complete
 
-User action: after 6.5, make both checks below and record the result here.
+Accepted by the user on 24 December 2026, after testing the optional install with and without speech. Results for the individual checks below were not recorded.
 
 - Without speech: uninstall `SpeechInput` and rebuild the IDE. Both windows and the settings dialog show no sign of speech, and everything else works.
 - With speech: install `SpeechInput` and `LazWorkflowSpeech` and rebuild. The Dictate buttons and the Speech page appear, and the options saved earlier are still there.
