@@ -328,7 +328,7 @@ Then, in Build mode:
 Done when `--package-check` builds every package, including the new one, and the speech tests pass from the new folder.
 
 ### 6.5 Prove that LazWorkflow installs without speech
-Status: in progress
+Status: complete
 
 - In `Tests/RunAssistantTests.pas`, remove `SpeechInput` from the `Restricted` lists for the common, repository and assistant packages, `AssistantMonitorAbsent`, `RepositoryOnlyInstall`, `AssistantOnlyInstall` and `IndependentInstallTest`. Also remove it from the package links in `RunMonitorPackage`, and correct the array bound. Each build then fails if a speech unit is still needed.
 - Add a `Restricted` build of `LazWorkflowSpeech` with only the folders it is allowed to use.
@@ -338,6 +338,15 @@ Status: in progress
 - Repeat the checks in 5.1 and compare them with the failures recorded there.
 
 Done when `--independent` and `--package-check` pass apart from failures recorded in 5.1, and the full speech and form tests pass.
+
+Result, 24 December 2026:
+
+- `--package-check` passes for all seven packages, with the five that do not need speech built before `SpeechInput` is linked.
+- `--independent` passes with no speech folder on the path of any build except the two speech packages. The only failure is `assistant-package-build`, as in 5.1.
+- Every speech and form test passes, and the six non-GUI speech tests pass under `--heaptrc`.
+- The core and GUI failures are the ones in 5.1, and each failed check in the core tests that ran matches the baseline. 5.1 left one out: `AssistantCodexClientTest` does not build because `fpsetenv` is not found. Its build log is identical in the baseline.
+- `RunGtk3ImageAcceptance.pas` no longer lists `SpeechInput`, but it was not proved by a run. It stops at `PascalStyleFormat` because it omits `Source/Tools`.
+- `AssistantSettingsTest` and `AssistantEditorEditsTest` were not run, as in 5.1.
 
 ### 6.6 Check both installs in the running IDE
 Status: blocked
