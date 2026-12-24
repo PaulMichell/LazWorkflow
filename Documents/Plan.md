@@ -79,7 +79,7 @@ Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one un
 ### 2.2 Create the `SpeechInput` package and engine registry
 Status: blocked
 
-User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `Source/SpeechInput/SpeechDictation.pas` (from 2.3), and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
+User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3) and `SpeechSession.pas` (from 2.4) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
@@ -102,7 +102,7 @@ Status: complete
 Done when the test covers empty finals, several segments, stale results, stop before any speech, late finals, failure with and without partial text, and the length limit.
 
 ### 2.4 Add `SpeechSession` with a fake engine test
-Status: not started
+Status: complete
 
 - One caller-managed worker owns the engine for its whole life. `Inherited Create(False)` is the last constructor statement. All events reach the owner on the main thread.
 - Keep only the newest undelivered partial in a locked slot with one queued call. Never drop or reorder finals.
