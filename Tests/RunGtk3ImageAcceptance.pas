@@ -287,7 +287,6 @@ Begin
     Command.Add('-FU' + Output);
     Command.Add('-FE' + Output);
     Command.Add('-Fu' + IncludeTrailingPathDelimiter(Repo) + 'Source' + PathDelim + 'SpellingControls');
-    Command.Add('-Fu' + IncludeTrailingPathDelimiter(Repo) + 'Source' + PathDelim + 'SpeechInput');
     Command.Add('-Fu' + IncludeTrailingPathDelimiter(Repo) + 'Source' + PathDelim + 'LazAssistantTools');
     Command.Add('-Fu' + IncludeTrailingPathDelimiter(Repo) + 'Source' + PathDelim + 'LazWorkflowCommon');
     Command.Add('-Fu' + IncludeTrailingPathDelimiter(Repo) + 'Source' + PathDelim + 'LazStyledText');

@@ -2,6 +2,8 @@
 
 Lazarus IDE packages that add Git tooling (`LazRepositoryTools`) and an agentic project assistant
 (`LazAssistantTools`, `LazAssistantMonitor`) to the IDE, on shared `LazWorkflowCommon` and `LazStyledText`.
+Dictation is optional: `LazWorkflowSpeech` adds it, on `SpeechInput`. No other package may use a unit from those two;
+the forms reach dictation only through `MemoDictation` in `LazWorkflowCommon`, which works when nothing is registered.
 Sources are under `Source/`, packages under `Packages/`, tests under `Tests/`.
 
 ## House style
