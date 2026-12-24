@@ -118,7 +118,7 @@ Done when tests cover start and stop 100 times, destroy while loading, destroy w
 Written once for all platforms and tested on Linux. Windows and macOS differences stay inside `SpeechLibrary` and `SpeechPermission`.
 
 ### 3.1 Confirm PortAudio, Vosk and an English model
-Status: in progress
+Status: complete
 
 The user approved both downloads on 2026-12-24. Now on the Linux machine (Debian 13, x86-64):
 
@@ -160,7 +160,7 @@ Status: complete
 Done when a missing library, no device, a refused rate and a stalled read each give a clear reason through a test double.
 
 ### 3.3 Add `SpeechEngineVosk`
-Status: in progress
+Status: complete
 
 Confirmed on 2026-12-24 with the files from 3.1: real Vosk loads the model and hears "open the window" and "close the door" in `Tests/Fixtures/Speech/open-the-window.wav`. `SpeechEngineVoskTest` passes normally and under `--heaptrc`, with nothing skipped.
 
