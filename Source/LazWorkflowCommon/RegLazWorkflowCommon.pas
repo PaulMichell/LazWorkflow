@@ -16,15 +16,14 @@ Procedure Register;
 
 Implementation
 
-{ SpeechMemoController registers dictation. MemoDictation is used only so that the package compiles it for the packages that need it. }
+{ MemoDictation is used only so that the package compiles it for the packages that need it. }
 Uses
-  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, SpeechSettingsFrame, MemoDictation, SpeechMemoController,
-  WorkflowLog;
+  LazIDEIntf, StatusFooterFrame, SpellCheckerSettingsFrame, SpellCheckerConfig, MemoDictation, WorkflowLog;
 
 Procedure Register;
 Begin
   { TSpellMemo is registered by SpellingControls. Do not register it here. }
-  RegisterNoIcon([TStatusFooterFrame, TSpellCheckerSettingsFrame, TSpeechSettingsFrame]);
+  RegisterNoIcon([TStatusFooterFrame, TSpellCheckerSettingsFrame]);
   If Assigned(LazarusIDE) Then
     InitializeSpellCheckerStorage(LazarusIDE.GetPrimaryConfigPath);
   { Start Hunspell as soon as the IDE loads this package so first form open does not wait. }
