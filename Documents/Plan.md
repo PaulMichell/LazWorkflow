@@ -79,7 +79,7 @@ Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one un
 ### 2.2 Create the `SpeechInput` package and engine registry
 Status: blocked
 
-User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3) and `SpeechSession.pas` (from 2.4) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
+User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `SpeechDictation.pas` (from 2.3), `SpeechSession.pas` (from 2.4), and `SpeechLibrary.pas` and `SpeechCapture.pas` (from 3.2) from `Source/SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
@@ -148,7 +148,7 @@ Original instructions:
 - Do not download or install anything without the user's approval. If something is missing, set this item to `blocked` with a `User action:` line. Items 3.2 and 3.3 can still be written and tested for the missing-library case.
 
 ### 3.2 Add `SpeechCapture` using PortAudio
-Status: not started
+Status: complete
 
 - Add `SpeechLibrary.pas`, used here and by 3.3. It tries the path saved in Settings, then the `speech` folder under `WorkflowSettingsDirectory`, then the system names: `libportaudio.so.2` and `libvosk.so`, `libportaudio.dylib` and `libvosk.dylib`, or the `.dll` names found in 6.1.
 - On Windows, load by full path with `LoadLibraryExW` and `LOAD_WITH_ALTERED_SEARCH_PATH`, so that DLLs beside the library are found. `SpellHunspellWindows.pas` is the local precedent for a Windows loader.
