@@ -79,7 +79,7 @@ Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one un
 ### 2.2 Create the `SpeechInput` package and engine registry
 Status: blocked
 
-User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
+User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. Also open `Packages/SpeechInput.lpk`, add `Source/SpeechInput/SpeechDictation.pas` (from 2.3), and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
@@ -92,7 +92,7 @@ User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → N
 Done when `--independent` and `--package-check` pass apart from failures recorded before the change.
 
 ### 2.3 Add the dictation state unit and its test
-Status: not started
+Status: complete
 
 - Write `SpeechDictation.pas`: phases idle, loading, listening and awaiting final; session numbers; spacing between segments and around existing text; the length limit; and the final-result deadline.
 - Take the cases from `PromptDictation.kt` and its tests, then apply the two differences in section 1.
