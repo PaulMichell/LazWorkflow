@@ -43,6 +43,7 @@ the model the same view of the project that you have:
 | **LazAssistantMonitor** | A remote monitor. Follow and steer a running assistant turn from your phone over the local network. |
 | **LazStyledText** | Styled edit, memo and virtual-list controls with a compact Markdown loader. You can use these in your own applications. |
 | **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
+| **SpeechInput** | Foundation for on-device speech input: the recognition engine interface and registry. No engine is included yet. No IDE dependency. |
 | **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
 
 ### Project Assistant
@@ -124,11 +125,12 @@ happens in the IDE.
    *Use → Install*, in this order:
 
    1. `Packages/SpellingControls.lpk`
-   2. `Packages/LazStyledText.lpk`
-   3. `Packages/LazWorkflowCommon.lpk`
-   4. `Packages/LazRepositoryTools.lpk`
-   5. `Packages/LazAssistantTools.lpk`
-   6. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
+   2. `Packages/SpeechInput.lpk`
+   3. `Packages/LazStyledText.lpk`
+   4. `Packages/LazWorkflowCommon.lpk`
+   5. `Packages/LazRepositoryTools.lpk`
+   6. `Packages/LazAssistantTools.lpk`
+   7. `Packages/LazAssistantMonitor.lpk` (optional, for the phone monitor)
 
 3. Rebuild the IDE when asked. After any later change to a package, rebuild with *Tools → Build Lazarus* to see it.
 

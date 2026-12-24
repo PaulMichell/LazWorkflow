@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <PathDelim Value="/"/>
+    <Name Value="SpeechInput"/>
+    <Type Value="RunAndDesignTime"/>
+    <Author Value="Michell Computing"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <OtherUnitFiles Value="../Source/SpeechInput"/>
+        <UnitOutputDirectory Value="../Lib/$(TargetCPU)-$(TargetOS)/SpeechInput"/>
+      </SearchPaths>
+      <CodeGeneration>
+        <SmartLinkUnit Value="True"/>
+      </CodeGeneration>
+    </CompilerOptions>
+    <Description Value="On-device speech recognition engines for ordinary applications. No LazWorkflow or IDE dependency."/>
+    <License Value="LGPL-2.1-or-later with static linking exception"/>
+    <Version Major="0" Minor="2" Release="0" Build="0"/>
+    <Files Count="1">
+      <Item1>
+        <Filename Value="../Source/SpeechInput/SpeechEngine.pas"/>
+        <UnitName Value="SpeechEngine"/>
+      </Item1>
+    </Files>
+    <RequiredPkgs Count="1">
+      <Item1>
+        <PackageName Value="FCL"/>
+      </Item1>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>

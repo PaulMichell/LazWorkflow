@@ -35,8 +35,8 @@ Uses
   Classes, SysUtils, Process;
 
 Const
-  CoreTestNames: Array[0..68] Of String = (
-    'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
+  CoreTestNames: Array[0..69] Of String = (
+    'SpeechEngineTest', 'CanvasSmoothShapesTest', 'AssistantUtf8StreamTest', 'AssistantClaudeClientTest', 'AssistantOfferSnapshotTest',
     'AssistantCompatibleClientTest',
     'AssistantCapabilityTest', 'AssistantTurnContractsTest', 'AssistantTurnCoordinatorTest', 'AssistantToolGatewayTest',
     'AssistantGrokTurnTest', 'AssistantClaudeTurnTest',
@@ -507,8 +507,8 @@ End;
 
 Procedure AddUnitFlags(Command: TStrings; UnitDirs: TStrings);
 Const
-  SourceNames: Array[0..6] Of String = (
-    'SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'Tools',
+  SourceNames: Array[0..7] Of String = (
+    'SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'LazRepositoryTools', 'Tools',
     'LazAssistantMonitor');
 Var
   I: Integer;
@@ -968,7 +968,7 @@ End;
 Procedure RunMonitorPackage;
 Var
   Lazbuild, ConfigDir, PackageOut, Opt: String;
-  Links: Array[0..4] Of String;
+  Links: Array[0..5] Of String;
   I: Integer;
 Begin
   Lazbuild := IncludeTrailingPathDelimiter(LazarusRoot) + 'lazbuild';
@@ -984,10 +984,11 @@ Begin
   ForceDirectories(ConfigDir);
   ForceDirectories(PackageOut);
   Links[0] := 'SpellingControls';
-  Links[1] := 'LazWorkflowCommon';
-  Links[2] := 'LazStyledText';
-  Links[3] := 'LazAssistantTools';
-  Links[4] := 'LazAssistantMonitor';
+  Links[1] := 'SpeechInput';
+  Links[2] := 'LazWorkflowCommon';
+  Links[3] := 'LazStyledText';
+  Links[4] := 'LazAssistantTools';
+  Links[5] := 'LazAssistantMonitor';
   For I := 0 To High(Links) Do
     If Not RunArgs(Links[I] + '-monitor-link',
       [Lazbuild, '--pcp=' + ConfigDir, '--lazarusdir=' + LazarusRoot, '--ws=gtk3', '--add-package-link',
@@ -1001,39 +1002,42 @@ End;
 
 Function RunIndependent(UnitDirs: TStrings): Boolean;
 Begin
-  Result := Restricted('common-package', ['SpellingControls', 'LazWorkflowCommon'],
-    RepoFile('Packages/LazWorkflowCommon.pas'), False, 180, UnitDirs);
+  Result := Restricted('speech-package', ['SpeechInput'], RepoFile('Packages/SpeechInput.pas'), False, 180, UnitDirs);
+  Result := Restricted('common-package', ['SpellingControls', 'SpeechInput', 'LazWorkflowCommon'],
+    RepoFile('Packages/LazWorkflowCommon.pas'), False, 180, UnitDirs) And Result;
   Result := Restricted('styled-package', ['LazStyledText'], RepoFile('Packages/LazStyledText.pas'), False, 180, UnitDirs) And Result;
-  Result := Restricted('repository-package', ['SpellingControls', 'LazRepositoryTools', 'LazWorkflowCommon'],
+  Result := Restricted('repository-package', ['SpellingControls', 'SpeechInput', 'LazRepositoryTools', 'LazWorkflowCommon'],
     RepoFile('Packages/LazRepositoryTools.pas'), False, 300, UnitDirs) And Result;
   { Assistant package stub only. The monitor package is a later, separate lazbuild. }
-  Result := Restricted('assistant-package', ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+  Result := Restricted('assistant-package', ['SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Packages/LazAssistantTools.pas'), False, 300, UnitDirs) And Result;
   RunMonitorPackage;
   Result := Restricted('AssistantMonitorAbsent',
-    ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'Tools'],
+    ['SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText', 'Tools'],
     RepoFile('Tests/AssistantMonitorAbsent.lpr'), True, 240, UnitDirs) And Result;
-  Result := Restricted('RepositoryOnlyInstall', ['SpellingControls', 'LazRepositoryTools', 'LazWorkflowCommon'],
+  Result := Restricted('RepositoryOnlyInstall', ['SpellingControls', 'SpeechInput', 'LazRepositoryTools', 'LazWorkflowCommon'],
     RepoFile('Tests/RepositoryOnlyInstall.lpr'), True, 240, UnitDirs) And Result;
-  Result := Restricted('AssistantOnlyInstall', ['SpellingControls', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+  Result := Restricted('AssistantOnlyInstall',
+    ['SpellingControls', 'SpeechInput', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Tests/AssistantOnlyInstall.lpr'), True, 240, UnitDirs) And Result;
   Result := Restricted('IndependentInstallTest',
-    ['SpellingControls', 'LazRepositoryTools', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
+    ['SpellingControls', 'SpeechInput', 'LazRepositoryTools', 'LazAssistantTools', 'LazWorkflowCommon', 'LazStyledText'],
     RepoFile('Tests/IndependentInstallTest.lpr'), True, 240, UnitDirs) And Result;
 End;
 
 Procedure RunPackageCheck;
 Var
   Lazbuild, Pcp: String;
-  Names: Array[0..3] Of String;
+  Names: Array[0..4] Of String;
   Command: TStringList;
   I: Integer;
   Linked: Boolean;
 Begin
   Names[0] := 'SpellingControls';
-  Names[1] := 'LazWorkflowCommon';
-  Names[2] := 'LazStyledText';
-  Names[3] := 'LazAssistantTools';
+  Names[1] := 'SpeechInput';
+  Names[2] := 'LazWorkflowCommon';
+  Names[3] := 'LazStyledText';
+  Names[4] := 'LazAssistantTools';
   Lazbuild := IncludeTrailingPathDelimiter(LazarusRoot) + 'lazbuild';
   {$IFDEF WINDOWS}
   If Not FileExists(Lazbuild) And FileExists(Lazbuild + '.exe') Then
