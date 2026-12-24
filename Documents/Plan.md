@@ -77,7 +77,9 @@ Change `Source/SpellingControls/SpellMemo.pas`. The additions know nothing about
 Done when `SpellMemoInputTest` also proves: 300 updates and a commit make one undo step; undo restores the replaced selection; earlier history survives; typing and `Text :=` close the span once; accented text is placed correctly; and existing checks still pass. Run it with `--gui`.
 
 ### 2.2 Create the `SpeechInput` package and engine registry
-Status: not started
+Status: blocked
+
+User action: in Lazarus, open `Packages/LazWorkflowCommon.lpk`, choose Add → New Requirement, add `SpeechInput`, and save. The assistant's tools refuse to edit an existing `.lpk`. Then set this to `in progress` and run the item again to repeat the checks and commit. Everything else here is done.
 
 - Add `Packages/SpeechInput.lpk` and its package unit as a runtime and design-time package with no IDE dependency. Model it on `SpellingControls.lpk`.
 - Add `SpeechEngine.pas` with `TSpeechEngineKind` (`spkNone`, `spkVosk`, `spkWindows`, `spkMacOS`), the abstract `TSpeechEngine`, and registration by class.
