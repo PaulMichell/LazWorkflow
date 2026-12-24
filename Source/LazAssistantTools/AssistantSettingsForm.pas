@@ -2,7 +2,7 @@ Unit AssistantSettingsForm;
 
 { Project Assistant settings dialog (c) 2026 Michell Computing.
 
-  Size note: exceeds the 1000 line preference. General, Connections, Spelling
+  Size note: exceeds the 1000 line preference. General, Connections, Spelling, Speech
   and Tests are one streamed form so the designer opens a single resource.
   Reviewed 2026-10-13: the skills grid, path label, and add/remove bar are streamed
   in SkillsGroup. The skill-name cell hint shows the file path. Kind-specific
@@ -23,7 +23,7 @@ Uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls, Menus,
   ButtonPanel, ComCtrls, Spin, Grids, AssistantConnections, AssistantCodexSettings, AssistantSettingsPages,
   AssistantOpenRouter,
-  SpellCheckerSettingsFrame, AssistantTestSettingsFrame;
+  SpellCheckerSettingsFrame, SpeechSettingsFrame, AssistantTestSettingsFrame;
 
 Type
   TAssistantSettingsForm = Class(TForm)
@@ -188,6 +188,8 @@ Type
     ClaudeUsageLabel: TLabel;
     SpellingPage: TTabSheet;
     GlobalSpellSettings: TSpellCheckerSettingsFrame;
+    SpeechPage: TTabSheet;
+    GlobalSpeechSettings: TSpeechSettingsFrame;
     TestsPage: TTabSheet;
     ProjectTestSettings: TAssistantTestSettingsFrame;
     ButtonPanel: TButtonPanel;
@@ -579,6 +581,7 @@ Begin
   Else
     ProjectTestSettings.Load('', '');
   GlobalSpellSettings.LoadFromConfig;
+  GlobalSpeechSettings.LoadFromConfig;
   RefreshConnections;
   If Connections.Count > 0 Then
     Begin
@@ -2225,6 +2228,7 @@ Begin
   RefreshAuthStatus;
   PopulateModels(False);
   GlobalSpellSettings.LoadFromConfig;
+  GlobalSpeechSettings.LoadFromConfig;
   If ConnectionsList.ItemIndex >= 0 Then
     ConnectionChanged(Nil)
   Else
@@ -2234,6 +2238,7 @@ End;
 Procedure TAssistantSettingsForm.SaveToConfig;
 Var
   Item: TAssistantConnection;
+  ErrorText: String;
 Begin
   If Not Assigned(AssistantChatConfig) Then
     Exit;
@@ -2269,6 +2274,8 @@ Begin
   { A changed Claude executable or sign-in is checked again on its next turn. }
   ForgetClaudeAccounts;
   GlobalSpellSettings.SaveToConfig;
+  If Not GlobalSpeechSettings.SaveToConfig(ErrorText) Then
+    WorkflowLogger.Error('AssistantSettings', 'Speech options were not saved. ' + ErrorText);
   ProjectTestSettings.Save;
 End;
 
@@ -2528,5 +2535,6 @@ Initialization
 RegisterClass(TAssistantTestSettingsFrame);
 RegisterClass(TCodexConnectionFrame);
 RegisterClass(TSpellCheckerSettingsFrame);
+RegisterClass(TSpeechSettingsFrame);
 
 End.

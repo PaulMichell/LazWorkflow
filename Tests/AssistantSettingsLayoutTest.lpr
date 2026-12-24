@@ -163,6 +163,10 @@ Begin
     CheckView(Dialog, 'general' + Suffix);
     Dialog.SettingsPages.ActivePage := Dialog.SpellingPage;
     CheckView(Dialog, 'spelling' + Suffix);
+    Dialog.SettingsPages.ActivePage := Dialog.SpeechPage;
+    CheckView(Dialog, 'speech' + Suffix);
+    If Dialog.GlobalSpeechSettings.EngineCombo.Text <> 'Vosk' Then
+      Fail('speech' + Suffix, 'the page did not load its settings');
     Dialog.SettingsPages.ActivePage := Dialog.TestsPage;
     CheckView(Dialog, 'tests' + Suffix);
     Dialog.SettingsPages.ActivePage := Dialog.ConnectionsPage;
