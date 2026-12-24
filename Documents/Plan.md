@@ -299,7 +299,7 @@ Status: complete
 Done when both tests pass, `SpeechSettingsFrameTest` still passes, and no unit in `LazAssistantTools` or `LazRepositoryTools` names a `Speech*` unit.
 
 ### 6.3 Stop `LazWorkflowCommon` from using the speech units
-Status: in progress
+Status: complete
 
 - Remove `SpeechSettingsFrame` and `SpeechMemoController` from `RegLazWorkflowCommon`, including the `RegisterNoIcon` entry and the comment above the uses clause. Keep `MemoDictation`.
 - Check that nothing else in `Source/LazWorkflowCommon` uses a `Speech*` unit, apart from the three units that 6.4 moves.
