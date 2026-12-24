@@ -21,7 +21,8 @@ Uses
   AssistantTraceView, AssistantAcceptance, AssistantBuildJob, AssistantCodexRun, AssistantChatGPTTurn, AssistantClaudeClient, AssistantClaudeInput,
   AssistantToolBroker, AssistantMCPBridge, AssistantClaudeTurn,
   AssistantTurnContracts, AssistantTurnCoordinator, AssistantIDEWorkspace, AssistantGit, AssistantAccountUsage, AssistantRecovery, AssistantTurnFinish,
-  AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark;
+  AssistantPlanRun, AssistantSessionObserve, AssistantCodexContext, AssistantUsageBenchmark,
+  SpeechMemoController;
 
 Type
   TAssistantMonitorPlanRows = Array Of TAssistantMonitorPlanRow;
@@ -41,6 +42,9 @@ Type
     PreviewAttachmentAction: TAction;
     SendAction: TAction;
     SendButton: TButton;
+    DictateAction: TAction;
+    DictateButton: TButton;
+    DictationStatusLabel: TLabel;
     SettingsButton: TButton;
     ShowThinkingCheck: TCheckBox;
     ShowToolCallsCheck: TCheckBox;
@@ -141,6 +145,7 @@ Type
     Procedure SidebarPagesChange(Sender: TObject);
     Procedure SendActionExecute(Sender: TObject);
     Procedure StopActionExecute(Sender: TObject);
+    Procedure DictateActionExecute(Sender: TObject);
     Procedure NewConversationActionExecute(Sender: TObject);
     Procedure NewPlanActionExecute(Sender: TObject);
     Procedure RunPlanActionExecute(Sender: TObject);
@@ -239,6 +244,7 @@ Type
     Procedure ApplyClaudeRateLimit(Const RateLimitJson: String);
     Function CodexIdentityBinding: TCodexThreadBinding;
     Procedure NoteDirectSteer(Const SteerText: String; Const Refs: TAssistantImageRefArray; Origin: TAssistantPromptOrigin);
+    Procedure DictationStateChanged(Sender: TObject);
 
     Function ApproveClaudeTool(Const Tool, Path, OldText, NewText: String): Boolean;
     Procedure AdoptRecoverySentence(Const Sentence: String);
@@ -255,6 +261,7 @@ Type
     FInputDropArmed: Boolean;
     FInputHeight: Integer;
     FComposerLayoutLock: Boolean;
+    Dictation: TSpeechMemoController; { Created without an owner and freed in Destroy, so it is never streamed. }
     FDisplaySystemNote: String; { Optional system/error note for the current surface. }
     FDisplayDurationMs: Integer; { Stored turn wall time when browsing history. }
     FDisplayThinkingMs: Integer; { Stored thinking time when browsing history. }
@@ -704,7 +711,7 @@ Uses AssistantWorkTarget, AssistantIDEGateway, PackageIntf,
   FileUtil, LCLIntf, LazIDEIntf, IDEMsgIntf, SrcEditorIntf, fpimage, fpwritepng,
   ProjectIntf, AssistantSkills, AssistantConnections, AssistantCapabilities, AssistantUsage, AssistantCodexSettings, AssistantCodexClient,
   AssistantCodexUsage, AssistantHarness, AssistantClaudeStream,
-  AssistantRecap, AssistantAccountStatus, AssistantHistoryTrace, AssistantPlanRunHost, AssistantComposerSend,
+  AssistantRecap, AssistantAccountStatus, AssistantHistoryTrace, AssistantPlanRunHost, AssistantComposerSend, AssistantDictation,
   AssistantImageView, AssistantXaiProvider, AssistantTasks, AssistantTasksForm, AssistantTaskRun,
   AssistantFileDrop, AssistantTaskNoteForm, AssistantEditorEdits, LResources;
 
@@ -953,6 +960,9 @@ End;
 Procedure TProjectAssistantForm.VisibleChanged;
 Begin
   Inherited VisibleChanged;
+  { Closing the window only hides it. The microphone must not stay on behind it. }
+  If Not Visible Then
+    Seam_KeepDictation(Self);
   AssistantSessionObserve.AssistantSessionObserve(asnSnapshot);
 End;
 
@@ -995,6 +1005,8 @@ Begin
   If OwnWrite Then
     GlobalNameSpace.BeginWrite;
   Destroying;
+  { While the prompt and the button still exist. }
+  Seam_ReleaseDictation(Self);
   FreeAndNil(UsageBenchmark);
   UnhookEditorFont;
   If Assigned(ElapsedTimer) Then ElapsedTimer.Enabled := False;
@@ -1076,6 +1088,7 @@ Begin
   If Assigned(FTraceView) And Assigned(FTrace) Then
     FTraceView.Sync(FTrace, False);
   EnsureInputPopup;
+  Seam_PrepareDictation(Self);
   If Assigned(StatusFooter) Then
     Begin
       StatusFooter.OnLeftClick := @StatusFooterLeftClick;
@@ -6170,6 +6183,8 @@ Begin
   { Enter and Ctrl+Enter call this directly. A disabled Send must not submit or steer. }
   If Not SendAction.Enabled Then
     Exit;
+  { What is shown is what is sent. }
+  Seam_KeepDictation(Self);
   UserText := Trim(InputMemo.Text);
   HasImages := ComposerHasImages;
   If (UserText = '') And (Not HasImages) Then
@@ -6229,6 +6244,16 @@ End;
 Procedure TProjectAssistantForm.StopActionExecute(Sender: TObject);
 Begin
   StopStream;
+End;
+
+Procedure TProjectAssistantForm.DictateActionExecute(Sender: TObject);
+Begin
+  Seam_DictateActionExecute(Self);
+End;
+
+Procedure TProjectAssistantForm.DictationStateChanged(Sender: TObject);
+Begin
+  Seam_DictationStateChanged(Self);
 End;
 
 Function FormatMessageLine(Line: TMessageLine): String;

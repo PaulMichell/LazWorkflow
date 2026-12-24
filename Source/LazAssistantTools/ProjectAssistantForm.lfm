@@ -67,70 +67,93 @@ object ProjectAssistantForm: TProjectAssistantForm
         BorderSpacing.InnerBorder = 5
         TabOrder = 1
       end
-      object NewConversationButton: TButton
+      object DictateButton: TButton
         Left = 200
+        Height = 22
+        Top = 4
+        Width = 124
+        Action = DictateAction
+        BorderSpacing.InnerBorder = 5
+        ParentShowHint = False
+        ShowHint = True
+        TabOrder = 2
+      end
+      object NewConversationButton: TButton
+        Left = 328
         Height = 22
         Top = 4
         Width = 94
         Action = NewConversationAction
         BorderSpacing.InnerBorder = 5
-        TabOrder = 2
+        TabOrder = 3
       end
       object NewPlanButton: TButton
-        Left = 298
+        Left = 426
         Height = 22
         Top = 4
         Width = 94
         Action = NewPlanAction
         BorderSpacing.InnerBorder = 5
-        TabOrder = 3
+        TabOrder = 4
       end
       object RunPlanButton: TButton
-        Left = 396
+        Left = 524
         Height = 22
         Top = 4
         Width = 94
         Action = RunPlanAction
         BorderSpacing.InnerBorder = 5
-        TabOrder = 4
+        TabOrder = 5
       end
       object TasksButton: TButton
-        Left = 494
+        Left = 622
         Height = 22
         Top = 4
         Width = 94
         Action = TasksAction
         BorderSpacing.InnerBorder = 5
-        TabOrder = 5
+        TabOrder = 6
       end
       object SettingsButton: TButton
-        Left = 592
+        Left = 720
         Height = 22
         Top = 4
         Width = 94
         Action = SettingsAction
         BorderSpacing.InnerBorder = 5
-        TabOrder = 6
+        TabOrder = 7
       end
       object ShowThinkingCheck: TCheckBox
-        Left = 694
+        Left = 822
         Height = 22
         Top = 4
         Width = 114
         BorderSpacing.Left = 8
         Caption = 'Show Thinking'
-        TabOrder = 7
+        TabOrder = 8
         OnChange = DisplayPreferenceChange
       end
       object ShowToolCallsCheck: TCheckBox
-        Left = 816
+        Left = 944
         Height = 22
         Top = 4
         Width = 118
         BorderSpacing.Left = 8
         Caption = 'Show Tool Calls'
-        TabOrder = 8
+        TabOrder = 9
         OnChange = DisplayPreferenceChange
+      end
+      object DictationStatusLabel: TLabel
+        Left = 1070
+        Height = 22
+        Top = 4
+        Width = 1
+        BorderSpacing.Left = 8
+        Layout = tlCenter
+        ParentColor = False
+        ParentShowHint = False
+        ShowHint = True
+        Visible = False
       end
     end
   end
@@ -688,6 +711,11 @@ object ProjectAssistantForm: TProjectAssistantForm
       Caption = 'Stop'
       Enabled = False
       OnExecute = StopActionExecute
+    end
+    object DictateAction: TAction
+      Caption = 'Dictate'
+      Hint = 'Speak instead of typing. Recognition is on this computer only.'
+      OnExecute = DictateActionExecute
     end
     object TasksAction: TAction
       Caption = 'Tasks…'

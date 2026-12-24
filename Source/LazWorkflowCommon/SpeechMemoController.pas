@@ -10,7 +10,7 @@ Unit SpeechMemoController;
 Interface
 
 Uses
-  Classes, ExtCtrls, SpellMemo, SpeechDictation;
+  Classes, ExtCtrls, StdCtrls, ActnList, SpellMemo, SpeechDictation;
 
 Type
   { Owned by a form, but created with Create(Nil) and freed by it, so that the designer never streams it. Main thread only.
@@ -62,6 +62,9 @@ Type
     Property OnStateChanged: TNotifyEvent Read FOnStateChanged Write FOnStateChanged;
   End;
 
+/// Shows the same command text and status in every window. The status is also the label's hint, in case it is cut off.
+Procedure ShowDictationState(Controller: TSpeechMemoController; DictateAction: TAction; StatusLabel: TLabel);
+
 Implementation
 
 Uses
@@ -69,6 +72,7 @@ Uses
 
 Const
   DeadlineIntervalMs = 200;
+  CommandHint = 'Speak instead of typing. Recognition is on this computer only.';
   ReadOnlyMessage = 'This text cannot be changed, so there is nowhere to dictate.';
 
 Var
@@ -76,6 +80,21 @@ Var
   ActiveController: TSpeechMemoController = Nil;
   { Each dictation numbers its own sessions from one, so two controllers would clash in the shared session. }
   LastEngineSession: Integer = 0;
+
+Procedure ShowDictationState(Controller: TSpeechMemoController; DictateAction: TAction; StatusLabel: TLabel);
+Begin
+  If Controller.Listening Then
+    DictateAction.Caption := 'Stop Dictation'
+  Else
+    DictateAction.Caption := 'Dictate';
+  If Controller.StatusText = '' Then
+    DictateAction.Hint := CommandHint
+  Else
+    DictateAction.Hint := Controller.StatusText;
+  StatusLabel.Caption := Controller.StatusText;
+  StatusLabel.Hint := Controller.StatusText;
+  StatusLabel.Visible := Controller.StatusText <> '';
+End;
 
 Constructor TSpeechMemoController.Create(TheOwner: TComponent);
 Begin
