@@ -118,24 +118,22 @@ Done when tests cover start and stop 100 times, destroy while loading, destroy w
 Written once for all platforms and tested on Linux. Windows and macOS differences stay inside `SpeechLibrary` and `SpeechPermission`.
 
 ### 3.1 Confirm PortAudio, Vosk and an English model
-Status: blocked
+Status: in progress
 
-User action: approve the two downloads under "Proposed downloads" below, or fetch them yourself into `~/.lazarus/speech/`. Then set this to `in progress` and run the item again to confirm the files and record them. PortAudio needs nothing.
-
-Found on the Linux machine (Debian 13, x86-64) on 2026-12-24, searching `/usr`, `/opt` and the home folder:
+The user approved both downloads on 2026-12-24. Now on the Linux machine (Debian 13, x86-64):
 
 | Part | State | Details |
 |------|-------|---------|
 | PortAudio | Installed | `/usr/lib/x86_64-linux-gnu/libportaudio.so.2`, x86-64, Debian package `libportaudio2` 19.6.0-1.2+b3, MIT-style licence. The headers (`portaudio19-dev`) are also installed. |
-| Vosk | Missing | No `libvosk.so`. The configured Debian sources offer no `libvosk` or `vosk` package. |
-| Model | Missing | No unpacked model (no `final.mdl`). |
+| Vosk | Installed | 0.3.45, `~/.lazarus/speech/libvosk.so`, x86-64, 25,986,496 bytes, Apache 2.0. It needs only the C and C++ system libraries. |
+| Model | Installed | `vosk-model-small-en-us-0.15` (US English), unpacked in `~/.lazarus/speech/`, 70,898,967 bytes, Apache 2.0. |
 
-Proposed downloads, neither of which has been fetched:
+Downloaded from the publishers. The SHA-256 values were computed here after download, not compared with published ones:
 
-| File | Download size | Licence |
-|------|------|---------|
-| `https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip` | 7,185,065 bytes | Apache 2.0 |
-| `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip` | 41,205,931 bytes | Apache 2.0 |
+| File | SHA-256 |
+|------|---------|
+| `https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip` | `bbdc8ed85c43979f6443142889770ea95cbfbc56cffb5c5dcd73afa875c5fbb2` |
+| `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip` | `30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498` |
 
 - Use Vosk 0.3.45. The newest release, 0.3.50, has source code only. A `vosk-win64-0.3.45.zip` is also published, for 6.1.
 - `https://alphacephei.com/vosk/models` lists US English and Indian English models, and no British English model. The settings text in 4.1 must say that Vosk recognises US English, even though the default language there is `en-GB`, and that spellings may be American.
@@ -162,9 +160,9 @@ Status: complete
 Done when a missing library, no device, a refused rate and a stalled read each give a clear reason through a test double.
 
 ### 3.3 Add `SpeechEngineVosk`
-Status: blocked
+Status: in progress
 
-User action: after 3.1 puts `libvosk.so` and the unpacked model in `~/.lazarus/speech/`, set this to `in progress` and run the item again. The engine and `SpeechEngineVoskTest` are written, and every check that needs no library passes. The one check left is that real Vosk hears "please open the window and close the door" in `Tests/Fixtures/Speech/open-the-window.wav`. The test skips it until the files are there. Section 4 does not have to wait for this.
+Confirmed on 2026-12-24 with the files from 3.1: real Vosk loads the model and hears "open the window" and "close the door" in `Tests/Fixtures/Speech/open-the-window.wav`. `SpeechEngineVoskTest` passes normally and under `--heaptrc`, with nothing skipped.
 
 - Load `libvosk` through `SpeechLibrary`. Bind only the functions used. The unit has no platform conditionals.
 - Mask floating point exceptions on the worker before loading the library or model. Free Pascal enables traps that C++ numeric libraries do not expect.
