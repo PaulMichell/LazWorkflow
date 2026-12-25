@@ -222,6 +222,21 @@ object SpeechSettingsFrame: TSpeechSettingsFrame
       Constraints.MinWidth = 100
       TabOrder = 6
     end
+    object InstallButton: TButton
+      AnchorSideLeft.Control = TestButton
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = TestButton
+      Left = 252
+      Height = 33
+      Top = 296
+      Width = 112
+      Action = InstallAction
+      AutoSize = True
+      Constraints.MinWidth = 100
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 7
+    end
     object StatusLabel: TLabel
       AnchorSideLeft.Control = InputDeviceEdit
       AnchorSideTop.Control = TestButton
@@ -237,6 +252,53 @@ object SpeechSettingsFrame: TSpeechSettingsFrame
       ParentColor = False
       WordWrap = True
     end
+    object CaptureAdviceLabel: TLabel
+      AnchorSideLeft.Control = InputDeviceEdit
+      AnchorSideTop.Control = StatusLabel
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 144
+      Height = 18
+      Top = 359
+      Width = 404
+      Anchors = [akTop, akLeft, akRight]
+      Caption = 'PortAudio is missing.'
+      ParentColor = False
+      Visible = False
+      WordWrap = True
+    end
+    object CaptureCommandEdit: TEdit
+      AnchorSideLeft.Control = InputDeviceEdit
+      AnchorSideTop.Control = CaptureAdviceLabel
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = CopyButton
+      Left = 144
+      Height = 32
+      Top = 383
+      Width = 296
+      Anchors = [akTop, akLeft, akRight]
+      ReadOnly = True
+      TabOrder = 8
+      Visible = False
+    end
+    object CopyButton: TButton
+      AnchorSideTop.Control = CaptureCommandEdit
+      AnchorSideTop.Side = asrCenter
+      AnchorSideRight.Control = SpeechGroup
+      AnchorSideRight.Side = asrBottom
+      Left = 448
+      Height = 33
+      Top = 383
+      Width = 100
+      Action = CopyAction
+      Anchors = [akTop, akRight]
+      AutoSize = True
+      Constraints.MinWidth = 100
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 9
+    end
   end
   object ActionList: TActionList
     Left = 24
@@ -245,6 +307,17 @@ object SpeechSettingsFrame: TSpeechSettingsFrame
       Caption = 'Test'
       Hint = 'Load the engine and its model once. The microphone is not used.'
       OnExecute = TestActionExecute
+    end
+    object InstallAction: TAction
+      Caption = 'Install Vosk…'
+      Enabled = False
+      OnExecute = InstallActionExecute
+    end
+    object CopyAction: TAction
+      Caption = 'Copy'
+      Hint = 'Copy the command to the clipboard.'
+      OnExecute = CopyActionExecute
+      Visible = False
     end
   end
 end

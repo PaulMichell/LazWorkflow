@@ -140,11 +140,19 @@ happens in the IDE.
 Nothing else needs the two speech packages. Without them there are no Dictate buttons and no Speech settings page.
 
 1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
-2. Install PortAudio. On Debian this is the `libportaudio2` package.
-3. Put the [Vosk](https://alphacephei.com/vosk/) library and an unpacked Vosk model in a folder named `speech` inside your
-   Lazarus configuration folder (`~/.lazarus/speech` on Linux). You can choose other places on the Speech page of the
-   assistant settings.
-4. Choose *Test* on that page to check that the engine loads.
+2. Install PortAudio, which records from the microphone. On Debian and Ubuntu, run `sudo apt install libportaudio2`. On other
+   systems, use the package manager.
+3. Open the Speech page of the assistant settings and choose *Install Vosk…*. It shows what it will download and asks first.
+   Then it installs the [Vosk](https://alphacephei.com/vosk/) library and a small US English model, and tests them. You do not
+   need to restart the IDE. The button works on 64-bit Intel and AMD Linux only.
+
+To install Vosk by hand instead of step 3:
+
+1. Make a folder named `speech` inside your Lazarus configuration folder (`~/.lazarus/speech` on Linux).
+2. Download the Vosk library and put `libvosk.so` directly in the `speech` folder, not in a subfolder.
+3. Download one Vosk model and unpack it into its own subfolder of `speech`.
+4. Choose *Test* on the Speech page to check that the engine loads. You can also choose other places for the library and the
+   model there.
 
 Speech is recognised on your computer. Sound is never saved or sent anywhere. It has been tried on Linux only so far.
 

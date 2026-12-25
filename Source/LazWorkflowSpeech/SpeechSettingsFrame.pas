@@ -10,14 +10,16 @@ Unit SpeechSettingsFrame;
 Interface
 
 Uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ActnList, MemoDictation, SpeechConfig;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ActnList, MemoDictation, SpeechConfig, SpeechLibrary, SpeechInstaller;
 
 Type
   { Loading the settings checks for the engine's files on a worker. Only the Test command loads a model, and nothing here
-    opens the microphone. }
+    opens the microphone. Nothing is downloaded until the user has agreed to it. }
   TSpeechSettingsFrame = Class(TFrame, IDictationSettings)
     ActionList: TActionList;
     TestAction: TAction;
+    InstallAction: TAction;
+    CopyAction: TAction;
     SpeechGroup: TGroupBox;
     EngineLabel: TLabel;
     EngineCombo: TComboBox;
@@ -33,38 +35,77 @@ Type
     InputDeviceEdit: TEdit;
     ModelNoteLabel: TLabel;
     TestButton: TButton;
+    InstallButton: TButton;
     StatusLabel: TLabel;
+    CaptureAdviceLabel: TLabel;
+    CaptureCommandEdit: TEdit;
+    CopyButton: TButton;
     Procedure EngineComboChange(Sender: TObject);
     Procedure OptionEditingDone(Sender: TObject);
     Procedure TestActionExecute(Sender: TObject);
+    Procedure InstallActionExecute(Sender: TObject);
+    Procedure CopyActionExecute(Sender: TObject);
   Private
     Check: TThread;
+    Checking: Boolean; { Check has not reported yet }
     CheckedText: String; { the settings that the shown state belongs to }
     SavedEngineText: String;
+    Installer: TSpeechInstaller; { Nil unless an installation runs }
+    Cancelling: Boolean;
+    Downloads: TSpeechDownloadArray; { all that this platform has }
+    NoDownloadsReason: String;
+    LibraryFound: Boolean; { by the last check, in any place }
     Procedure FillEngines;
     Procedure UpdateFields;
+    Procedure UpdateInstall;
     Procedure StartCheck(LoadsModel: Boolean);
     Procedure CheckIfChanged;
     Procedure StopCheck;
     Procedure CheckDone(Sender: TObject);
+    Function IsForVosk: Boolean;
+    Function OfferedDownloads: TSpeechDownloadArray;
+    Function InstallBlockedReason: String;
+    Procedure StopInstall;
+    Procedure InstallProgress(Sender: TObject);
+    Procedure InstallDone(Sender: TObject);
+    Procedure ShowCaptureAdvice(CaptureMissing: Boolean);
   Public
+    Constructor Create(TheOwner: TComponent); Override;
     Destructor Destroy; Override;
     Procedure LoadFromConfig;
     Function SaveToConfig(Out ErrorText: String): Boolean;
     Procedure SettingsToControls(Const Settings: TSpeechSettings);
     Function SettingsFromControls: TSpeechSettings;
+    /// Replaces what this platform offers. The reason is shown when there are none.
+    Procedure SetDownloads(Const NewDownloads: TSpeechDownloadArray; Const NewReason: String);
   End;
+
+  TSpeechQuestionRoutine = Function(Const QuestionText: String): Boolean;
+  TSpeechLibraryRoutine = Function(Kind: TSpeechLibraryKind; Const SavedPath, SpeechFolder: String): TSpeechLibrary;
+
+/// True when the user agrees. Cancel is the default answer.
+Function AskToInstall(Const QuestionText: String): Boolean;
+
+Var
+  { What every frame uses. A test supplies its own. The library routine runs on a worker thread. }
+  SpeechQuestionRoutine: TSpeechQuestionRoutine = @AskToInstall;
+  SpeechLibraryRoutine: TSpeechLibraryRoutine = @LoadSpeechLibrary;
+  SystemReleaseFile: String = '/etc/os-release';
 
 Implementation
 
 {$R *.lfm}
 
 Uses
-  Math, SpeechEngine, SpeechLibrary, SpeechDictation;
+  Math, Dialogs, Clipbrd, SpeechEngine, SpeechDictation;
 
 Const
   { The combo item for a saved engine that this platform does not have. }
   SavedEngineItem = -1;
+
+  InstallCaption = 'Install Vosk…';
+  DebianCaptureCommand = 'sudo apt install libportaudio2';
+  CaptureAdvice = 'PortAudio is missing. It records from the microphone, and the button above cannot install it. ';
 
 Type
   { Looks for one engine's files, or loads the engine and frees it again. }
@@ -75,6 +116,8 @@ Type
     LoadsModel: Boolean;
     Passed: Boolean;
     Reason: String;
+    LibraryFound: Boolean; { for Vosk only }
+    CaptureMissing: Boolean;
     OnDone: TNotifyEvent; { read and cleared on the main thread only }
     Procedure Deliver;
     Procedure RunCheck;
@@ -85,8 +128,14 @@ Type
   End;
 
 Var
-  { Checks whose frame has gone or has moved on. A model load cannot be interrupted, and closing Settings must not wait for it. }
-  RetiredChecks: TFPList;
+  { Checks and installers whose frame has gone or has moved on. Neither a model load nor a stalled network can be interrupted, and
+    closing Settings must not wait for them. }
+  RetiredThreads: TFPList;
+
+Function AskToInstall(Const QuestionText: String): Boolean;
+Begin
+  Result := MessageDlg('Install Vosk', QuestionText, mtConfirmation, [mbYes, mbCancel], 0, mbCancel) = mrYes;
+End;
 
 Constructor TSpeechCheck.Create(NewKind: TSpeechEngineKind; Const NewOptions: TSpeechEngineOptions; WithModel: Boolean; DoneHandler: TNotifyEvent);
 Begin
@@ -113,6 +162,15 @@ Begin
   EngineClass := FindSpeechEngine(Kind, Reason);
   If Not Assigned(EngineClass) Then
     Exit;
+  { Both libraries are looked for first, so that everything that is missing is known even when the engine fails. }
+  If Kind = spkVosk Then
+    LibraryFound := SpeechLibraryRoutine(slkVosk, Options.EngineLibrary, Options.SpeechFolder).State = slsLoaded;
+  If Not EngineClass.CapturesOwnAudio Then
+    Begin
+      { Loading PortAudio opens no device. }
+      CaptureLibrary := SpeechLibraryRoutine(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder);
+      CaptureMissing := CaptureLibrary.State = slsMissing;
+    End;
   If LoadsModel Then
     Begin
       Engine := EngineClass.Create(Options);
@@ -127,8 +185,6 @@ Begin
     Passed := EngineClass.CheckAvailable(Options, Reason);
   If Passed And Not EngineClass.CapturesOwnAudio Then
     Begin
-      { Loading PortAudio opens no device. }
-      CaptureLibrary := LoadSpeechLibrary(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder);
       Passed := CaptureLibrary.State = slsLoaded;
       Reason := CaptureLibrary.Reason;
     End;
@@ -150,38 +206,83 @@ Begin
   Queue(@Deliver);
 End;
 
-Procedure FreeRetiredChecks(WaitForAll: Boolean);
+Procedure FreeRetiredThreads(WaitForAll: Boolean);
 Var
   Index: Integer;
-  Retired: TSpeechCheck;
+  Retired: TThread;
 Begin
-  For Index := RetiredChecks.Count - 1 DownTo 0 Do
+  For Index := RetiredThreads.Count - 1 DownTo 0 Do
     Begin
-      Retired := TSpeechCheck(RetiredChecks[Index]);
+      Retired := TThread(RetiredThreads[Index]);
       If Not (WaitForAll Or Retired.Finished) Then
         Continue;
-      RetiredChecks.Delete(Index);
+      RetiredThreads.Delete(Index);
       Retired.WaitFor;
       TThread.RemoveQueuedEvents(Retired);
       Retired.Free;
     End;
 End;
 
+{ Whether apt installs packages here. Derived systems name Debian or Ubuntu in ID_LIKE. }
+Function IsDebianSystem: Boolean;
+Var
+  Lines: TStringList;
+  FieldName, SystemName: String;
+Begin
+  Result := False;
+  If Not FileExists(SystemReleaseFile) Then
+    Exit;
+  Lines := TStringList.Create;
+  Try
+    Try
+      Lines.LoadFromFile(SystemReleaseFile);
+    Except
+      On EStreamError Do
+        Exit;
+    End;
+    For FieldName In ['ID', 'ID_LIKE'] Do
+      For SystemName In LowerCase(Lines.Values[FieldName]).Split([' ', '"', '''']) Do
+        If (SystemName = 'debian') Or (SystemName = 'ubuntu') Then
+          Exit(True);
+  Finally
+    Lines.Free;
+  End;
+End;
+
+Constructor TSpeechSettingsFrame.Create(TheOwner: TComponent);
+Begin
+  Inherited Create(TheOwner);
+  FindSpeechDownloads(Downloads, NoDownloadsReason);
+End;
+
 Destructor TSpeechSettingsFrame.Destroy;
 Begin
+  StopInstall;
   StopCheck;
   Inherited Destroy;
 End;
 
 Procedure TSpeechSettingsFrame.StopCheck;
 Begin
+  Checking := False;
   If Assigned(Check) Then
     Begin
       TSpeechCheck(Check).OnDone := Nil;
-      RetiredChecks.Add(Check);
+      RetiredThreads.Add(Check);
       Check := Nil;
     End;
-  FreeRetiredChecks(False);
+  FreeRetiredThreads(False);
+End;
+
+Procedure TSpeechSettingsFrame.StopInstall;
+Begin
+  If Not Assigned(Installer) Then
+    Exit;
+  Installer.OnProgress := Nil;
+  Installer.OnDone := Nil;
+  Installer.Terminate;
+  RetiredThreads.Add(Installer);
+  Installer := Nil;
 End;
 
 Function SettingsText(Const Settings: TSpeechSettings): String;
@@ -204,6 +305,8 @@ Begin
   If Not ResolveSpeechSettings(Settings, Kind, Options, Reason) Then
     Begin
       StatusLabel.Caption := Reason;
+      ShowCaptureAdvice(False);
+      UpdateInstall;
       Exit;
     End;
   { One load at a time: a model can need several hundred megabytes. }
@@ -212,7 +315,9 @@ Begin
     StatusLabel.Caption := DictationLoadingMessage
   Else
     StatusLabel.Caption := 'Checking…';
+  Checking := True;
   Check := TSpeechCheck.Create(Kind, Options, LoadsModel, @CheckDone);
+  UpdateInstall;
 End;
 
 Procedure TSpeechSettingsFrame.CheckDone(Sender: TObject);
@@ -222,6 +327,8 @@ Begin
   If Sender <> Check Then
     Exit;
   Finished := TSpeechCheck(Sender);
+  Checking := False;
+  LibraryFound := Finished.LibraryFound;
   TestAction.Enabled := True;
   If Not Finished.Passed Then
     StatusLabel.Caption := Finished.Reason
@@ -229,12 +336,32 @@ Begin
     StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' loaded correctly.'
   Else
     StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' was found. Choose Test to check that it loads.';
+  ShowCaptureAdvice(Finished.CaptureMissing);
+  UpdateInstall;
 End;
 
 Procedure TSpeechSettingsFrame.CheckIfChanged;
 Begin
+  { The status belongs to the installation while it runs, and a check follows it. }
+  If Assigned(Installer) Then
+    Exit;
   If SettingsText(SettingsFromControls) <> CheckedText Then
     StartCheck(False);
+End;
+
+Procedure TSpeechSettingsFrame.ShowCaptureAdvice(CaptureMissing: Boolean);
+Var
+  HasCommand: Boolean;
+Begin
+  HasCommand := CaptureMissing And IsDebianSystem;
+  If HasCommand Then
+    CaptureAdviceLabel.Caption := CaptureAdvice + 'Run this command in a terminal, then choose Test:'
+  Else
+    CaptureAdviceLabel.Caption := CaptureAdvice + 'Install it with your system''s package manager, then choose Test.';
+  CaptureCommandEdit.Text := DebianCaptureCommand;
+  CaptureAdviceLabel.Visible := CaptureMissing;
+  CaptureCommandEdit.Visible := HasCommand;
+  CopyAction.Visible := HasCommand;
 End;
 
 Procedure TSpeechSettingsFrame.FillEngines;
@@ -272,18 +399,161 @@ Begin
   End;
 End;
 
+Function TSpeechSettingsFrame.IsForVosk: Boolean;
+Begin
+  Result := SettingsFromControls.EngineText = SpeechEngineKindToText(spkVosk);
+End;
+
 Procedure TSpeechSettingsFrame.UpdateFields;
 Var
-  ForVosk: Boolean;
+  ForVosk, CanChoose: Boolean;
 Begin
-  ForVosk := SettingsFromControls.EngineText = SpeechEngineKindToText(spkVosk);
+  ForVosk := IsForVosk;
+  { What is being installed depends on these, so they wait for it. }
+  CanChoose := Not Assigned(Installer);
+  EngineCombo.Enabled := CanChoose;
   EngineLibraryLabel.Enabled := ForVosk;
-  EngineLibraryEdit.Enabled := ForVosk;
+  EngineLibraryEdit.Enabled := ForVosk And CanChoose;
   CaptureLibraryLabel.Enabled := ForVosk;
   CaptureLibraryEdit.Enabled := ForVosk;
   ModelFolderLabel.Enabled := ForVosk;
-  ModelFolderEdit.Enabled := ForVosk;
+  ModelFolderEdit.Enabled := ForVosk And CanChoose;
   ModelNoteLabel.Enabled := ForVosk;
+  UpdateInstall;
+End;
+
+{ What is missing. A part whose path the user has chosen is theirs to provide. }
+Function TSpeechSettingsFrame.OfferedDownloads: TSpeechDownloadArray;
+Var
+  Download: TSpeechDownload;
+  IsProvided: Boolean;
+Begin
+  Result := Nil;
+  If DefaultSpeechFolder = '' Then
+    Exit;
+  For Download In MissingSpeechDownloads(DefaultSpeechFolder, Downloads) Do
+    Begin
+      If Download.Kind = sptLibrary Then
+        IsProvided := LibraryFound Or (Trim(EngineLibraryEdit.Text) <> '')
+      Else
+        IsProvided := Trim(ModelFolderEdit.Text) <> '';
+      If IsProvided Then
+        Continue;
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Download;
+    End;
+End;
+
+{ Why nothing can be installed now, or empty. }
+Function TSpeechSettingsFrame.InstallBlockedReason: String;
+Begin
+  Result := '';
+  If Not IsForVosk Then
+    Result := 'Only Vosk can be installed here, and another engine is chosen.'
+  Else If Length(Downloads) = 0 Then
+    Result := NoDownloadsReason
+  Else If Checking Then
+    Result := 'Wait until the check has finished.'
+  Else If Length(OfferedDownloads) = 0 Then
+    Result := 'Nothing to install. The Vosk library and a model are already there, or you have chosen their paths above.';
+End;
+
+Procedure TSpeechSettingsFrame.UpdateInstall;
+Var
+  Reason: String;
+Begin
+  If Assigned(Installer) Then
+    Begin
+      InstallAction.Caption := 'Cancel';
+      InstallAction.Hint := 'Stop the installation and remove what was downloaded.';
+      InstallAction.Enabled := Not Cancelling;
+      Exit;
+    End;
+  Reason := InstallBlockedReason;
+  InstallAction.Caption := InstallCaption;
+  InstallAction.Enabled := Reason = '';
+  If Reason = '' Then
+    Reason := 'Download the missing Vosk library or speech model. You are asked first.';
+  InstallAction.Hint := Reason;
+End;
+
+Procedure TSpeechSettingsFrame.SetDownloads(Const NewDownloads: TSpeechDownloadArray; Const NewReason: String);
+Begin
+  Downloads := Copy(NewDownloads);
+  NoDownloadsReason := NewReason;
+  UpdateInstall;
+End;
+
+Function InstallQuestion(Const Offered: TSpeechDownloadArray): String;
+Var
+  Download: TSpeechDownload;
+Begin
+  Result := 'This will be downloaded:' + LineEnding + LineEnding;
+  For Download In Offered Do
+    Result := Result + Download.Title + LineEnding + Download.WebAddress + LineEnding + FormatFloat('0.0', Download.Size / 1000000) +
+      ' MB, licence: ' + Download.Licence + LineEnding + LineEnding;
+  Result := Result + 'It will be installed in:' + LineEnding + DefaultSpeechFolder + LineEnding + LineEnding + 'Download and install it now?';
+End;
+
+Procedure TSpeechSettingsFrame.InstallActionExecute(Sender: TObject);
+Var
+  Offered: TSpeechDownloadArray;
+Begin
+  If Assigned(Installer) Then
+    Begin
+      { The outcome is awaited, because the last step may already have been done. }
+      Cancelling := True;
+      Installer.Terminate;
+      StatusLabel.Caption := 'Cancelling…';
+      UpdateInstall;
+      Exit;
+    End;
+  Offered := OfferedDownloads;
+  If (InstallBlockedReason <> '') Or Not SpeechQuestionRoutine(InstallQuestion(Offered)) Then
+    Begin
+      UpdateInstall;
+      Exit;
+    End;
+  StopCheck;
+  Cancelling := False;
+  TestAction.Enabled := False;
+  StatusLabel.Caption := 'Starting the download…';
+  Installer := TSpeechInstaller.Create(DefaultSpeechFolder, Offered);
+  { In time, because the events are called on this thread. }
+  Installer.OnProgress := @InstallProgress;
+  Installer.OnDone := @InstallDone;
+  UpdateFields;
+End;
+
+Procedure TSpeechSettingsFrame.InstallProgress(Sender: TObject);
+Begin
+  If (Sender = Installer) And Not Cancelling Then
+    StatusLabel.Caption := Installer.StatusText;
+End;
+
+Procedure TSpeechSettingsFrame.InstallDone(Sender: TObject);
+Var
+  Finished: TSpeechInstaller;
+Begin
+  If Sender <> Installer Then
+    Exit;
+  Finished := Installer;
+  Installer := Nil;
+  TestAction.Enabled := True;
+  UpdateFields;
+  Case Finished.Outcome Of
+    sioInstalled: StartCheck(True);
+    sioCancelled: StatusLabel.Caption := 'The installation was cancelled. Nothing was changed.';
+  Else
+    StatusLabel.Caption := Finished.Reason;
+  End;
+  { Last, because StartCheck frees retired threads and this one is still calling. }
+  RetiredThreads.Add(Finished);
+End;
+
+Procedure TSpeechSettingsFrame.CopyActionExecute(Sender: TObject);
+Begin
+  Clipboard.AsText := CaptureCommandEdit.Text;
 End;
 
 Procedure TSpeechSettingsFrame.SettingsToControls(Const Settings: TSpeechSettings);
@@ -349,13 +619,13 @@ End;
 
 Initialization
 
-RetiredChecks := TFPList.Create;
+RetiredThreads := TFPList.Create;
 RegisterClass(TSpeechSettingsFrame);
 RegisterDictationSettings(TSpeechSettingsFrame);
 
 Finalization
 
-FreeRetiredChecks(True);
-FreeAndNil(RetiredChecks);
+FreeRetiredThreads(True);
+FreeAndNil(RetiredThreads);
 
 End.

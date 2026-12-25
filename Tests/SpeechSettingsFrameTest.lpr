@@ -9,8 +9,8 @@ Program SpeechSettingsFrameTest;
 
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, WorkflowSettings, SpeechEngine, SpeechCapture, SpeechDictation, SpeechConfig,
-  SpeechSettingsFrame;
+  Interfaces, Forms, Classes, SysUtils, Contnrs, zipper, fpsha256, fphashutils, WorkflowSettings, SpeechEngine, SpeechLibrary, SpeechCapture,
+  SpeechDictation, SpeechConfig, SpeechInstaller, SpeechSettingsFrame;
 
 Type
   TFakeEngine = Class(TSpeechEngine)
@@ -37,6 +37,11 @@ Type
   End;
 
   TLoadResult = (lrLoads, lrFails, lrRaises);
+  TDownloadFault = (dfNone, dfDamage, dfHold, dfStall);
+
+Const
+  LibraryAddress = 'https://example.invalid/library.zip';
+  ModelAddress = 'https://example.invalid/model.zip';
 
 Var
   FailureCount: Integer;
@@ -45,6 +50,16 @@ Var
   LoadResult: TLoadResult;
   HoldLoad: Boolean;
   LoadStarted, ReleaseLoad: PRTLEvent;
+  { The installation. The faults are set only while no installer reads them, except to end a hold. }
+  LibraryArchive, ModelArchive: TBytes;
+  DownloadFault: TDownloadFault;
+  DownloadStalled, ReleaseDownload: PRTLEvent;
+  Fetches, Questions: Integer;
+  LastQuestion: String;
+  Answer: Boolean;
+  VoskInSystem, CaptureIsMissing: Boolean;
+  { So that the result does not depend on whether PortAudio is installed. }
+  CapturesOwn: Boolean = True;
 
 Procedure Check(Const Note: String; Passed: Boolean);
 Begin
@@ -82,8 +97,7 @@ End;
 
 Class Function TFakeEngine.CapturesOwnAudio: Boolean;
 Begin
-  { So that the result does not depend on whether PortAudio is installed. }
-  Result := True;
+  Result := CapturesOwn;
 End;
 
 Class Function TFakeEngine.CheckAvailable(Const EngineOptions: TSpeechEngineOptions; Out Reason: String): Boolean;
@@ -254,6 +268,369 @@ Begin
   Check('no microphone was opened', Captures = 0);
 End;
 
+{ Names and contents in pairs. }
+Function MakeArchive(Const Items: Array Of String): TBytes;
+Var
+  Archive: TZipper;
+  Sources: TFPObjectList;
+  Source: TStringStream;
+  Output: TMemoryStream;
+  Index: Integer;
+Begin
+  Result := Nil;
+  Archive := TZipper.Create;
+  Sources := TFPObjectList.Create(True);
+  Output := TMemoryStream.Create;
+  Try
+    For Index := 0 To Length(Items) Div 2 - 1 Do
+      Begin
+        Source := TStringStream.Create(Items[Index * 2 + 1]);
+        Sources.Add(Source);
+        Archive.Entries.AddFileEntry(Source, Items[Index * 2]);
+      End;
+    Archive.SaveToStream(Output);
+    SetLength(Result, Output.Size);
+    Move(Output.Memory^, Result[0], Output.Size);
+  Finally
+    Output.Free;
+    Sources.Free;
+    Archive.Free;
+  End;
+End;
+
+Function DownloadRow(Kind: TSpeechPartKind; Const Archive: TBytes): TSpeechDownload;
+Var
+  Digest: TBytes;
+Begin
+  Result := Default(TSpeechDownload);
+  Result.Kind := Kind;
+  Digest := Nil;
+  TSHA256.DigestBytes(Archive, Digest);
+  Result.SHA256 := LowerCase(BytesToHexStr(Digest));
+  Result.Size := Length(Archive);
+  If Kind = sptLibrary Then
+    Begin
+      Result.Title := 'Test library';
+      Result.WebAddress := LibraryAddress;
+      Result.Licence := 'Library licence';
+      Result.KeepPath := 'vosk-test/libvosk.so';
+    End
+  Else
+    Begin
+      Result.Title := 'Test model';
+      Result.WebAddress := ModelAddress;
+      Result.Licence := 'Model licence';
+      Result.KeepPath := 'model-test/';
+    End;
+End;
+
+Function BothRows: TSpeechDownloadArray;
+Begin
+  Result := Nil;
+  SetLength(Result, 2);
+  Result[0] := DownloadRow(sptLibrary, LibraryArchive);
+  Result[1] := DownloadRow(sptModel, ModelArchive);
+End;
+
+{ Runs on the installer's thread, and needs no network. }
+Procedure FakeDownload(Const WebAddress: String; Target: TStream);
+Var
+  Data: TBytes;
+  Half: Integer;
+Begin
+  InterlockedIncrement(Fetches);
+  If WebAddress = LibraryAddress Then
+    Data := Copy(LibraryArchive)
+  Else If WebAddress = ModelAddress Then
+    Data := Copy(ModelArchive)
+  Else
+    Raise Exception.Create('unknown address');
+  Half := Length(Data) Div 2;
+  If DownloadFault = dfDamage Then
+    Data[Half] := Data[Half] Xor $FF;
+  Target.WriteBuffer(Data[0], Half);
+  { A slow server: an empty write reports the progress and notices a cancel. }
+  While DownloadFault = dfHold Do
+    Begin
+      Target.Write(Data[0], 0);
+      Sleep(5);
+    End;
+  { A stalled one: a cancel is not noticed until it goes on. }
+  If DownloadFault = dfStall Then
+    Begin
+      RTLEventSetEvent(DownloadStalled);
+      RTLEventWaitFor(ReleaseDownload);
+    End;
+  Target.WriteBuffer(Data[Half], Length(Data) - Half);
+End;
+
+Function FakeQuestion(Const QuestionText: String): Boolean;
+Begin
+  Inc(Questions);
+  LastQuestion := QuestionText;
+  Result := Answer;
+End;
+
+{ Vosk is where the installer puts it, or in the system. PortAudio is as the test says. }
+Function FakeLibrary(Kind: TSpeechLibraryKind; Const SavedPath, SpeechFolder: String): TSpeechLibrary;
+Begin
+  Result := Default(TSpeechLibrary);
+  Result.State := slsMissing;
+  Result.Reason := 'The fake ' + SavedPath + ' library was not found.';
+  If ((Kind = slkVosk) And (VoskInSystem Or FileExists(SpeechFolder + PathDelim + 'libvosk.so'))) Or
+    ((Kind = slkPortAudio) And Not CaptureIsMissing) Then
+    Begin
+      Result.State := slsLoaded;
+      Result.Reason := '';
+    End;
+End;
+
+Function WaitForStatus(Frame: TSpeechSettingsFrame; Const Part: String): Boolean;
+Var
+  Deadline: QWord;
+Begin
+  Deadline := GetTickCount64 + 10000;
+  Repeat
+    Application.ProcessMessages;
+    CheckSynchronize(5);
+    Result := Pos(Part, Frame.StatusLabel.Caption) > 0;
+  Until Result Or (GetTickCount64 > Deadline);
+  If Not Result Then
+    WriteLn('     status: ', Frame.StatusLabel.Caption);
+End;
+
+Function WaitForNoFolder: Boolean;
+Var
+  Deadline: QWord;
+Begin
+  Deadline := GetTickCount64 + 10000;
+  While DirectoryExists(DefaultSpeechFolder) And (GetTickCount64 < Deadline) Do
+    CheckSynchronize(5);
+  Result := Not DirectoryExists(DefaultSpeechFolder);
+End;
+
+Procedure RemoveFolder(Const Folder: String);
+Var
+  Search: TSearchRec;
+Begin
+  If FindFirst(Folder + PathDelim + AllFilesMask, faAnyFile, Search) = 0 Then
+    Begin
+      Repeat
+        If (Search.Name = '.') Or (Search.Name = '..') Then
+          Continue;
+        If (Search.Attr And faDirectory) <> 0 Then
+          RemoveFolder(Folder + PathDelim + Search.Name)
+        Else
+          DeleteFile(Folder + PathDelim + Search.Name);
+      Until FindNext(Search) <> 0;
+      FindClose(Search);
+    End;
+  RemoveDir(Folder);
+End;
+
+Function NewInstallFrame(Host: TForm): TSpeechSettingsFrame;
+Begin
+  Result := NewFrame(Host);
+  Result.SetDownloads(BothRows, '');
+  FinalState(Result);
+End;
+
+Procedure CheckInstallRefused(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+Begin
+  Frame := NewFrame(Host);
+  Try
+    Frame.SetDownloads(BothRows, '');
+    Check('Install waits for the check', (Not Frame.InstallAction.Enabled) And (Pos('Wait', Frame.InstallAction.Hint) = 1));
+    FinalState(Frame);
+    Check('Install is offered when both parts are missing', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…'));
+    Answer := False;
+    Frame.InstallAction.Execute;
+    Check('the question names each file, its address and its licence', (Questions = 1) And (Pos('Test library', LastQuestion) > 0) And
+      (Pos(LibraryAddress, LastQuestion) > 0) And (Pos('Library licence', LastQuestion) > 0) And (Pos('Test model', LastQuestion) > 0) And
+      (Pos(ModelAddress, LastQuestion) > 0) And (Pos('Model licence', LastQuestion) > 0));
+    Check('and the sizes and the folder', (Pos(' MB', LastQuestion) > 0) And (Pos(DefaultSpeechFolder, LastQuestion) > 0));
+    Check('a refusal downloads nothing', (Fetches = 0) And Not DirectoryExists(DefaultSpeechFolder));
+    Check('and Install can be chosen again', Frame.InstallAction.Enabled And Frame.TestAction.Enabled And
+      (Frame.InstallButton.Caption = 'Install Vosk…'));
+  Finally
+    Frame.Free;
+  End;
+End;
+
+Procedure CheckInstallCancelled(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+Begin
+  Answer := True;
+  Loads := 0;
+  Frame := NewInstallFrame(Host);
+  Try
+    DownloadFault := dfHold;
+    Frame.InstallAction.Execute;
+    Check('the button becomes Cancel', (Frame.InstallButton.Caption = 'Cancel') And Frame.InstallButton.Enabled);
+    Check('Test and what is being installed cannot be changed', Not (Frame.TestAction.Enabled Or Frame.EngineCombo.Enabled Or
+      Frame.EngineLibraryEdit.Enabled Or Frame.ModelFolderEdit.Enabled));
+    Check('progress is shown', WaitForStatus(Frame, 'Downloading Test library: ') And
+      (WaitForStatus(Frame, ': 49%') Or (Pos(': 50%', Frame.StatusLabel.Caption) > 0)));
+    Frame.LanguageCombo.Text := 'en-US';
+    Frame.OptionEditingDone(Nil);
+    Check('a changed option does not hide the progress', Pos('Downloading', Frame.StatusLabel.Caption) = 1);
+    Frame.InstallAction.Execute;
+    Check('a cancel is shown and cannot be repeated', (Frame.StatusLabel.Caption = 'Cancelling…') And Not Frame.InstallAction.Enabled);
+    Check('a cancel ends it', WaitForStatus(Frame, 'was cancelled'));
+    Check('a cancel leaves nothing and tests nothing', (Not DirectoryExists(DefaultSpeechFolder)) And (Loads = 0));
+    Check('the page can be used again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…') And
+      Frame.TestAction.Enabled And Frame.EngineCombo.Enabled And Frame.EngineLibraryEdit.Enabled And Frame.ModelFolderEdit.Enabled);
+    DownloadFault := dfDamage;
+    Frame.InstallAction.Execute;
+    Check('a failure gives its reason', WaitForStatus(Frame, 'SHA-256'));
+    Check('and Install can be tried again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…') And (Loads = 0));
+  Finally
+    DownloadFault := dfNone;
+    Frame.Free;
+  End;
+End;
+
+Procedure CheckInstallClosed(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+  Started: QWord;
+Begin
+  Frame := NewInstallFrame(Host);
+  Try
+    DownloadFault := dfStall;
+    Frame.InstallAction.Execute;
+    RTLEventWaitFor(DownloadStalled);
+  Finally
+    Started := GetTickCount64;
+    Frame.Free;
+  End;
+  Check('closing does not wait for the network', GetTickCount64 - Started < 1000);
+  DownloadFault := dfNone;
+  RTLEventSetEvent(ReleaseDownload);
+  Check('closing cancels the installation', WaitForNoFolder);
+End;
+
+Procedure CheckInstalled(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+  LibraryName: String;
+Begin
+  LibraryName := DefaultSpeechFolder + PathDelim + 'libvosk.so';
+  Loads := 0;
+  Fetches := 0;
+  Frame := NewInstallFrame(Host);
+  Try
+    Check('the real search does not find the library yet', LoadSpeechLibraryFrom(slkVosk, [LibraryName]).State = slsMissing);
+    Frame.InstallAction.Execute;
+    Check('the test follows the installation', WaitForStatus(Frame, 'Vosk loaded correctly.') And (Loads = 1) And (Fetches = 2));
+    Check('both parts are installed', FileExists(LibraryName) And DirectoryExists(DefaultSpeechFolder + PathDelim + 'model-test'));
+    { It is not a real library, so the search can say only that it is there. }
+    Check('the failed search is not remembered', LoadSpeechLibraryFrom(slkVosk, [LibraryName]).State > slsMissing);
+    Check('the paths are left alone', (Frame.EngineLibraryEdit.Text = '') And (Frame.ModelFolderEdit.Text = ''));
+    Check('nothing more is offered', (Not Frame.InstallAction.Enabled) And (Pos('Nothing to install', Frame.InstallButton.Hint) = 1));
+  Finally
+    Frame.Free;
+  End;
+  RemoveFolder(DefaultSpeechFolder);
+End;
+
+Procedure CheckInstallOffers(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+Begin
+  Answer := False;
+  Frame := NewInstallFrame(Host);
+  Try
+    Frame.EngineLibraryEdit.Text := '/a/libvosk.so';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Frame.InstallAction.Execute;
+    Check('a chosen library is not offered', (Pos(LibraryAddress, LastQuestion) = 0) And (Pos(ModelAddress, LastQuestion) > 0));
+    Frame.ModelFolderEdit.Text := '/a/model';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Check('Install is disabled when both paths are chosen', (Not Frame.InstallAction.Enabled) And
+      (Pos('chosen their paths', Frame.InstallAction.Hint) > 0));
+    Frame.EngineLibraryEdit.Text := '';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Frame.InstallAction.Execute;
+    Check('a chosen model is not offered', (Pos(LibraryAddress, LastQuestion) > 0) And (Pos(ModelAddress, LastQuestion) = 0));
+    VoskInSystem := True;
+    Frame.ModelFolderEdit.Text := '';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Frame.InstallAction.Execute;
+    Check('a library of the system is not installed again', (Pos(LibraryAddress, LastQuestion) = 0) And (Pos(ModelAddress, LastQuestion) > 0));
+    VoskInSystem := False;
+    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineComboChange(Nil);
+    FinalState(Frame);
+    Check('Install is disabled for another engine', (Not Frame.InstallAction.Enabled) And (Pos('Only Vosk', Frame.InstallAction.Hint) = 1));
+    Frame.EngineCombo.ItemIndex := 0;
+    Frame.EngineComboChange(Nil);
+    FinalState(Frame);
+    Frame.SetDownloads(Nil, 'No download for this platform.');
+    Check('Install is disabled without a download', (Not Frame.InstallAction.Enabled) And
+      (Frame.InstallButton.Hint = 'No download for this platform.'));
+  Finally
+    VoskInSystem := False;
+    Frame.Free;
+  End;
+End;
+
+Procedure WriteReleaseFile(Const Content: String);
+Var
+  Lines: TStringList;
+Begin
+  Lines := TStringList.Create;
+  Try
+    Lines.Text := Content;
+    Lines.SaveToFile(SystemReleaseFile);
+  Finally
+    Lines.Free;
+  End;
+End;
+
+Procedure CheckCaptureAdvice(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+Begin
+  CapturesOwn := False;
+  CaptureIsMissing := True;
+  Frame := NewInstallFrame(Host);
+  Try
+    WriteReleaseFile('NAME="Linux Mint"' + LineEnding + 'ID=linuxmint' + LineEnding + 'ID_LIKE="ubuntu debian"');
+    Frame.TestAction.Execute;
+    FinalState(Frame);
+    Check('missing PortAudio is reported', Pos('was not found', Frame.StatusLabel.Caption) > 0);
+    Check('a system based on Debian gets the command', Frame.CaptureAdviceLabel.Visible And Frame.CaptureCommandEdit.Visible And
+      Frame.CopyButton.Visible And (Frame.CaptureCommandEdit.Text = 'sudo apt install libportaudio2'));
+    { Copy itself is not run, because it would replace what the user has on the clipboard. }
+    Check('Copy is ready', Frame.CopyButton.Enabled And (Frame.CopyButton.Action = Frame.CopyAction) And Assigned(Frame.CopyAction.OnExecute));
+    WriteReleaseFile('ID=debian');
+    Frame.TestAction.Execute;
+    FinalState(Frame);
+    Check('Debian gets the command', Frame.CaptureCommandEdit.Visible);
+    WriteReleaseFile('ID=fedora' + LineEnding + 'VARIANT="not debian"');
+    Frame.TestAction.Execute;
+    FinalState(Frame);
+    Check('another system is sent to its package manager', Frame.CaptureAdviceLabel.Visible And
+      (Pos('package manager', Frame.CaptureAdviceLabel.Caption) > 0) And Not (Frame.CaptureCommandEdit.Visible Or Frame.CopyButton.Visible));
+    CaptureIsMissing := False;
+    Frame.TestAction.Execute;
+    Check('the advice goes when PortAudio is there', (FinalState(Frame) = 'Vosk loaded correctly.') And Not (Frame.CaptureAdviceLabel.Visible Or
+      Frame.CaptureCommandEdit.Visible Or Frame.CopyButton.Visible));
+  Finally
+    CapturesOwn := True;
+    DeleteFile(SystemReleaseFile);
+    Frame.Free;
+  End;
+End;
+
 Var
   Root: String;
   Guid: TGuid;
@@ -266,7 +643,15 @@ Begin
   SetWorkflowSettingsDirectory(Root);
   LoadStarted := RTLEventCreate;
   ReleaseLoad := RTLEventCreate;
+  DownloadStalled := RTLEventCreate;
+  ReleaseDownload := RTLEventCreate;
   SpeechCaptureClass := TCountedCapture;
+  LibraryArchive := MakeArchive(['vosk-test/libvosk.so', 'library']);
+  ModelArchive := MakeArchive(['model-test/am/final.mdl', 'model']);
+  SpeechDownloadRoutine := @FakeDownload;
+  SpeechQuestionRoutine := @FakeQuestion;
+  SpeechLibraryRoutine := @FakeLibrary;
+  SystemReleaseFile := Root + PathDelim + 'os-release';
   RegisterSpeechEngine(TFakeWindowsEngine);
   RegisterSpeechEngine(TFakeEngine);
   Host := TForm.CreateNew(Nil);
@@ -274,8 +659,16 @@ Begin
     CheckOpening(Host);
     CheckSaving(Host);
     CheckTesting(Host);
+    CheckInstallRefused(Host);
+    CheckInstallCancelled(Host);
+    CheckInstallClosed(Host);
+    CheckInstalled(Host);
+    CheckInstallOffers(Host);
+    CheckCaptureAdvice(Host);
+    Check('installing did no engine work on the main thread', Not WorkedOnMainThread);
   Finally
     Host.Free;
+    RemoveFolder(DefaultSpeechFolder);
     DeleteFile(WorkflowSettingsPath);
     DeleteFile(WorkflowSettingsPath + '.lock');
     SetWorkflowSettingsDirectory('');

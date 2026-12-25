@@ -10,8 +10,8 @@ Program AssistantSettingsLayoutTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Controls, Classes, SysUtils, StdCtrls, ExtCtrls, Graphics, ComCtrls, Spin, Menus,
-  LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, SpeechSettingsFrame, AssistantTestIDEHost,
-  AssistantSettingsForm, AssistantTestSettingsFrame, AssistantConnections, AssistantOpenRouter;
+  LazIDEIntf, ProjectIntf, BaseIDEIntf, LazConfigStorage, SpellCheckerConfig, WorkflowSettings, SpeechLibrary, SpeechSettingsFrame,
+  AssistantTestIDEHost, AssistantSettingsForm, AssistantTestSettingsFrame, AssistantConnections, AssistantOpenRouter;
 
 Const
   MinimumGap = 4;
@@ -147,6 +147,39 @@ Begin
   SaveCapture(Dialog, View);
 End;
 
+{$PUSH}{$HINTS OFF}
+Function NoSpeechLibrary(Kind: TSpeechLibraryKind; Const SavedPath, SpeechFolder: String): TSpeechLibrary;
+Begin
+  Result := Default(TSpeechLibrary);
+  Result.State := slsMissing;
+End;
+{$POP}
+
+{ The page is longest when PortAudio is missing on a Debian system. }
+Procedure CheckSpeechAdvice(Dialog: TAssistantSettingsForm; Frame: TSpeechSettingsFrame; Const Suffix: String);
+Var
+  Lines: TStringList;
+  SavedReleaseFile: String;
+Begin
+  SavedReleaseFile := SystemReleaseFile;
+  SystemReleaseFile := ConfigRoot + PathDelim + 'os-release';
+  SpeechLibraryRoutine := @NoSpeechLibrary;
+  Lines := TStringList.Create;
+  Try
+    Lines.Text := 'ID=debian';
+    Lines.SaveToFile(SystemReleaseFile);
+    Frame.TestAction.Execute;
+    CheckView(Dialog, 'speech-advice' + Suffix);
+    If Not (Frame.CaptureAdviceLabel.Visible And Frame.CaptureCommandEdit.Visible And Frame.CopyButton.Visible) Then
+      Fail('speech-advice' + Suffix, 'the PortAudio advice is not shown');
+  Finally
+    Lines.Free;
+    DeleteFile(SystemReleaseFile);
+    SystemReleaseFile := SavedReleaseFile;
+    SpeechLibraryRoutine := @LoadSpeechLibrary;
+  End;
+End;
+
 Procedure CheckScale(Percent: Integer);
 Var
   Dialog: TAssistantSettingsForm;
@@ -168,7 +201,9 @@ Begin
     If (Dialog.SpeechPage.ControlCount <> 1) Or Not (Dialog.SpeechPage.Controls[0] Is TSpeechSettingsFrame) Then
       Fail('speech' + Suffix, 'the page has no settings frame')
     Else If TSpeechSettingsFrame(Dialog.SpeechPage.Controls[0]).EngineCombo.Text <> 'Vosk' Then
-      Fail('speech' + Suffix, 'the page did not load its settings');
+      Fail('speech' + Suffix, 'the page did not load its settings')
+    Else
+      CheckSpeechAdvice(Dialog, TSpeechSettingsFrame(Dialog.SpeechPage.Controls[0]), Suffix);
     Dialog.SettingsPages.ActivePage := Dialog.TestsPage;
     CheckView(Dialog, 'tests' + Suffix);
     Dialog.SettingsPages.ActivePage := Dialog.ConnectionsPage;
