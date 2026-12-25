@@ -398,7 +398,7 @@ Done when `SpeechSettingsFrameTest`, `AssistantSettingsLayoutTest`, `DictationAb
 ### 6.9 Try the installer in the running IDE
 Status: complete
 
-Result, 25 December 2026: the user tried the Vosk installer on Linux, reported that it worked well, and asked for this item to be marked complete. The report did not mention the part-way cancel or the dictated sentence separately. The changed `.lpk` is committed in `e766b405`.
+Result, 25 December 2026: the user tried the Vosk installer on Linux, reported that it worked well, and asked for this item to be marked complete. Dictation was tested too. The part-way cancel in step 3 was not tried in the IDE, and the user chose not to hold up progress for it. The changed `.lpk` is committed in `e766b405`.
 
 User action: after 6.8, do these steps on the Linux machine and record the result here.
 
