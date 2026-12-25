@@ -396,7 +396,9 @@ Result: the four named checks pass without a network. The page was compared with
 Done when `SpeechSettingsFrameTest`, `AssistantSettingsLayoutTest`, `DictationAbsentTest` and `--package-check` pass, and no test uses the network.
 
 ### 6.9 Try the installer in the running IDE
-Status: blocked
+Status: complete
+
+Result, 25 December 2026: the user tried the Vosk installer on Linux, reported that it worked well, and asked for this item to be marked complete. The report did not mention the part-way cancel or the dictated sentence separately. The changed `.lpk` is committed in `e766b405`.
 
 User action: after 6.8, do these steps on the Linux machine and record the result here.
 
