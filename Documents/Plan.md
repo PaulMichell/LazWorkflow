@@ -477,7 +477,14 @@ These are alternatives to Vosk, not replacements. Each is worth doing if Vosk is
 ### 8.1 Add `SpeechEngineWindows` using SAPI
 Status: blocked
 
-User action: after 7.1, set this to `not started` on the Windows machine if a native alternative is wanted.
+User action: add `WindowsSpeechAPI.pas` and `SpeechEngineWindows.pas` to `SpeechInput.lpk` in the package editor, because Lazarus owns that file. Then build `LazWorkflowSpeech`, rebuild the IDE and repeat the 5.2 checks with a real microphone.
+
+Progress on 25 December 2026: the engine is written, and `SpeechEngineWindowsTest` passes on Win64 with a recording in place of the microphone. `SpeechConfig` uses the engine once the package lists it.
+
+- The recogniser reads through a stream that the engine ends. `SetRecoState` waited for 50 seconds when it was called in silence.
+- `GetEvents` is called from `Poll`, which the worker already calls every 20 ms, so no Win32 event is used.
+- Learning is turned off in a speech profile of the engine's own. Windows keeps those settings in the profile, and other programs share the default one.
+- This machine has no `en-GB` recogniser. It has `en-US`.
 
 - Use the in-process recogniser and give it an audio input explicitly, because it has no default one. The engine sets `CapturesOwnAudio`, so PortAudio is not used.
 - Use the SAPI COM interfaces directly, with a Win32 event and `GetEvents` on the worker. Late binding through `ComObj` would need a hand-written event sink.
