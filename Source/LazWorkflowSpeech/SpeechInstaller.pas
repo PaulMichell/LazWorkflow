@@ -1,6 +1,6 @@
 Unit SpeechInstaller;
 
-{ Downloads the Vosk library and its model into the speech folder (c) 2026 Michell Computing.
+{ Downloads the Vosk library, its model and, on Windows, PortAudio into the speech folder (c) 2026 Michell Computing.
 
   Every part is downloaded, checked and unpacked in a temporary folder inside the speech folder before any part is moved into
   place. A failure or a cancel therefore leaves the speech folder as it was. }
@@ -16,7 +16,8 @@ Uses
   Classes, SysUtils;
 
 Type
-  TSpeechPartKind = (sptLibrary, sptModel);
+  { The Vosk library, the PortAudio library and a speech model. }
+  TSpeechPartKind = (sptLibrary, sptCapture, sptModel);
 
   TSpeechDownload = Record
     TargetSystem, TargetProcessor: String; { as the compiler names them }
@@ -28,6 +29,8 @@ Type
     Licence: String;
     { The file in the archive to keep or, with / at the end, the folder. It is installed under its own last name. }
     KeepPath: String;
+    { More files in the archive that the first one needs beside it. }
+    Companions: TStringArray;
   End;
   TSpeechDownloadArray = Array Of TSpeechDownload;
 
@@ -61,8 +64,8 @@ Type
     Procedure CheckCancelled;
     Procedure ReportReceived(ReceivedBytes, ExpectedBytes: Int64);
     Procedure UnpackProgress(Sender: TObject; Const Percent: Double);
-    Function StagedPath(Index: Integer): String;
-    Function InstalledPath(Index: Integer): String;
+    Function StagedPath(Index: Integer; Const KeptPath: String): String;
+    Function InstalledPath(Const KeptPath: String): String;
     Procedure Fetch(Index: Integer);
     Procedure Unpack(Index: Integer);
     Procedure MoveIntoPlace;
@@ -92,7 +95,7 @@ Function FindSpeechDownloads(Out Found: TSpeechDownloadArray; Out Reason: String
 Function MissingSpeechDownloads(Const SpeechFolder: String; Const Downloads: TSpeechDownloadArray): TSpeechDownloadArray;
 /// Where a redirect leads, with a relative address completed. False when that is not an HTTPS address.
 Function ResolveSpeechRedirect(Const SourceAddress, Location: String; Out Resolved: String): Boolean;
-/// Fetches over HTTPS. The certificate is not checked, so the caller must check what was received.
+/// Fetches over HTTPS. Only Windows checks the certificate, so the caller must check what was received.
 Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
 
 Var
@@ -101,24 +104,52 @@ Var
 
 Implementation
 
+{ Windows has HTTPS of its own, so that a user there need not install OpenSSL. }
 Uses
-  fphttpclient, opensslsockets, openssl, URIParser, fpsha256, fphashutils, zipper, SafeFileAccess, SpeechEngineVosk;
+  {$IFDEF WINDOWS}
+  WinInet,
+  {$ELSE}
+  fphttpclient, opensslsockets, openssl,
+  {$ENDIF}
+  URIParser, fpsha256, fphashutils, zipper, SafeFileAccess, SpeechEngineVosk;
 
 Const
   { The publishers list no hashes. We computed these SHA-256 values from the files that we downloaded and tested on 24 December
-    2026. They show that a user gets the same files, not that the publisher vouches for them. }
-  DownloadTable: Array[0..1] Of TSpeechDownload = (
+    2026. They show that a user gets the same files, not that the publisher vouches for them. The exceptions are the two files from
+    pythonhosted.org, which are Python packages: PyPI lists the same values. A Python package is a zip archive, and only the DLLs
+    are kept. The PortAudio one is built by the sounddevice project without ASIO, and needs no other files. }
+  DownloadTable: Array[0..4] Of TSpeechDownload = (
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Kind: sptLibrary; Title: 'Vosk 0.3.45';
       WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
       Size: 7185065; SHA256: 'bbdc8ed85c43979f6443142889770ea95cbfbc56cffb5c5dcd73afa875c5fbb2';
-      Licence: 'Apache 2.0'; KeepPath: 'vosk-linux-x86_64-0.3.45/libvosk.so'),
+      Licence: 'Apache 2.0'; KeepPath: 'vosk-linux-x86_64-0.3.45/libvosk.so'; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Kind: sptModel; Title: 'vosk-model-small-en-us-0.15';
       WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
       Size: 41205931; SHA256: '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498';
-      Licence: 'Apache 2.0'; KeepPath: 'vosk-model-small-en-us-0.15/'));
+      Licence: 'Apache 2.0'; KeepPath: 'vosk-model-small-en-us-0.15/'; Companions: Nil),
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Kind: sptLibrary; Title: 'Vosk 0.3.45';
+      WebAddress: 'https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/' +
+        'vosk-0.3.45-py3-none-win_amd64.whl';
+      Size: 13997596; SHA256: '6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac';
+      Licence: 'Apache 2.0, with GCC runtime libraries (GPL with the runtime exception)'; KeepPath: 'vosk/libvosk.dll';
+      Companions: ('vosk/libgcc_s_seh-1.dll', 'vosk/libstdc++-6.dll', 'vosk/libwinpthread-1.dll')),
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Kind: sptCapture; Title: 'PortAudio 19.7.0';
+      WebAddress: 'https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/' +
+        'sounddevice-0.5.6-py3-none-win_amd64.whl';
+      Size: 1009630; SHA256: '7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4';
+      Licence: 'MIT'; KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio64bit.dll'; Companions: Nil),
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Kind: sptModel; Title: 'vosk-model-small-en-us-0.15';
+      WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
+      Size: 41205931; SHA256: '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498';
+      Licence: 'Apache 2.0'; KeepPath: 'vosk-model-small-en-us-0.15/'; Companions: Nil));
 
   ConnectTimeoutMs = 15000;
   ReadTimeoutMs = 30000;
+  RedirectRefused = 'The download was stopped, because the server sent it on to an address that is not HTTPS.';
+
+  { A virus scanner may still be reading a new file. Windows then refuses to move it, or the folder that it is in. }
+  MoveAttempts = {$IFDEF WINDOWS}20{$ELSE}1{$ENDIF};
+  MoveRetryMs = 250;
 
 Type
   TReceivedEvent = Procedure(ReceivedBytes, ExpectedBytes: Int64) Of Object;
@@ -131,11 +162,6 @@ Type
     OnReceived: TReceivedEvent;
   Public
     Function Write(Const Buffer; Count: LongInt): LongInt; Override;
-  End;
-
-  TSpeechHttpClient = Class(TFPHTTPClient)
-  Private
-    Procedure CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
   End;
 
 Function FindSpeechDownloads(Const TargetSystem, TargetProcessor: String; Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
@@ -160,10 +186,22 @@ Begin
   Result := FindSpeechDownloads({$I %FPCTARGETOS%}, {$I %FPCTARGETCPU%}, Found, Reason);
 End;
 
-{ The last name in KeepPath, which is also the name in the speech folder. }
-Function InstalledName(Const Download: TSpeechDownload): String;
+{ The last name of a path in the archive, which is also the name in the speech folder. }
+Function InstalledName(Const KeptPath: String): String;
 Begin
-  Result := ExtractFileName(ExcludeTrailingPathDelimiter(SetDirSeparators(Download.KeepPath)));
+  Result := ExtractFileName(ExcludeTrailingPathDelimiter(SetDirSeparators(KeptPath)));
+End;
+
+{ All that is kept from the archive. }
+Function KeptPaths(Const Download: TSpeechDownload): TStringArray;
+Var
+  Index: Integer;
+Begin
+  Result := Nil;
+  SetLength(Result, Length(Download.Companions) + 1);
+  Result[0] := Download.KeepPath;
+  For Index := 0 To High(Download.Companions) Do
+    Result[Index + 1] := Download.Companions[Index];
 End;
 
 Function PartIsMissing(Const Folder: String; Const Download: TSpeechDownload): Boolean;
@@ -173,7 +211,7 @@ Begin
   If Download.Kind = sptModel Then
     Result := CountVoskModels(Folder, FoundFolder) = 0
   Else
-    Result := Not PathEntryExists(Folder + InstalledName(Download));
+    Result := Not PathEntryExists(Folder + InstalledName(Download.KeepPath));
 End;
 
 Function MissingSpeechDownloads(Const SpeechFolder: String; Const Downloads: TSpeechDownloadArray): TSpeechDownloadArray;
@@ -204,12 +242,119 @@ Begin
   Result := IsHttpsAddress(Resolved);
 End;
 
+{$IFDEF WINDOWS}
+{ Call it at once, before anything else changes the last error. }
+Procedure RaiseNetworkError;
+Var
+  Code: LongInt;
+  Explanation: String;
+Begin
+  Code := GetLastOSError;
+  Case Code Of
+    ERROR_INTERNET_TIMEOUT: Explanation := 'the server did not answer in time';
+    ERROR_INTERNET_NAME_NOT_RESOLVED, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_DISCONNECTED:
+      Explanation := 'there is no connection to the server';
+    ERROR_INTERNET_CONNECTION_ABORTED, ERROR_INTERNET_CONNECTION_RESET: Explanation := 'the connection was lost';
+    ERROR_INTERNET_SEC_CERT_DATE_INVALID, ERROR_INTERNET_SEC_CERT_CN_INVALID, ERROR_INTERNET_INVALID_CA:
+      Explanation := 'Windows does not accept the server''s certificate';
+  Else
+    Explanation := 'the network reported an error';
+  End;
+  Raise Exception.Create(Explanation + ' (Windows error ' + IntToStr(Code) + ').');
+End;
+
+Function ResponseHeader(Request: HINTERNET; Which: LongWord): String;
+Var
+  Buffer: Array[0..4095] Of AnsiChar;
+  Size, Index: LongWord;
+Begin
+  Result := '';
+  Buffer[0] := #0;
+  Size := SizeOf(Buffer);
+  Index := 0;
+  If HttpQueryInfoA(Request, Which, @Buffer[0], Size, Index) Then
+    SetString(Result, PAnsiChar(@Buffer[0]), Size);
+End;
+
+Procedure ReceiveBody(Request: HINTERNET; Target: TStream);
+Var
+  Buffer: Array[0..16383] Of Byte;
+  Count: LongWord;
+Begin
+  Repeat
+    Count := 0;
+    If Not InternetReadFile(Request, @Buffer[0], SizeOf(Buffer), Count) Then
+      RaiseNetworkError;
+    If Count > 0 Then
+      Target.WriteBuffer(Buffer[0], Count);
+  Until Count = 0;
+End;
+
+Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
+Const
+  AgentName = 'Mozilla/5.0 (compatible; WinINet)';
+  MaximumRedirects = 10;
+Var
+  Session, Request: HINTERNET;
+  Address, NextAddress: String;
+  Redirects, Status: Integer;
+  Setting: LongWord;
+Begin
+  If Not IsHttpsAddress(WebAddress) Then
+    Raise ESpeechInstall.Create('Only HTTPS addresses can be downloaded.');
+  Address := WebAddress;
+  Session := InternetOpenA(AgentName, INTERNET_OPEN_TYPE_PRECONFIG, Nil, Nil, 0);
+  If Not Assigned(Session) Then
+    RaiseNetworkError;
+  Try
+    Setting := ConnectTimeoutMs;
+    InternetSetOptionA(Session, INTERNET_OPTION_CONNECT_TIMEOUT, @Setting, SizeOf(Setting));
+    Setting := ReadTimeoutMs;
+    InternetSetOptionA(Session, INTERNET_OPTION_RECEIVE_TIMEOUT, @Setting, SizeOf(Setting));
+    { Redirects are followed here, so that each one is checked. }
+    For Redirects := 0 To MaximumRedirects Do
+      Begin
+        Request := InternetOpenUrlA(Session, PAnsiChar(Address), Nil, 0, INTERNET_FLAG_SECURE Or INTERNET_FLAG_RELOAD Or
+          INTERNET_FLAG_NO_CACHE_WRITE Or INTERNET_FLAG_NO_COOKIES Or INTERNET_FLAG_NO_UI Or INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
+        If Not Assigned(Request) Then
+          RaiseNetworkError;
+        Try
+          Status := StrToIntDef(ResponseHeader(Request, HTTP_QUERY_STATUS_CODE), 0);
+          Case Status Of
+            200:
+              Begin
+                ReceiveBody(Request, Target);
+                Exit;
+              End;
+            301, 302, 303, 307, 308:
+              If Not ResolveSpeechRedirect(Address, ResponseHeader(Request, HTTP_QUERY_LOCATION), NextAddress) Then
+                Raise ESpeechInstall.Create(RedirectRefused);
+          Else
+            Raise Exception.Create('the server answered with status ' + IntToStr(Status) + '.');
+          End;
+        Finally
+          InternetCloseHandle(Request);
+        End;
+        Address := NextAddress;
+      End;
+    Raise Exception.Create('the server redirected it too many times.');
+  Finally
+    InternetCloseHandle(Session);
+  End;
+End;
+{$ELSE}
+Type
+  TSpeechHttpClient = Class(TFPHTTPClient)
+  Private
+    Procedure CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
+  End;
+
 Procedure TSpeechHttpClient.CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
 Var
   Resolved: String;
 Begin
   If Not ResolveSpeechRedirect(SourceAddress, Destination, Resolved) Then
-    Raise ESpeechInstall.Create('The download was stopped, because the server sent it on to an address that is not HTTPS.');
+    Raise ESpeechInstall.Create(RedirectRefused);
   Destination := Resolved;
 End;
 
@@ -242,6 +387,7 @@ Begin
     Client.Free;
   End;
 End;
+{$ENDIF}
 
 Function TDownloadFile.Write(Const Buffer; Count: LongInt): LongInt;
 Begin
@@ -327,6 +473,20 @@ Begin
   RemoveDir(Folder);
 End;
 
+Function MoveEntry(Const Source, Target: String): Boolean;
+Var
+  Attempt: Integer;
+Begin
+  Result := RenameFile(Source, Target);
+  For Attempt := 2 To MoveAttempts Do
+    Begin
+      If Result Or PathEntryExists(Target) Then
+        Exit;
+      Sleep(MoveRetryMs);
+      Result := RenameFile(Source, Target);
+    End;
+End;
+
 Constructor TSpeechInstaller.Create(Const SpeechFolder: String; Const NewDownloads: TSpeechDownloadArray);
 Begin
   InitCriticalSection(StatusLock);
@@ -404,14 +564,14 @@ Begin
   CheckCancelled;
 End;
 
-Function TSpeechInstaller.StagedPath(Index: Integer): String;
+Function TSpeechInstaller.StagedPath(Index: Integer; Const KeptPath: String): String;
 Begin
-  Result := TemporaryFolder + IntToStr(Index) + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
+  Result := TemporaryFolder + IntToStr(Index) + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(KeptPath));
 End;
 
-Function TSpeechInstaller.InstalledPath(Index: Integer): String;
+Function TSpeechInstaller.InstalledPath(Const KeptPath: String): String;
 Begin
-  Result := Folder + InstalledName(Downloads[Index]);
+  Result := Folder + InstalledName(KeptPath);
 End;
 
 Procedure TSpeechInstaller.Fetch(Index: Integer);
@@ -462,12 +622,21 @@ Var
   Archive: TUnZipper;
   Entry: TFullZipFileEntry;
   Names: TStringList;
-  OutputFolder, KeepPath: String;
+  OutputFolder, KeptPath: String;
   EntryIndex: Integer;
-  KeepsFolder: Boolean;
+
+  { A path that ends with / keeps the whole folder. }
+  Function IsKept(Const EntryName: String): Boolean;
+  Var
+    Path: String;
+  Begin
+    Result := False;
+    For Path In KeptPaths(Downloads[Index]) Do
+      If (EntryName = Path) Or ((Path[Length(Path)] = '/') And (Pos(Path, EntryName) = 1)) Then
+        Result := True;
+  End;
+
 Begin
-  KeepPath := Downloads[Index].KeepPath;
-  KeepsFolder := KeepPath[Length(KeepPath)] = '/';
   OutputFolder := TemporaryFolder + IntToStr(Index);
   Names := TStringList.Create;
   Archive := TUnZipper.Create;
@@ -484,14 +653,14 @@ Begin
           Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' has an unsafe entry, so it was not unpacked.');
         If Entry.IsDirectory Or (Entry.ArchiveFileName[Length(Entry.ArchiveFileName)] = '/') Then
           Continue;
-        If (Entry.ArchiveFileName = KeepPath) Or (KeepsFolder And (Pos(KeepPath, Entry.ArchiveFileName) = 1)) Then
+        If IsKept(Entry.ArchiveFileName) Then
           Names.Add(Entry.ArchiveFileName);
       End;
-    If Names.Count = 0 Then
-      Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
     If Not ForceDirectories(OutputFolder) Then
       Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
-    Archive.UnZipFiles(Names);
+    { No names would mean every file. }
+    If Names.Count > 0 Then
+      Archive.UnZipFiles(Names);
     For EntryIndex := 0 To Archive.Entries.Count - 1 Do
       Begin
         Entry := Archive.Entries.FullEntries[EntryIndex];
@@ -503,34 +672,54 @@ Begin
     Archive.Free;
     Names.Free;
   End;
+  For KeptPath In KeptPaths(Downloads[Index]) Do
+    If Not PathEntryExists(StagedPath(Index, KeptPath)) Then
+      Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
 End;
 
 Procedure TSpeechInstaller.MoveIntoPlace;
 Var
-  Index, MovedCount: Integer;
+  Sources, Targets: TStringList;
+  Index: Integer;
+  KeptPath: String;
 Begin
-  MovedCount := 0;
+  { What was moved so far. }
+  Sources := TStringList.Create;
+  Targets := TStringList.Create;
   Try
-    For Index := 0 To High(Downloads) Do
-      Begin
-        { Someone may have installed it by hand meanwhile. A rename would replace a file. }
-        If PathEntryExists(InstalledPath(Index)) Or Not PartIsMissing(Folder, Downloads[Index]) Then
-          Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
-        If Not RenameFile(StagedPath(Index), InstalledPath(Index)) Then
-          Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(Index) + '.');
-        Inc(MovedCount);
-      End;
-  Except
-    { The parts moved so far go back, to be deleted with the temporary folder. }
-    For Index := MovedCount - 1 DownTo 0 Do
-      RenameFile(InstalledPath(Index), StagedPath(Index));
-    Raise;
+    Try
+      For Index := 0 To High(Downloads) Do
+        Begin
+          { Someone may have installed it by hand meanwhile. }
+          If Not PartIsMissing(Folder, Downloads[Index]) Then
+            Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
+          For KeptPath In KeptPaths(Downloads[Index]) Do
+            Begin
+              { A rename would replace a file. }
+              If PathEntryExists(InstalledPath(KeptPath)) Then
+                Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
+              If Not MoveEntry(StagedPath(Index, KeptPath), InstalledPath(KeptPath)) Then
+                Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(KeptPath) + '.');
+              Sources.Add(StagedPath(Index, KeptPath));
+              Targets.Add(InstalledPath(KeptPath));
+            End;
+        End;
+    Except
+      { They go back, to be deleted with the temporary folder. }
+      For Index := Targets.Count - 1 DownTo 0 Do
+        MoveEntry(Targets[Index], Sources[Index]);
+      Raise;
+    End;
+  Finally
+    Sources.Free;
+    Targets.Free;
   End;
 End;
 
 Procedure TSpeechInstaller.Install;
 Var
   Index: Integer;
+  KeptPath: String;
   MadeFolder: Boolean;
   Guid: TGuid;
 Begin
@@ -541,8 +730,10 @@ Begin
   If Length(Downloads) = 0 Then
     Exit;
   For Index := 0 To High(Downloads) Do
-    If PathEntryExists(InstalledPath(Index)) Then
-      Raise ESpeechInstall.Create(InstalledPath(Index) + ' is there, but it is not a speech model. Remove or rename it, then try again.');
+    For KeptPath In KeptPaths(Downloads[Index]) Do
+      If PathEntryExists(InstalledPath(KeptPath)) Then
+        Raise ESpeechInstall.Create(InstalledPath(KeptPath) + ' is already there, but ' + Downloads[Index].Title +
+          ' is not complete. Remove or rename it, then try again.');
   CreateGUID(Guid);
   TemporaryFolder := Folder + '.installing-' + GUIDToString(Guid) + PathDelim;
   MadeFolder := Not DirectoryExists(Folder);

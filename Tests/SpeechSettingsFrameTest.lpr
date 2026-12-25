@@ -595,7 +595,7 @@ Begin
   End;
 End;
 
-Procedure CheckCaptureAdvice(Host: TForm);
+Procedure CheckCaptureAdvice(Host: TForm; Rows: TSpeechDownloadArray);
 Var
   Frame: TSpeechSettingsFrame;
 Begin
@@ -620,6 +620,31 @@ Begin
     FinalState(Frame);
     Check('another system is sent to its package manager', Frame.CaptureAdviceLabel.Visible And
       (Pos('package manager', Frame.CaptureAdviceLabel.Caption) > 0) And Not (Frame.CaptureCommandEdit.Visible Or Frame.CopyButton.Visible));
+    { Where PortAudio can be downloaded, as on Windows. It is not fetched here. }
+    { Its archive is a copy of the library's, because it is never opened. }
+    SetLength(Rows, 3);
+    Rows[2] := DownloadRow(sptLibrary, LibraryArchive);
+    Rows[2].Kind := sptCapture;
+    Rows[2].Title := 'Test PortAudio';
+    Rows[2].KeepPath := 'capture-test/portaudio.dll';
+    Frame.SetDownloads(Rows, '');
+    Frame.TestAction.Execute;
+    FinalState(Frame);
+    Answer := False;
+    Frame.InstallAction.Execute;
+    Check('PortAudio is offered with the rest', Pos('Test PortAudio', LastQuestion) > 0);
+    Check('and needs no advice', Not Frame.CaptureAdviceLabel.Visible);
+    Frame.CaptureLibraryEdit.Text := '/a/portaudio.dll';
+    Frame.TestAction.Execute;
+    FinalState(Frame);
+    Check('a chosen PortAudio that is missing is explained', Frame.CaptureAdviceLabel.Visible And
+      (Pos('Clear the PortAudio', Frame.CaptureAdviceLabel.Caption) > 0));
+    Frame.InstallAction.Execute;
+    Check('and is not offered', Pos('Test PortAudio', LastQuestion) = 0);
+    Frame.CaptureLibraryEdit.Text := '';
+    Frame.SetDownloads(Nil, 'No download for this platform.');
+    Frame.TestAction.Execute;
+    Check('without a download the status says so', Pos('No download for this platform.', FinalState(Frame)) > 0);
     CaptureIsMissing := False;
     Frame.TestAction.Execute;
     Check('the advice goes when PortAudio is there', (FinalState(Frame) = 'Vosk loaded correctly.') And Not (Frame.CaptureAdviceLabel.Visible Or
@@ -664,7 +689,7 @@ Begin
     CheckInstallClosed(Host);
     CheckInstalled(Host);
     CheckInstallOffers(Host);
-    CheckCaptureAdvice(Host);
+    CheckCaptureAdvice(Host, BothRows);
     Check('installing did no engine work on the main thread', Not WorkedOnMainThread);
   Finally
     Host.Free;

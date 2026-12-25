@@ -54,7 +54,7 @@ Type
     Cancelling: Boolean;
     Downloads: TSpeechDownloadArray; { all that this platform has }
     NoDownloadsReason: String;
-    LibraryFound: Boolean; { by the last check, in any place }
+    LibraryFound, CaptureFound: Boolean; { by the last check, in any place }
     Procedure FillEngines;
     Procedure UpdateFields;
     Procedure UpdateInstall;
@@ -105,7 +105,8 @@ Const
 
   InstallCaption = 'Install Vosk…';
   DebianCaptureCommand = 'sudo apt install libportaudio2';
-  CaptureAdvice = 'PortAudio is missing. It records from the microphone, and the button above cannot install it. ';
+  CaptureAdvice = 'PortAudio is missing. It records from the microphone. ';
+  ManualCaptureAdvice = 'The button above cannot install it. ';
 
 Type
   { Looks for one engine's files, or loads the engine and frees it again. }
@@ -117,7 +118,7 @@ Type
     Passed: Boolean;
     Reason: String;
     LibraryFound: Boolean; { for Vosk only }
-    CaptureMissing: Boolean;
+    CaptureMissing, CaptureFound: Boolean; { an unusable library is neither }
     OnDone: TNotifyEvent; { read and cleared on the main thread only }
     Procedure Deliver;
     Procedure RunCheck;
@@ -170,6 +171,7 @@ Begin
       { Loading PortAudio opens no device. }
       CaptureLibrary := SpeechLibraryRoutine(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder);
       CaptureMissing := CaptureLibrary.State = slsMissing;
+      CaptureFound := CaptureLibrary.State = slsLoaded;
     End;
   If LoadsModel Then
     Begin
@@ -204,6 +206,16 @@ Begin
       End;
   End;
   Queue(@Deliver);
+End;
+
+Function HasCapturePart(Const Parts: TSpeechDownloadArray): Boolean;
+Var
+  Part: TSpeechDownload;
+Begin
+  Result := False;
+  For Part In Parts Do
+    If Part.Kind = sptCapture Then
+      Result := True;
 End;
 
 Procedure FreeRetiredThreads(WaitForAll: Boolean);
@@ -329,8 +341,12 @@ Begin
   Finished := TSpeechCheck(Sender);
   Checking := False;
   LibraryFound := Finished.LibraryFound;
+  CaptureFound := Finished.CaptureFound;
   TestAction.Enabled := True;
-  If Not Finished.Passed Then
+  { The button's hint has this reason too, but not every system shows the hint of a disabled button. }
+  If Not Finished.Passed And IsForVosk And (Length(Downloads) = 0) Then
+    StatusLabel.Caption := Trim(Finished.Reason + ' ' + NoDownloadsReason)
+  Else If Not Finished.Passed Then
     StatusLabel.Caption := Finished.Reason
   Else If Finished.LoadsModel Then
     StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' loaded correctly.'
@@ -355,11 +371,15 @@ Procedure TSpeechSettingsFrame.ShowCaptureAdvice(CaptureMissing: Boolean);
 Var
   HasCommand: Boolean;
 Begin
+  { Nothing to explain when the Install button brings it. }
+  CaptureMissing := CaptureMissing And Not HasCapturePart(OfferedDownloads);
   HasCommand := CaptureMissing And IsDebianSystem;
   If HasCommand Then
-    CaptureAdviceLabel.Caption := CaptureAdvice + 'Run this command in a terminal, then choose Test:'
+    CaptureAdviceLabel.Caption := CaptureAdvice + ManualCaptureAdvice + 'Run this command in a terminal, then choose Test:'
+  Else If HasCapturePart(Downloads) Then
+    CaptureAdviceLabel.Caption := CaptureAdvice + 'Clear the PortAudio library field above, and the Install button can add it.'
   Else
-    CaptureAdviceLabel.Caption := CaptureAdvice + 'Install it with your system''s package manager, then choose Test.';
+    CaptureAdviceLabel.Caption := CaptureAdvice + ManualCaptureAdvice + 'Install it with your system''s package manager, then choose Test.';
   CaptureCommandEdit.Text := DebianCaptureCommand;
   CaptureAdviceLabel.Visible := CaptureMissing;
   CaptureCommandEdit.Visible := HasCommand;
@@ -417,7 +437,7 @@ Begin
   EngineLibraryLabel.Enabled := ForVosk;
   EngineLibraryEdit.Enabled := ForVosk And CanChoose;
   CaptureLibraryLabel.Enabled := ForVosk;
-  CaptureLibraryEdit.Enabled := ForVosk;
+  CaptureLibraryEdit.Enabled := ForVosk And CanChoose;
   ModelFolderLabel.Enabled := ForVosk;
   ModelFolderEdit.Enabled := ForVosk And CanChoose;
   ModelNoteLabel.Enabled := ForVosk;
@@ -437,6 +457,8 @@ Begin
     Begin
       If Download.Kind = sptLibrary Then
         IsProvided := LibraryFound Or (Trim(EngineLibraryEdit.Text) <> '')
+      Else If Download.Kind = sptCapture Then
+        IsProvided := CaptureFound Or (Trim(CaptureLibraryEdit.Text) <> '')
       Else
         IsProvided := Trim(ModelFolderEdit.Text) <> '';
       If IsProvided Then
@@ -457,7 +479,7 @@ Begin
   Else If Checking Then
     Result := 'Wait until the check has finished.'
   Else If Length(OfferedDownloads) = 0 Then
-    Result := 'Nothing to install. The Vosk library and a model are already there, or you have chosen their paths above.';
+    Result := 'Nothing to install. All the parts are already there, or you have chosen their paths above.';
 End;
 
 Procedure TSpeechSettingsFrame.UpdateInstall;
@@ -475,7 +497,7 @@ Begin
   InstallAction.Caption := InstallCaption;
   InstallAction.Enabled := Reason = '';
   If Reason = '' Then
-    Reason := 'Download the missing Vosk library or speech model. You are asked first.';
+    Reason := 'Download the parts that are missing. You are asked first.';
   InstallAction.Hint := Reason;
 End;
 

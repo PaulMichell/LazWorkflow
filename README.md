@@ -141,15 +141,17 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 
 1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
 2. Install PortAudio, which records from the microphone. On Debian and Ubuntu, run `sudo apt install libportaudio2`. On other
-   systems, use the package manager.
+   systems, use the package manager. On 64-bit Windows, skip this step, because the next one does it.
 3. Open the Speech page of the assistant settings and choose *Install Vosk…*. It shows what it will download and asks first.
    Then it installs the [Vosk](https://alphacephei.com/vosk/) library and a small US English model, and tests them. You do not
-   need to restart the IDE. The button works on 64-bit Intel and AMD Linux only.
+   need to restart the IDE. The button works on Linux and Windows with a 64-bit Intel or AMD processor. On Windows it installs
+   PortAudio too.
 
 To install Vosk by hand instead of step 3:
 
 1. Make a folder named `speech` inside your Lazarus configuration folder (`~/.lazarus/speech` on Linux).
-2. Download the Vosk library and put `libvosk.so` directly in the `speech` folder, not in a subfolder.
+2. Download the Vosk library and put `libvosk.so` directly in the `speech` folder, not in a subfolder. On Windows, put
+   `libvosk.dll` there with the other DLLs from the same download, and a 64-bit PortAudio DLL.
 3. Download one Vosk model and unpack it into its own subfolder of `speech`.
 4. Choose *Test* on the Speech page to check that the engine loads. You can also choose other places for the library and the
    model there.
@@ -157,7 +159,8 @@ To install Vosk by hand instead of step 3:
 The *Dictate* buttons are disabled while the chosen engine, its model or PortAudio is missing. Point at the text beside the
 button to see the reason. The check is repeated when you use the Speech page.
 
-Speech is recognised on your computer. Sound is never saved or sent anywhere. It has been tried on Linux only so far.
+Speech is recognised on your computer. Sound is never saved or sent anywhere. Dictation has been
+tried in the IDE on Linux only so far. On Windows, the installer and the speech engine have been tested outside the IDE.
 
 If you installed `SpeechInput` before `LazWorkflowSpeech` existed, delete the `Lib` folder in this repository before you
 rebuild. It can hold old compiled copies of units that have moved.
