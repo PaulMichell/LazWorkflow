@@ -212,7 +212,7 @@ Status: complete
 - Connect `SpeechSession`, `SpeechDictation` and the memo's provisional span. The controller is owned by the form but created with `Create(Nil)` and freed explicitly, so the designer never streams it.
 - Provide `Toggle`, `StopAndKeep`, `Listening`, `StatusText` and `OnStateChanged`.
 - Enforce one active memo across both forms.
-- Check availability when the user first starts dictation, not at IDE startup. A failure appears as status text and leaves the command enabled, so the user can fix the setting and try again.
+- Check availability when the user first starts dictation, not at IDE startup. A failure appears as status text and leaves the command enabled, so the user can fix the setting and try again. Changed on 25 December 2026 at the user's request: a worker now checks for the libraries and the model when a window opens, after the Speech page is used and after a failure, and the command is disabled while something is missing.
 - React to `OnProvisionalClosed` by ending the session without changing text.
 
 Done when a GUI test with a fake engine covers partial, final, several segments, typing during dictation, host replacement, memo destruction and switching memos.

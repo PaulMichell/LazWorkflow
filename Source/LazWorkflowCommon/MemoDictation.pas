@@ -24,6 +24,7 @@ Type
     Function GetListening: Boolean; Virtual; Abstract;
     Function GetMemo: TSpellMemo; Virtual; Abstract;
     Function GetStatusText: String; Virtual; Abstract;
+    Function GetUnavailableReason: String; Virtual; Abstract;
     Procedure SetMemo(NewMemo: TSpellMemo); Virtual; Abstract;
   Public
     /// Starts dictating at the caret, or asks for the last words and stops. Starting ends dictation in any other memo.
@@ -35,7 +36,9 @@ Type
     Property Listening: Boolean Read GetListening;
     /// What dictation is doing, or why it last ended. Empty when there is nothing to report.
     Property StatusText: String Read GetStatusText;
-    /// Listening or StatusText has changed. The handler must not free the controller.
+    /// Why dictation cannot start, such as a missing library. Empty when it can, and until the first check has finished.
+    Property UnavailableReason: String Read GetUnavailableReason;
+    /// Listening, StatusText or UnavailableReason has changed. The handler must not free the controller.
     Property OnStateChanged: TNotifyEvent Read FOnStateChanged Write FOnStateChanged;
   End;
 
@@ -58,6 +61,7 @@ Procedure RegisterDictationSettings(FrameClass: TCustomFrameClass);
 /// The owner frees the frame. Nil when the speech package is not installed.
 Function CreateDictationSettings(TheOwner: TComponent): TCustomFrame;
 /// Shows the same command text and status in every window. The status is also the label's hint, in case it is cut off.
+/// While dictation cannot start, the command is disabled and the label's hint gives the reason.
 /// Without a controller the command and the label are hidden.
 Procedure ShowDictationState(Controller: TMemoDictation; DictateAction: TAction; StatusLabel: TLabel);
 
@@ -65,6 +69,7 @@ Implementation
 
 Const
   CommandHint = 'Speak instead of typing. Recognition is on this computer only.';
+  NotSetUpText = 'Dictation is not set up';
 
 Var
   RegisteredClass: TMemoDictationClass = Nil;
@@ -99,7 +104,7 @@ End;
 
 Procedure ShowDictationState(Controller: TMemoDictation; DictateAction: TAction; StatusLabel: TLabel);
 Var
-  StatusText: String;
+  StatusText, Unavailable: String;
 Begin
   DictateAction.Visible := Assigned(Controller);
   StatusText := '';
@@ -115,7 +120,18 @@ Begin
     DictateAction.Hint := StatusText;
   StatusLabel.Caption := StatusText;
   StatusLabel.Hint := StatusText;
-  StatusLabel.Visible := StatusText <> '';
+  { The label gives the reason, because a disabled button shows no hint. Stop must always work. }
+  Unavailable := '';
+  If Assigned(Controller) And Not Controller.Listening Then
+    Unavailable := Controller.UnavailableReason;
+  DictateAction.Enabled := Unavailable = '';
+  If Unavailable <> '' Then
+    Begin
+      DictateAction.Hint := Unavailable;
+      StatusLabel.Caption := NotSetUpText;
+      StatusLabel.Hint := Unavailable;
+    End;
+  StatusLabel.Visible := StatusLabel.Caption <> '';
 End;
 
 End.

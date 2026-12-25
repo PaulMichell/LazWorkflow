@@ -97,7 +97,7 @@ Implementation
 {$R *.lfm}
 
 Uses
-  Math, Dialogs, Clipbrd, SpeechEngine, SpeechDictation;
+  Math, Dialogs, Clipbrd, SpeechEngine, SpeechDictation, SpeechMemoController;
 
 Const
   { The combo item for a saved engine that this platform does not have. }
@@ -337,6 +337,8 @@ Begin
   Else
     StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' was found. Choose Test to check that it loads.';
   ShowCaptureAdvice(Finished.CaptureMissing);
+  { Files may have been installed or removed by hand since the last check. }
+  RefreshDictationAvailability;
   UpdateInstall;
 End;
 
@@ -542,7 +544,12 @@ Begin
   TestAction.Enabled := True;
   UpdateFields;
   Case Finished.Outcome Of
-    sioInstalled: StartCheck(True);
+    sioInstalled:
+      Begin
+        StartCheck(True);
+        { Now, because the page may be closed before the model has loaded. }
+        RefreshDictationAvailability;
+      End;
     sioCancelled: StatusLabel.Caption := 'The installation was cancelled. Nothing was changed.';
   Else
     StatusLabel.Caption := Finished.Reason;
@@ -599,6 +606,7 @@ End;
 Function TSpeechSettingsFrame.SaveToConfig(Out ErrorText: String): Boolean;
 Begin
   Result := WriteSpeechSettings(SettingsFromControls, ErrorText);
+  RefreshDictationAvailability;
 End;
 
 Procedure TSpeechSettingsFrame.EngineComboChange(Sender: TObject);

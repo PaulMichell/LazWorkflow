@@ -9,7 +9,7 @@ Program SpeechMemoControllerTest;
 
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, WorkflowSettings, SpellMemo, SpeechEngine, SpeechDictation, SpeechConfig,
+  Interfaces, Forms, Classes, SysUtils, ActnList, StdCtrls, MemoDictation, WorkflowSettings, SpellMemo, SpeechEngine, SpeechDictation, SpeechConfig,
   SpeechMemoController;
 
 Type
@@ -34,6 +34,10 @@ Type
     Procedure Poll; Override;
   End;
 
+Const
+  MissingReason = 'The fake library is missing.';
+
+Type
   TWatcher = Class
     Changes: Integer;
     Procedure StateChanged(Sender: TObject);
@@ -46,6 +50,7 @@ Var
   LastWords: String; { said when the session is asked to finish }
   Loads: Integer;
   FailLoad, HoldLoad, HoldFinish: Boolean;
+  EngineIsMissing: Boolean; { read on a worker, so set only while no check runs }
   LoadStarted, ReleaseLoad: PRTLEvent;
   Host: TForm;
 
@@ -122,6 +127,11 @@ End;
 Class Function TFakeEngine.CheckAvailable(Const EngineOptions: TSpeechEngineOptions; Out Reason: String): Boolean;
 Begin
   Reason := '';
+  If EngineIsMissing Then
+    Begin
+      Reason := MissingReason;
+      Exit(False);
+    End;
   Result := True;
 End;
 {$POP}
@@ -435,6 +445,95 @@ Begin
   End;
 End;
 
+Procedure WaitUnavailable(Const Note: String; Controller: TSpeechMemoController; Const Expected: String);
+Var
+  Deadline: QWord;
+Begin
+  Deadline := GetTickCount64 + 3000;
+  While (Controller.UnavailableReason <> Expected) And (GetTickCount64 < Deadline) Do
+    Pump;
+  CheckText(Note, Controller.UnavailableReason, Expected);
+End;
+
+Procedure TestAvailability;
+Var
+  Memo: TSpellMemo;
+  Controller, Second: TSpeechMemoController;
+  Watcher: TWatcher;
+  Action: TAction;
+  StatusLabel: TLabel;
+Begin
+  PumpFor(100);
+  Memo := NewMemo('');
+  Controller := NewController(Memo);
+  Second := Nil;
+  Watcher := TWatcher.Create;
+  Action := TAction.Create(Nil);
+  StatusLabel := TLabel.Create(Nil);
+  Try
+    PumpFor(100);
+    ShowDictationState(Controller, Action, StatusLabel);
+    Check('a working engine enables the command', Action.Enabled And Action.Visible And Not StatusLabel.Visible);
+    Controller.OnStateChanged := @Watcher.StateChanged;
+    EngineIsMissing := True;
+    RefreshDictationAvailability;
+    RefreshDictationAvailability;
+    WaitUnavailable('a missing engine is noticed', Controller, MissingReason);
+    PumpFor(100);
+    Check('and reported once', Watcher.Changes = 1);
+    ShowDictationState(Controller, Action, StatusLabel);
+    Check('it disables the command, which stays visible', Action.Visible And Not Action.Enabled);
+    Check('the label gives the reason', StatusLabel.Visible And (StatusLabel.Caption <> '') And (StatusLabel.Hint = MissingReason));
+    Second := NewController(Memo);
+    CheckText('a new controller knows it at once', Second.UnavailableReason, MissingReason);
+    PumpFor(100);
+    EngineIsMissing := False;
+    RefreshDictationAvailability;
+    WaitUnavailable('an installed engine is noticed', Controller, '');
+    ShowDictationState(Controller, Action, StatusLabel);
+    Check('it enables the command again', Action.Enabled And Not StatusLabel.Visible);
+
+    { The engine disappears while it is in use. }
+    Listen(Controller);
+    EngineIsMissing := True;
+    RefreshDictationAvailability;
+    WaitUnavailable('a loss during dictation is noticed', Controller, MissingReason);
+    ShowDictationState(Controller, Action, StatusLabel);
+    Check('but dictation can still be stopped', Controller.Listening And Action.Enabled And (Action.Caption = 'Stop Dictation'));
+    Controller.StopAndKeep;
+    ShowDictationState(Controller, Action, StatusLabel);
+    Check('and then not started', Not Action.Enabled);
+    EngineIsMissing := False;
+    RefreshDictationAvailability;
+    WaitUnavailable('it is available again', Controller, '');
+
+    SaveSettings('future', '');
+    RefreshDictationAvailability;
+    Check('an unknown engine is not available', Pos('"future"', Controller.UnavailableReason) > 0);
+    SaveSettings('vosk', '');
+    RefreshDictationAvailability;
+    WaitUnavailable('and the default engine is', Controller, '');
+
+    Listen(Controller);
+    PumpFor(100);
+    EngineIsMissing := True;
+    Say(skFailure, 'The engine stopped.');
+    WaitUnavailable('a failure repeats the check', Controller, MissingReason);
+  Finally
+    EngineIsMissing := False;
+    Controller.OnStateChanged := Nil;
+    { Freed while a check runs. }
+    RefreshDictationAvailability;
+    Second.Free;
+    Controller.Free;
+    PumpFor(100);
+    StatusLabel.Free;
+    Action.Free;
+    Watcher.Free;
+    Memo.Free;
+  End;
+End;
+
 Procedure TestLoading;
 Var
   Memo: TSpellMemo;
@@ -489,6 +588,7 @@ Begin
     TestEdits;
     TestFailures;
     TestTwoMemos;
+    TestAvailability;
     TestLoading;
   Finally
     Host.Free;

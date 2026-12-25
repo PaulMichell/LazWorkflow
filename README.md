@@ -154,6 +154,9 @@ To install Vosk by hand instead of step 3:
 4. Choose *Test* on the Speech page to check that the engine loads. You can also choose other places for the library and the
    model there.
 
+The *Dictate* buttons are disabled while the chosen engine, its model or PortAudio is missing. Point at the text beside the
+button to see the reason. The check is repeated when you use the Speech page.
+
 Speech is recognised on your computer. Sound is never saved or sent anywhere. It has been tried on Linux only so far.
 
 If you installed `SpeechInput` before `LazWorkflowSpeech` existed, delete the `Lib` folder in this repository before you
