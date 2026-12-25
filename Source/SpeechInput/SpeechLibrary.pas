@@ -37,6 +37,9 @@ Function LoadSpeechLibraryFrom(Kind: TSpeechLibraryKind; Const FileNames: TStrin
 /// False and Nil when the library has no such function.
 Function BindSpeechFunction(Const Loaded: TSpeechLibrary; Const FunctionName: String; Out Address: Pointer): Boolean;
 
+/// The path of an existing file or folder in the bytes that a C library opens it by. False when Windows has no such bytes for it.
+Function NativePathBytes(Const Path: String; Out PathBytes: RawByteString): Boolean;
+
 /// False only when the file's header names another processor. An unreadable or unknown file is left for the loader to judge.
 Function LibraryFitsProcessor(Const FileName: String): Boolean;
 
@@ -52,8 +55,8 @@ Const
   DisplayNames: Array[TSpeechLibraryKind] Of String = ('PortAudio', 'Vosk');
 
   {$IF DEFINED(WINDOWS)}
-  { PortAudio has no official Windows binary, and builds differ in name. }
-  PortAudioNames: Array[0..2] Of String = ('libportaudio.dll', 'portaudio_x64.dll', 'portaudio.dll');
+  { PortAudio has no official Windows binary, and builds differ in name. The first is the one that SpeechInstaller installs. }
+  PortAudioNames: Array[0..3] Of String = ('libportaudio64bit.dll', 'libportaudio.dll', 'portaudio_x64.dll', 'portaudio.dll');
   VoskNames: Array[0..0] Of String = ('libvosk.dll');
   {$ELSEIF DEFINED(DARWIN)}
   PortAudioNames: Array[0..0] Of String = ('libportaudio.dylib');
@@ -199,7 +202,8 @@ Begin
   If Handle <> NilHandle Then
     Exit;
   ErrorText := SysErrorMessage(ErrorCode) + ' (Windows error ' + IntToStr(ErrorCode) + ')';
-  If ErrorCode = ERROR_BAD_EXE_FORMAT Then
+  { Windows gives this for a damaged file too. With a folder, the header has already shown that the processor is right. }
+  If (ErrorCode = ERROR_BAD_EXE_FORMAT) And Not HasFolder(FileName) Then
     Result := slsOtherProcessor
   Else If (ErrorCode = ERROR_MOD_NOT_FOUND) And Not HasFolder(FileName) Then
     Result := slsMissing
@@ -230,6 +234,57 @@ Begin
   {$ENDIF}
   Else
     Result := slsUnusable;
+End;
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+{ C file functions read a path in the system's code page, not in UTF-8 as the LCL gives it. False when a letter is not in it. }
+Function ToSystemCodePage(Const WidePath: UnicodeString; Out PathBytes: RawByteString): Boolean;
+Const
+  NoSimilarLetters = $00000400; { a similar letter would name another file }
+Var
+  Size: Integer;
+  Replaced: BOOL;
+Begin
+  PathBytes := '';
+  If GetACP = CP_UTF8 Then
+    Begin
+      PathBytes := UTF8Encode(WidePath);
+      Exit(True);
+    End;
+  Replaced := False;
+  Size := WideCharToMultiByte(CP_ACP, NoSimilarLetters, PWideChar(WidePath), Length(WidePath), Nil, 0, Nil, @Replaced);
+  Result := (Size > 0) And Not Replaced;
+  If Not Result Then
+    Exit;
+  SetLength(PathBytes, Size);
+  WideCharToMultiByte(CP_ACP, NoSimilarLetters, PWideChar(WidePath), Length(WidePath), PAnsiChar(PathBytes), Size, Nil, Nil);
+End;
+
+Function NativePathBytes(Const Path: String; Out PathBytes: RawByteString): Boolean;
+Var
+  WidePath, ShortPath: UnicodeString;
+  Size: DWORD;
+Begin
+  WidePath := UnicodeString(Path);
+  Result := ToSystemCodePage(WidePath, PathBytes);
+  If Result Then
+    Exit;
+  { The short name has plain letters only. Not every disk has short names. }
+  Size := GetShortPathNameW(PWideChar(WidePath), Nil, 0);
+  If Size = 0 Then
+    Exit;
+  ShortPath := '';
+  SetLength(ShortPath, Size);
+  Size := GetShortPathNameW(PWideChar(WidePath), PWideChar(ShortPath), Size);
+  SetLength(ShortPath, Size);
+  Result := (Size > 0) And ToSystemCodePage(ShortPath, PathBytes);
+End;
+{$ELSE}
+Function NativePathBytes(Const Path: String; Out PathBytes: RawByteString): Boolean;
+Begin
+  PathBytes := Path;
+  Result := True;
 End;
 {$ENDIF}
 

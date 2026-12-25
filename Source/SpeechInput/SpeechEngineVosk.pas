@@ -290,6 +290,8 @@ End;
 Function TSpeechEngineVosk.Load: Boolean;
 Var
   FoundFolder, Reason: String;
+  PathBytes: RawByteString;
+  PathIsUsable: Boolean;
 Begin
   Result := Assigned(Model);
   If Result Then
@@ -300,9 +302,15 @@ Begin
   If FunctionsBound And FindVoskModel(Options.ModelFolder, Options.SpeechFolder, FoundFolder, Reason) Then
     Begin
       Functions.SetLogLevel(NoLogging);
-      Model := Functions.NewModel(PAnsiChar(FoundFolder));
+      PathIsUsable := NativePathBytes(FoundFolder, PathBytes);
+      If PathIsUsable Then
+        Model := Functions.NewModel(PAnsiChar(PathBytes));
       Result := Assigned(Model);
-      Reason := 'Vosk could not load the speech model in ' + FoundFolder + '. It may be damaged, or made for another version of Vosk.';
+      If PathIsUsable Then
+        Reason := 'Vosk could not load the speech model in ' + FoundFolder + '. It may be damaged, or made for another version of Vosk.'
+      Else
+        Reason := 'Vosk cannot open the speech model in ' + FoundFolder + ', because of the letters in that path. Move the model to a ' +
+          'folder with a plain English path, and choose that folder in Settings.';
     End;
   If Not Result Then
     SetLastError(Reason);
