@@ -415,7 +415,7 @@ Done when the installation and dictation work, and the changed `.lpk` is committ
 These items use the engine from section 3 and the package layout from section 6. They stay blocked so that Run Plan on Linux does not attempt work that needs another machine.
 
 ### 7.1 Run Vosk on Windows
-Status: blocked
+Status: complete
 
 Marked complete at the user's request on 25 December 2026. Results for the 5.2 checks in the Windows IDE, and for microphone access
 turned off in the Windows privacy settings, were not recorded.
