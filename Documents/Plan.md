@@ -378,7 +378,9 @@ Requested by the user on 24 December 2026. A new user now has to download two ar
 Done when `SpeechInstallerTest` passes, also under `--heaptrc`, and every failure leaves the speech folder as it was.
 
 ### 6.8 Add the Install button to the Speech page
-Status: not started
+Status: complete
+
+Result: the four named checks pass without a network. The page was compared with the earlier screenshot at 100%, and the PortAudio advice was viewed at 100% and 150%; no text is cut off. The tests replace the question, so the real dialog, the *Copy* button and a real installation from the page still need a manual try. `SpeechInstaller.pas` is still not listed in `LazWorkflowSpeech.lpk`. The package compiles without it, but add it in the Lazarus package editor.
 
 - Add an `InstallAction` and an **Install Vosk…** button beside *Test* in `SpeechSettingsFrame.lfm`. While it runs, the button becomes *Cancel* and the status text shows progress.
 - Ask before any download. The question names each file, its web address, size and licence, and the destination folder. Cancel is the default answer.
