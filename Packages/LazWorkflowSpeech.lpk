@@ -40,6 +40,10 @@
         <Filename Value="../Source/LazWorkflowSpeech/SpeechMemoController.pas"/>
         <UnitName Value="SpeechMemoController"/>
       </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechInstaller.pas"/>
+        <UnitName Value="SpeechInstaller"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>
