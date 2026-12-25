@@ -417,7 +417,21 @@ These items use the engine from section 3 and the package layout from section 6.
 ### 7.1 Run Vosk on Windows
 Status: blocked
 
-User action: after 6.9, set this to `not started` and run it on the Windows machine.
+User action: rebuild the IDE on the Windows machine, choose *Install Vosk…* on the Speech page, then do the 5.2 checks and record
+the result here. Also turn microphone access off in the Windows privacy settings once, and note what dictation then says.
+
+Progress, 25 December 2026, on Windows 11 with the user's approval for the downloads:
+
+- Vosk 0.3.45 comes from the authors' package on PyPI, `vosk-0.3.45-py3-none-win_amd64.whl`, Apache 2.0. It has `libvosk.dll`, and
+  the runtime files `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll`, which are installed beside it.
+- PortAudio 19.7.0 is `libportaudio64bit.dll` from the `sounddevice` 0.5.6 package on PyPI, MIT licence. That project builds it in
+  public from the PortAudio source. The build without ASIO is used, and it needs no Visual C++ runtime.
+- `SpeechInstaller` has rows for both and for the model. It downloads with WinINet, so OpenSSL is not needed on Windows. PyPI
+  publishes SHA-256 values for its two files, and they match.
+- `SpeechInstallerTest --download` installed the real files. With them, `SpeechEngineVoskTest` recognised the speech fixture, and
+  loaded the model from paths with accented, Russian and Chinese letters. PortAudio started and listed the sound devices.
+- `SpeechSettingsFrameTest` and `SpeechCaptureTest` pass, and `SpeechInput` and `LazWorkflowSpeech` compile.
+- Not done: dictation in the Windows IDE, the privacy setting, a real microphone, and compiling the other packages without speech.
 
 - Find the current Win64 Vosk release. Record its version and DLL names here. Keep the compiler runtime DLLs supplied with it in the same folder as `libvosk.dll`.
 - Find a 64-bit PortAudio DLL with a known source, or build one. Record its source and licence. Do not download or install anything without the user's approval.
