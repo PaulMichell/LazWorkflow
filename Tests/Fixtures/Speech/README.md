@@ -2,7 +2,7 @@
 
 `open-the-window.wav` says "please open the window and close the door". It is 16-bit mono at 16 kHz, with half a second of
 silence at each end. `SpeechEngineVoskTest` sends it to the installed Vosk library and model, and skips that check when
-either is missing.
+either is missing. `SpeechEngineWindowsTest` sends it to the recogniser built into Windows.
 
 The voice is synthetic: Flite's `slt`, through FFmpeg. No person was recorded. To make the file again, run this in the
 project root:
