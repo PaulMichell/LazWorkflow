@@ -1,29 +1,29 @@
 object GitInitForm: TGitInitForm
   Left = 300
-  Height = 140
+  Height = 104
   Top = 200
   Width = 520
   BorderStyle = bsDialog
   Caption = 'Initialise Repository'
-  ClientHeight = 140
+  ClientHeight = 104
   ClientWidth = 520
   OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
   Position = poScreenCenter
   LCLVersion = '3.0'
   object FolderLabel: TLabel
-    Left = 16
+    Left = 8
     Height = 17
-    Top = 16
+    Top = 8
     Width = 152
     Caption = 'Project folder (Git root):'
     ParentColor = False
   end
   object FolderEdit: TDirectoryEdit
-    Left = 16
+    Left = 8
     Height = 28
-    Top = 40
-    Width = 480
+    Top = 28
+    Width = 504
     ShowHidden = False
     ButtonWidth = 23
     DialogTitle = 'Select folder for the new Git repository'
@@ -32,10 +32,11 @@ object GitInitForm: TGitInitForm
     TabOrder = 0
   end
   object ButtonPanel: TButtonPanel
-    Left = 6
+    Left = 8
     Height = 34
-    Top = 100
-    Width = 508
+    Top = 62
+    Width = 504
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

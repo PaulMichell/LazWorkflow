@@ -12,7 +12,7 @@ object GitRemotesForm: TGitRemotesForm
   OnCreate = FormCreate
   object RemotesGrid: TStringGrid
     Left = 8
-    Height = 306
+    Height = 302
     Top = 8
     Width = 624
     Align = alClient
@@ -30,25 +30,30 @@ object GitRemotesForm: TGitRemotesForm
     )
   end
   object BottomBar: TPanel
-    Left = 0
+    Left = 4
     Height = 38
-    Top = 322
-    Width = 640
+    Top = 318
+    Width = 632
     Align = alBottom
     BevelOuter = bvNone
+    BorderSpacing.Bottom = 4
+    BorderSpacing.Left = 4
+    BorderSpacing.Right = 4
     ClientHeight = 38
-    ClientWidth = 640
+    ClientWidth = 632
     TabOrder = 1
     object SeparatorBevel: TBevel
-      Left = 0
+      Left = 4
       Height = 2
       Top = 0
-      Width = 640
+      Width = 624
       Align = alTop
+      BorderSpacing.Left = 4
+      BorderSpacing.Right = 4
       Shape = bsTopLine
     end
     object CancelButton: TButton
-      Left = 546
+      Left = 538
       Height = 28
       Top = 6
       Width = 90
@@ -60,7 +65,7 @@ object GitRemotesForm: TGitRemotesForm
       TabOrder = 0
     end
     object OKButton: TButton
-      Left = 452
+      Left = 444
       Height = 28
       Top = 6
       Width = 90

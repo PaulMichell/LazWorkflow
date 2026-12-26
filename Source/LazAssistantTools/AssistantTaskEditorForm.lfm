@@ -23,19 +23,33 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
     Top = 0
     Width = 640
     Align = alTop
+    AutoSize = True
     BevelOuter = bvNone
+    ChildSizing.HorizontalSpacing = 8
+    ChildSizing.LeftRightSpacing = 8
+    ChildSizing.TopBottomSpacing = 8
+    ChildSizing.VerticalSpacing = 6
     ClientHeight = 340
     ClientWidth = 640
     TabOrder = 0
     object TitleLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = TitleEdit
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
       Top = 13
       Width = 132
-      Caption = 'Title'
+      Caption = 'Title:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object TitleEdit: TEdit
+      AnchorSideLeft.Control = TitleLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = FieldsPanel
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
       Top = 8
@@ -44,41 +58,64 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 0
     end
     object SummaryLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = SummaryEdit
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 45
+      Top = 47
       Width = 132
-      Caption = 'Summary'
+      Caption = 'Summary:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object SummaryEdit: TEdit
+      AnchorSideLeft.Control = SummaryLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = TitleEdit
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 40
+      Top = 42
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       TabOrder = 1
     end
     object EnabledCheck: TCheckBox
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = SummaryEdit
+      AnchorSideTop.Side = asrBottom
       Left = 8
       Height = 23
-      Top = 74
+      Top = 76
       Width = 240
       Caption = 'Enabled'
       TabOrder = 2
     end
     object ModeLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = ModeCombo
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 109
+      Top = 110
       Width = 132
-      Caption = 'Mode'
+      Caption = 'Mode:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object ModeCombo: TComboBox
+      AnchorSideLeft.Control = ModeLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = EnabledCheck
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 104
+      Top = 105
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       ItemHeight = 0
@@ -87,17 +124,27 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 3
     end
     object KindLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = KindCombo
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 141
+      Top = 144
       Width = 132
-      Caption = 'Kind'
+      Caption = 'Kind:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object KindCombo: TComboBox
+      AnchorSideLeft.Control = KindLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = ModeCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 136
+      Top = 139
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       ItemHeight = 0
@@ -106,17 +153,27 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 4
     end
     object ScopeLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = ScopeCombo
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 173
+      Top = 178
       Width = 132
-      Caption = 'Scope'
+      Caption = 'Scope:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object ScopeCombo: TComboBox
+      AnchorSideLeft.Control = ScopeLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = KindCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 168
+      Top = 173
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       ItemHeight = 0
@@ -125,17 +182,27 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 5
     end
     object MessageFilterLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = MessageFilterCombo
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 205
+      Top = 212
       Width = 132
-      Caption = 'Message filter'
+      Caption = 'Message filter:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object MessageFilterCombo: TComboBox
+      AnchorSideLeft.Control = MessageFilterLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = ScopeCombo
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 200
+      Top = 207
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       Hint = 'Which Messages lines this task keeps. Used only when scope is Messages.'
@@ -146,9 +213,12 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 6
     end
     object CompileFirstCheck: TCheckBox
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = MessageFilterCombo
+      AnchorSideTop.Side = asrBottom
       Left = 8
       Height = 23
-      Top = 234
+      Top = 241
       Width = 240
       Caption = 'Compile first'
       Hint = 'Compile, then read Messages. Used only when scope is Messages.'
@@ -157,25 +227,38 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       TabOrder = 7
     end
     object FreshConversationCheck: TCheckBox
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = CompileFirstCheck
+      AnchorSideTop.Side = asrBottom
       Left = 8
       Height = 23
-      Top = 266
+      Top = 270
       Width = 240
       Caption = 'Fresh conversation'
       TabOrder = 8
     end
     object DocumentPathLabel: TLabel
+      AnchorSideLeft.Control = FieldsPanel
+      AnchorSideTop.Control = DocumentPathEdit
+      AnchorSideTop.Side = asrCenter
       Left = 8
       Height = 17
-      Top = 301
+      Top = 304
       Width = 132
-      Caption = 'Document path'
+      Caption = 'Document path:'
+      Constraints.MinWidth = 132
       ParentColor = False
     end
     object DocumentPathEdit: TEdit
+      AnchorSideLeft.Control = DocumentPathLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = FreshConversationCheck
+      AnchorSideTop.Side = asrBottom
+      AnchorSideRight.Control = FieldsPanel
+      AnchorSideRight.Side = asrBottom
       Left = 148
       Height = 28
-      Top = 296
+      Top = 299
       Width = 484
       Anchors = [akTop, akLeft, akRight]
       Hint = 'Relative path under Documents/, ending in .md. Not the active plan.'
@@ -186,20 +269,20 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
     end
   end
   object PromptPanel: TPanel
-    Left = 0
+    Left = 8
     Height = 304
     Top = 340
-    Width = 640
+    Width = 624
     Align = alClient
     BevelOuter = bvNone
     BorderSpacing.Left = 8
     BorderSpacing.Right = 8
-    BorderSpacing.Bottom = 8
+    BorderSpacing.Bottom = 0
     ClientHeight = 304
-    ClientWidth = 640
+    ClientWidth = 624
     TabOrder = 1
     object PromptMemo: TMemo
-      Left = 8
+      Left = 0
       Height = 262
       Top = 34
       Width = 624
@@ -210,22 +293,21 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
       WantReturns = True
     end
     object PromptLabel: TLabel
-      Left = 8
+      Left = 0
       Height = 18
       Top = 16
       Width = 624
       Align = alTop
       BorderSpacing.Bottom = 4
-      Caption = 'Prompt'
+      Caption = 'Prompt:'
       ParentColor = False
     end
     object FormatNoteLabel: TLabel
-      Left = 8
-      Height = 40
+      Left = 0
+      Height = 17
       Top = 8
       Width = 624
       Align = alTop
-      AutoSize = False
       BorderSpacing.Bottom = 4
       Caption = 'The active Pascal unit is formatted in the editor, Undoable, not saved, and no model is called.'
       ParentColor = False
@@ -234,11 +316,12 @@ object AssistantTaskEditorForm: TAssistantTaskEditorForm
     end
   end
   object ButtonPanel: TButtonPanel
-    Left = 0
+    Left = 8
     Height = 36
-    Top = 644
-    Width = 640
+    Top = 636
+    Width = 624
     Align = alBottom
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

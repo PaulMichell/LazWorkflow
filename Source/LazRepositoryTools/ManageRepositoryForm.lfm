@@ -147,14 +147,11 @@ object ManageRepositoryForm: TManageRepositoryForm
             end
           end
           inline DiffView: TGitDiffView
-            Left = 4
-            Height = 200
+            Left = 0
+            Height = 204
             Top = 36
-            Width = 1175
+            Width = 1183
             Align = alClient
-            BorderSpacing.Left = 4
-            BorderSpacing.Right = 4
-            BorderSpacing.Bottom = 4
             TabOrder = 1
           end
         end
@@ -327,18 +324,15 @@ object ManageRepositoryForm: TManageRepositoryForm
         ClientWidth = 798
         TabOrder = 2
         object PreviewButtonPanel: TPanel
-          Left = 4
+          Left = 0
           Height = 36
-          Top = 561
-          Width = 790
+          Top = 565
+          Width = 798
           Align = alBottom
           AutoSize = True
-          BorderSpacing.Left = 4
-          BorderSpacing.Right = 4
-          BorderSpacing.Bottom = 4
           BevelOuter = bvNone
           ClientHeight = 36
-          ClientWidth = 790
+          ClientWidth = 798
           TabOrder = 0
           object SaveButton: TButton
             Left = 4
@@ -369,7 +363,7 @@ object ManageRepositoryForm: TManageRepositoryForm
         end
         inline FileRevisionEditor: TSynEdit
           Left = 4
-          Height = 553
+          Height = 557
           Top = 4
           Width = 790
           Align = alClient
@@ -398,13 +392,13 @@ object ManageRepositoryForm: TManageRepositoryForm
         end
         object FilePreviewPanel: TPanel
           Left = 4
-          Height = 553
+          Height = 557
           Top = 4
           Width = 790
           Align = alClient
           BorderSpacing.Around = 4
           BevelOuter = bvNone
-          ClientHeight = 553
+          ClientHeight = 557
           ClientWidth = 790
           ParentBackground = False
           TabOrder = 2
@@ -431,7 +425,7 @@ object ManageRepositoryForm: TManageRepositoryForm
         end
         inline FileChangesView: TGitDiffView
           Left = 0
-          Height = 561
+          Height = 565
           Top = 0
           Width = 798
           Align = alClient
@@ -490,31 +484,36 @@ object ManageRepositoryForm: TManageRepositoryForm
             BorderSpacing.Right = 4
             BorderSpacing.Bottom = 4
             Caption = 'Filter'
+            ChildSizing.ControlsPerLine = 3
+            ChildSizing.HorizontalSpacing = 16
+            ChildSizing.Layout = cclLeftToRightThenTopToBottom
+            ChildSizing.LeftRightSpacing = 8
+            ChildSizing.TopBottomSpacing = 4
             ClientHeight = 22
             ClientWidth = 368
             TabOrder = 0
             object UntrackedCheck: TCheckBox
-              Left = 0
+              Left = 8
               Height = 22
-              Top = 0
+              Top = 4
               Width = 88
               Caption = 'Untracked'
               TabOrder = 0
               OnChange = FileFilterChange
             end
             object CleanCheck: TCheckBox
-              Left = 108
+              Left = 112
               Height = 22
-              Top = 0
+              Top = 4
               Width = 59
               Caption = 'Clean'
               TabOrder = 1
               OnChange = FileFilterChange
             end
             object IgnoredCheck: TCheckBox
-              Left = 196
+              Left = 187
               Height = 22
-              Top = 0
+              Top = 4
               Width = 73
               Caption = 'Ignored'
               TabOrder = 2
@@ -554,9 +553,10 @@ object ManageRepositoryForm: TManageRepositoryForm
             Left = 4
             Height = 18
             Top = 4
-            Width = 794
+            Width = 790
             Align = alTop
             BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             BorderSpacing.Top = 4
             Caption = 'Commit message'
             ParentColor = False
@@ -664,9 +664,10 @@ object ManageRepositoryForm: TManageRepositoryForm
             Left = 4
             Height = 18
             Top = 4
-            Width = 794
+            Width = 790
             Align = alTop
             BorderSpacing.Left = 4
+            BorderSpacing.Right = 4
             BorderSpacing.Top = 4
             Caption = 'Staged for commit'
             ParentColor = False
@@ -781,14 +782,11 @@ object ManageRepositoryForm: TManageRepositoryForm
           end
         end
         inline ChangesDiffView: TGitDiffView
-          Left = 4
-          Height = 291
-          Top = 4
-          Width = 790
+          Left = 0
+          Height = 295
+          Top = 0
+          Width = 798
           Align = alClient
-          BorderSpacing.Left = 4
-          BorderSpacing.Top = 4
-          BorderSpacing.Right = 4
           TabOrder = 0
         end
       end
