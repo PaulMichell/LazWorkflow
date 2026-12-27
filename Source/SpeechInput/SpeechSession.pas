@@ -139,7 +139,7 @@ Type
 Implementation
 
 Uses
-  Math;
+  Math, SpeechCorrection;
 
 Const
   { How often a running engine is polled. A command wakes the worker sooner. }
@@ -186,7 +186,9 @@ Begin
   Result := (Kind = EngineKind) And (Options.Language = EngineOptions.Language) And
     (Options.EngineLibrary = EngineOptions.EngineLibrary) And (Options.CaptureLibrary = EngineOptions.CaptureLibrary) And
     (Options.ModelFolder = EngineOptions.ModelFolder) And (Options.InputDevice = EngineOptions.InputDevice) And
-    (Options.SpeechFolder = EngineOptions.SpeechFolder);
+    (Options.SpeechFolder = EngineOptions.SpeechFolder) And (Options.Corrector = EngineOptions.Corrector) And
+    (Options.CorrectorLibrary = EngineOptions.CorrectorLibrary) And (Options.CorrectorModel = EngineOptions.CorrectorModel) And
+    (Options.ExpectedWords = EngineOptions.ExpectedWords);
 End;
 
 Function TSpeechWorker.IsLoaded: Boolean;
@@ -348,7 +350,7 @@ Var
   Reason: String;
 Begin
   Result := False;
-  Engine := CreateSpeechEngine(EngineKind, EngineOptions, Reason);
+  Engine := CreateCorrectedEngine(EngineKind, EngineOptions, Reason);
   If Assigned(Engine) Then
     Begin
       Engine.OnPartial := @EnginePartial;

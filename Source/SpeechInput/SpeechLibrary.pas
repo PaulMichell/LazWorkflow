@@ -13,7 +13,7 @@ Uses
   SysUtils, DynLibs;
 
 Type
-  TSpeechLibraryKind = (slkPortAudio, slkVosk);
+  TSpeechLibraryKind = (slkPortAudio, slkVosk, slkSherpa, slkWhisper);
 
   { In order of how much each tells the user. When every place fails, the greatest state is the one reported. }
   TSpeechLibraryState = (slsMissing, slsUnusable, slsOtherProcessor, slsLoaded);
@@ -49,18 +49,20 @@ Uses
   Classes;
 
 Const
-  DisplayNames: Array[TSpeechLibraryKind] Of String = ('PortAudio', 'Vosk');
+  DisplayNames: Array[TSpeechLibraryKind] Of String = ('PortAudio', 'Vosk', 'sherpa-onnx', 'whisper.cpp');
+  { In the speech folder. These two consist of several files, so each has a folder of its own. }
+  LibraryFolders: Array[TSpeechLibraryKind] Of String = ('', '', 'sherpa-onnx', 'whisper.cpp');
 
+  { Several names for one library are separated by spaces. }
   {$IF DEFINED(WINDOWS)}
   { PortAudio has no official Windows binary, and builds differ in name. }
-  PortAudioNames: Array[0..2] Of String = ('libportaudio.dll', 'portaudio_x64.dll', 'portaudio.dll');
-  VoskNames: Array[0..0] Of String = ('libvosk.dll');
+  LibraryNames: Array[TSpeechLibraryKind] Of String = ('libportaudio.dll portaudio_x64.dll portaudio.dll', 'libvosk.dll',
+    'sherpa-onnx-c-api.dll', 'whisper.dll');
   {$ELSEIF DEFINED(DARWIN)}
-  PortAudioNames: Array[0..0] Of String = ('libportaudio.dylib');
-  VoskNames: Array[0..0] Of String = ('libvosk.dylib');
+  LibraryNames: Array[TSpeechLibraryKind] Of String = ('libportaudio.dylib', 'libvosk.dylib', 'libsherpa-onnx-c-api.dylib',
+    'libwhisper.1.dylib');
   {$ELSE}
-  PortAudioNames: Array[0..0] Of String = ('libportaudio.so.2');
-  VoskNames: Array[0..0] Of String = ('libvosk.so');
+  LibraryNames: Array[TSpeechLibraryKind] Of String = ('libportaudio.so.2', 'libvosk.so', 'libsherpa-onnx-c-api.so', 'libwhisper.so.1');
   {$ENDIF}
 
   { This processor in ELF, Mach-O and PE headers. Zero turns the check off. }
@@ -101,14 +103,8 @@ Function SpeechLibraryCandidates(Kind: TSpeechLibraryKind; Const SavedPath, Spee
   Var
     LibraryName: String;
   Begin
-    If Kind = slkPortAudio Then
-      Begin
-        For LibraryName In PortAudioNames Do
-          Add(Folder + LibraryName);
-      End
-    Else
-      For LibraryName In VoskNames Do
-        Add(Folder + LibraryName);
+    For LibraryName In LibraryNames[Kind].Split([' ']) Do
+      Add(Folder + LibraryName);
   End;
 
 Begin
@@ -116,7 +112,7 @@ Begin
   If Trim(SavedPath) <> '' Then
     Add(ExpandFileName(Trim(SavedPath)));
   If Trim(SpeechFolder) <> '' Then
-    AddNames(IncludeTrailingPathDelimiter(ExpandFileName(Trim(SpeechFolder))));
+    AddNames(IncludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(ExpandFileName(Trim(SpeechFolder))) + LibraryFolders[Kind]));
   AddNames('');
 End;
 

@@ -10,7 +10,7 @@ Unit SpeechEngineVosk;
 Interface
 
 Uses
-  ctypes, SpeechEngine, SpeechLibrary;
+  SysUtils, ctypes, SpeechEngine, SpeechLibrary;
 
 Type
   TVoskTextFunction = Function(Recognizer: Pointer): PAnsiChar; CDecl;
@@ -64,13 +64,16 @@ Function FindVoskModel(Const ModelFolder, SpeechFolder: String; Out FoundFolder,
 /// path delimiter, and is empty when there are none.
 Function CountVoskModels(Const Folder: String; Out LastFound: String): Integer;
 
+/// The names of the models inside a folder, sorted.
+Function ListVoskModels(Const Folder: String): TStringArray;
+
 /// Reads one text field of a Vosk result. False when it is not a JSON object with that field as text.
 Function ParseVoskText(Const ResultText, FieldName: String; Out SpokenText: String): Boolean;
 
 Implementation
 
 Uses
-  SysUtils, Math, fpjson, jsonparser, jsonscanner, SpeechDictation;
+  Classes, Math, fpjson, jsonparser, jsonscanner, SpeechDictation;
 
 Const
   { Vosk writes its progress to the console unless told not to. }
@@ -173,6 +176,30 @@ Begin
     Finally
       FindClose(Search);
     End;
+End;
+
+Function ListVoskModels(Const Folder: String): TStringArray;
+Var
+  Parent: String;
+  Search: TSearchRec;
+  Names: TStringList;
+Begin
+  Result := Nil;
+  Parent := IncludeTrailingPathDelimiter(Folder);
+  If FindFirst(Parent + AllFilesMask, faDirectory, Search) <> 0 Then
+    Exit;
+  Names := TStringList.Create;
+  Try
+    Repeat
+      If (Search.Name <> '.') And (Search.Name <> '..') And IsModel(Parent + Search.Name + PathDelim) Then
+        Names.Add(Search.Name);
+    Until FindNext(Search) <> 0;
+    Names.Sort;
+    Result := Names.ToStringArray;
+  Finally
+    FindClose(Search);
+    Names.Free;
+  End;
 End;
 
 Function FindVoskModel(Const ModelFolder, SpeechFolder: String; Out FoundFolder, Reason: String): Boolean;

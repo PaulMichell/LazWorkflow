@@ -17,6 +17,9 @@ Type
   TSpeechEngineKind = (spkNone, spkVosk, spkWindows, spkMacOS);
   TSpeechEngineKindArray = Array Of TSpeechEngineKind;
 
+  { What recognises each segment a second time, for better text. See SpeechCorrection. }
+  TSpeechCorrectorKind = (scoNone, scoSherpa, scoWhisper);
+
   { What the user chose. An empty value means the engine's own default. }
   TSpeechEngineOptions = Record
     Language: String;
@@ -24,6 +27,10 @@ Type
     CaptureLibrary: String;
     ModelFolder: String;
     InputDevice: String;
+    Corrector: TSpeechCorrectorKind;
+    CorrectorLibrary: String;
+    CorrectorModel: String; { a folder for sherpa-onnx, a file for whisper.cpp }
+    ExpectedWords: String; { names and terms that whisper.cpp is told to expect }
     { Where libraries and models are kept. The host supplies it, because this package does not know the settings folder. }
     SpeechFolder: String;
   End;

@@ -40,7 +40,7 @@ Type
     FixedLength: Integer; { characters outside the span, without the selected text that it replaces }
     SpaceBefore, SpaceAfter: Boolean;
     SegmentKept: Boolean;
-    StopTime: QWord;
+    Deadline: QWord; { for the final result, after Stop }
     Function GetActive: Boolean;
     Function GetStatusText: String;
     Function AcceptsResult(ResultSession: Integer): Boolean;
@@ -59,8 +59,9 @@ Type
     /// Keeps partial text already shown.
     Function Failed(ResultSession: Integer; Const Reason: String): TDictationStep;
     /// The user turned dictation off. While listening, waits for the final result: the host asks the engine to finish
-    /// and calls CheckDeadline until the dictation is no longer Active. While loading, closes at once.
-    Function Stop(CurrentTime: QWord): TDictationStep;
+    /// and calls CheckDeadline until the dictation is no longer Active. While loading, closes at once. ExtraMs is how much
+    /// longer than usual the final result may take.
+    Function Stop(CurrentTime: QWord; ExtraMs: Integer = 0): TDictationStep;
     /// Closes the session if the final result is overdue.
     Function CheckDeadline(CurrentTime: QWord): TDictationStep;
     /// Keeps the text shown and closes at once. For an edit, a send, a host text change, or a closing form.
@@ -254,7 +255,7 @@ Begin
   Result := CloseSession(FailureText, False);
 End;
 
-Function TSpeechDictation.Stop(CurrentTime: QWord): TDictationStep;
+Function TSpeechDictation.Stop(CurrentTime: QWord; ExtraMs: Integer): TDictationStep;
 Begin
   Result := Default(TDictationStep);
   Case FPhase Of
@@ -262,7 +263,7 @@ Begin
     dpListening:
       Begin
         FPhase := dpAwaitingFinal;
-        StopTime := CurrentTime;
+        Deadline := CurrentTime + QWord(DictationFinalDeadlineMs + ExtraMs);
       End;
   Else
     { Idle, or already stopping: a second stop does not extend the deadline. }
@@ -272,7 +273,7 @@ End;
 Function TSpeechDictation.CheckDeadline(CurrentTime: QWord): TDictationStep;
 Begin
   Result := Default(TDictationStep);
-  If (FPhase = dpAwaitingFinal) And (CurrentTime >= StopTime + DictationFinalDeadlineMs) Then
+  If (FPhase = dpAwaitingFinal) And (CurrentTime >= Deadline) Then
     Result := CloseSession(DictationExpiredMessage, True);
 End;
 
