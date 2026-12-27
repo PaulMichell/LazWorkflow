@@ -49,7 +49,7 @@ Decided on 24 December 2026. Section 6 carries it out, before any Windows or mac
 ### Privacy and safety
 
 - Recognition is on the device only. An engine that would need an online service reports that it is unavailable.
-- The network is used only to install Vosk and a model, and only after the user has agreed to that download.
+- The network is used only to install the speech libraries and models, and only after the user has agreed to that download.
 - Audio is never written to disk. Recognised text is never logged.
 - A missing library, model or microphone must not stop the IDE from loading. No speech library is linked at compile time.
 - Loading and recognition do not run on the IDE thread. Stopping does not block it.
@@ -72,7 +72,10 @@ The locations are those after section 6. Until 6.4, `SpeechConfig`, `SpeechSetti
 | `MemoDictation` | `Source/LazWorkflowCommon` | Abstract dictation controller, its registration, and the shared button and status text |
 | `SpeechConfig`, `SpeechSettingsFrame` | `Source/LazWorkflowSpeech` | Saved options and their settings page |
 | `SpeechMemoController` | `Source/LazWorkflowSpeech` | Connects one session to one `TSpellMemo` |
-| `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs Vosk and a model when the user asks (6.7) |
+| `SpeechCorrection` | `Source/SpeechInput` | Second pass: recognises each segment again after the live engine (9.1) |
+| `SpeechCorrectorSherpa`, `SpeechCorrectorWhisper` | `Source/SpeechInput` | The two recognisers for the second pass (9.1) |
+| `SpeechDownloads` | `Source/LazWorkflowSpeech` | Table of the libraries and models that can be installed (9.2) |
+| `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs the chosen parts when the user asks (6.7, 9.2) |
 | `RegLazWorkflowSpeech` | `Source/LazWorkflowSpeech` | Designer registration for the optional package |
 
 All code follows `Documents/free-pascal-engineer.md`. Each item ends with a commit that compiles by itself.
@@ -425,7 +428,7 @@ User action: after 6.9, set this to `not started` and run it on the Windows mach
 - Check that Windows microphone privacy settings produce a clear failure. If blocked access gives only silence, show a "no sound received" message.
 - Build tests as described in `CLAUDE.md`, because the runner does not work on Windows yet.
 - Compile the packages with and without `SpeechInput` and `LazWorkflowSpeech`.
-- Add the tested Vosk download to the table in `SpeechInstaller`, including its runtime DLLs. Add PortAudio only if a trusted download was found.
+- Add the tested Vosk download to the table in `SpeechDownloads`, including its runtime DLLs. Add PortAudio only if a trusted download was found.
 
 Done when the Win64 packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the Windows IDE.
 
@@ -451,7 +454,7 @@ User action: set this to `not started` on the Mac after 7.2 is complete.
 - Find a PortAudio library for the same processor type and record its source.
 - Check whether macOS blocks a downloaded library because of quarantine or signing. Document the user's steps; do not remove protection automatically.
 - Compile the packages with and without `SpeechInput` and `LazWorkflowSpeech`.
-- If macOS accepts the downloaded library, add it to the table in `SpeechInstaller`. Otherwise leave automatic installation unavailable there.
+- If macOS accepts the downloaded library, add it to the table in `SpeechDownloads`. Otherwise leave automatic installation unavailable there.
 
 Done when the packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the macOS IDE.
 
@@ -490,3 +493,54 @@ User action: set this to `not started` on the Mac after 8.2 is complete.
 - Request permission only when the user starts dictation. Handle denied and restricted states.
 - Catch Pascal exceptions inside every block, give each callback thread an autorelease pool, and balance retained objects.
 - Repeat the 5.2 checks on Apple silicon and, if available, Intel.
+
+## 9. Better recognition
+
+Requested by the user on 26 December 2026, because Vosk is quick enough but its recognition is not always good. It adds a larger Vosk model and an optional second pass. Tidying the text with a language model is left for later.
+
+Decisions:
+
+- Vosk still shows the words live. The second pass recognises each segment's sound again and replaces the text, in order. If it fails, or takes more than 30 seconds after dictation stops, Vosk's words stay.
+- The second pass is off until the user chooses a recogniser. It runs on this computer, and the sound stays in memory.
+- Only the tested library versions are accepted, sherpa-onnx 2.0.4 and whisper.cpp 1.9.6, because the C records differ between versions.
+- Parakeet Ultra with sherpa-onnx is the recommended choice.
+
+### 9.1 Add the second pass to `SpeechInput`
+Status: complete
+
+Result: committed in `db13ec69`. `SpeechCorrectionTest` passed with the real libraries and all six models. For the 3.5 second fixture on the Linux machine, recognition took:
+
+| Model | Load | Recognise |
+|---|---|---|
+| Moonshine base | 1.2 s | 0.15 s |
+| Parakeet Ultra | 2.0 s | 0.31 s |
+| Parakeet v2 | 2.0 s | 0.37 s |
+| Whisper base English | 0.05 s | 0.48 s |
+| Whisper small English | 0.07 s | 1.8 s |
+| Whisper large turbo | 0.16 s | 10.2 s |
+
+- Add `SpeechCorrection`, `SpeechCorrectorSherpa` and `SpeechCorrectorWhisper`.
+- Refuse a damaged model or an untested library with a reason.
+
+### 9.2 Make the models and recognisers installable and selectable
+Status: complete
+
+Result: committed in `819cfc7d`. The speech tests and `--package-check` passed, and all 21 files were installed from their real addresses.
+
+- Move the download table to `SpeechDownloads`. Add the larger Vosk model, both libraries and their six models.
+- Extend `SpeechInstaller` for tar.gz archives, plain files and parts made of several files. Try a lost connection again, up to four times.
+- Add the Vosk model list and the second pass choices to the Speech page.
+
+Done when the speech tests and `--package-check` pass, and every row of the table has been installed once from its real address.
+
+### 9.3 List the new units and try the second pass
+Status: blocked
+
+User action: do these steps on the Linux machine and record the result here.
+
+1. In the Lazarus package editor, add `SpeechCorrection`, `SpeechCorrectorSherpa` and `SpeechCorrectorWhisper` to `SpeechInput.lpk`, and `SpeechDownloads` to `LazWorkflowSpeech.lpk`. The project tools cannot edit an existing `.lpk`.
+2. Rebuild the IDE.
+3. On the Speech page, choose the larger Vosk model and a second pass, and choose *Install…*.
+4. Dictate the same few sentences with the second pass off, then with Parakeet Ultra, and compare.
+
+Done when the user has chosen a setup by ear and the changed `.lpk` files are committed.
