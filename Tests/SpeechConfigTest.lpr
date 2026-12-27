@@ -140,6 +140,15 @@ Begin
   Settings.CorrectorText := 'future';
   Check('an unknown second pass is reported', (Not ResolveSpeechSettings(Settings, Kind, Options, ErrorText)) And
     (Pos('"future"', ErrorText) > 0));
+  Settings.EngineText := 'sherpa-onnx';
+  Check('sherpa-onnx as the engine needs no second pass', ResolveSpeechSettings(Settings, Kind, Options, ErrorText) And
+    (Kind = spkSherpa) And (Options.Corrector = scoNone) And (ErrorText = ''));
+  Check('and uses the library and model of its second pass', (Options.EngineLibrary = '/opt/sherpa.so') And
+    (Options.ModelFolder = '/opt/parakeet') And (Options.CaptureLibrary = Settings.CaptureLibrary));
+  Settings.Correctors[scoSherpa].ModelPath := '';
+  ResolveSpeechSettings(Settings, Kind, Options, ErrorText);
+  Check('its model can be named too', Options.ModelFolder = DefaultSpeechFolder + PathDelim + 'parakeet');
+  Check('sherpa-onnx is registered', Assigned(FindSpeechEngine(spkSherpa, ErrorText)));
   Check('save defaults over them', WriteSpeechSettings(DefaultSpeechSettings, ErrorText) And
     SameSettings(ReadSpeechSettings, DefaultSpeechSettings));
 End;

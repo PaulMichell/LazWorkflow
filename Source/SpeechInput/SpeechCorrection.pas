@@ -60,7 +60,7 @@ Type
     ResultText: String; { or the reason }
   End;
 
-  { Used only by TCorrectedSpeechEngine. Results come in the order of the jobs. }
+  { Used by TCorrectedSpeechEngine and TSpeechEngineSherpa. Results come in the order of the jobs. }
   TCorrectionThread = Class(TThread)
   Private
     CorrectorClass: TSpeechCorrectorClass;
@@ -150,7 +150,7 @@ Function FindSpeechCorrector(Kind: TSpeechCorrectorKind; Out Reason: String): TS
 Function ListCorrectorModels(Kind: TSpeechCorrectorKind; Const Folder: String): TStringArray;
 
 /// CreateSpeechEngine with the corrector that the options name. An engine that captures its own audio gets none, because its sound
-/// never reaches this program.
+/// never reaches this program. Neither does sherpa-onnx, which is as good as a second pass by itself.
 Function CreateCorrectedEngine(Kind: TSpeechEngineKind; Const Options: TSpeechEngineOptions; Out Reason: String): TSpeechEngine;
 
 /// Converts to floating point and makes quiet speech louder, because the large models hear it badly.
@@ -161,9 +161,9 @@ Function CorrectionThreadCount: Integer;
 
 Implementation
 
-{ The two correctors are used only so that they register themselves. }
+{ The two correctors, and the engine that is built on one of them, are used only so that they register themselves. }
 Uses
-  Math, SpeechDictation, SpeechCorrectorSherpa, SpeechCorrectorWhisper;
+  Math, SpeechDictation, SpeechCorrectorSherpa, SpeechCorrectorWhisper, SpeechEngineSherpa;
 
 Const
   KindTexts: Array[TSpeechCorrectorKind] Of String = ('none', 'sherpa-onnx', 'whisper.cpp');
@@ -255,7 +255,7 @@ Var
   CorrectorClass: TSpeechCorrectorClass;
 Begin
   Result := CreateSpeechEngine(Kind, Options, Reason);
-  If Not Assigned(Result) Or (Options.Corrector = scoNone) Or Result.CapturesOwnAudio Then
+  If Not Assigned(Result) Or (Options.Corrector = scoNone) Or (Kind = spkSherpa) Or Result.CapturesOwnAudio Then
     Exit;
   CorrectorClass := FindSpeechCorrector(Options.Corrector, Reason);
   If Assigned(CorrectorClass) Then

@@ -14,7 +14,7 @@ Uses
 
 Type
   { Registered engines are listed in this order, so Vosk is always offered first. }
-  TSpeechEngineKind = (spkNone, spkVosk, spkWindows, spkMacOS);
+  TSpeechEngineKind = (spkNone, spkVosk, spkSherpa, spkWindows, spkMacOS);
   TSpeechEngineKindArray = Array Of TSpeechEngineKind;
 
   { What recognises each segment a second time, for better text. See SpeechCorrection. }
@@ -118,8 +118,9 @@ Function CreateSpeechEngine(Kind: TSpeechEngineKind; Const Options: TSpeechEngin
 Implementation
 
 Const
-  KindTexts: Array[TSpeechEngineKind] Of String = ('none', 'vosk', 'windows', 'macos');
-  KindDisplayNames: Array[TSpeechEngineKind] Of String = ('None', 'Vosk', 'Windows speech recognition', 'macOS speech recognition');
+  KindTexts: Array[TSpeechEngineKind] Of String = ('none', 'vosk', 'sherpa-onnx', 'windows', 'macos');
+  KindDisplayNames: Array[TSpeechEngineKind] Of String = ('None', 'Vosk', 'sherpa-onnx', 'Windows speech recognition',
+    'macOS speech recognition');
 
 Var
   EngineClasses: Array[TSpeechEngineKind] Of TSpeechEngineClass;

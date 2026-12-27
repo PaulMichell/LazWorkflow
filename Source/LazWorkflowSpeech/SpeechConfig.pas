@@ -183,6 +183,16 @@ Begin
   Options.CaptureLibrary := Settings.CaptureLibrary;
   Options.InputDevice := Settings.InputDevice;
   Options.SpeechFolder := DefaultSpeechFolder;
+  Result := TextToSpeechEngineKind(Settings.EngineText, Kind, Reason);
+  If Kind = spkSherpa Then
+    Begin
+      { The library and model of the second pass with sherpa-onnx, so that neither is installed or chosen twice. This engine has no
+        second pass, whatever is saved for Vosk. }
+      Options.EngineLibrary := Settings.Correctors[scoSherpa].LibraryPath;
+      Options.ModelFolder := ModelLocation(Settings.Correctors[scoSherpa].ModelPath, Settings.Correctors[scoSherpa].ModelName,
+        Options.SpeechFolder);
+      Exit;
+    End;
   ModelName := Settings.ModelName;
   If (ModelName = '') And (Options.SpeechFolder <> '') And (CountVoskModels(Options.SpeechFolder, LastFound) > 1) And
     DirectoryExists(ModelLocation('', DefaultVoskModel, Options.SpeechFolder)) Then
@@ -190,8 +200,7 @@ Begin
   Options.ModelFolder := ModelLocation(Settings.ModelFolder, ModelName, Options.SpeechFolder);
   If Options.ModelFolder = '' Then
     Options.ModelFolder := Options.SpeechFolder;
-  Result := TextToSpeechEngineKind(Settings.EngineText, Kind, Reason) And
-    TextToSpeechCorrectorKind(Settings.CorrectorText, Options.Corrector, Reason);
+  Result := Result And TextToSpeechCorrectorKind(Settings.CorrectorText, Options.Corrector, Reason);
   If Not Result Or (Options.Corrector = scoNone) Then
     Exit;
   Options.CorrectorLibrary := Settings.Correctors[Options.Corrector].LibraryPath;

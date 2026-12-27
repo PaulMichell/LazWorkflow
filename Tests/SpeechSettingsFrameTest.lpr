@@ -50,6 +50,10 @@ Type
   TDownloadFault = (dfNone, dfDamage, dfHold, dfStall);
 
 Const
+  { The items of the engine list. }
+  VoskItem = 0;
+  SherpaItem = 1;
+  WindowsItem = 2;
   LibraryAddress = 'https://example.invalid/library.zip';
   ModelAddress = 'https://example.invalid/model.zip';
 
@@ -214,8 +218,8 @@ Begin
   Try
     Check('opening shows that the engine was found', Pos('Vosk was found', FinalState(Frame)) = 1);
     Check('opening loads no model and creates no capture', (Loads = 0) And (Captures = 0));
-    Check('Vosk is first, then the native engine', (Frame.EngineCombo.Items.Count = 2) And (Frame.EngineCombo.Items[0] = 'Vosk') And
-      (Frame.EngineCombo.ItemIndex = 0));
+    Check('Vosk is first, then sherpa-onnx, then the native engine', (Frame.EngineCombo.Items.Count = 3) And
+      (Frame.EngineCombo.Items[0] = 'Vosk') And (Frame.EngineCombo.Items[1] = 'sherpa-onnx') And (Frame.EngineCombo.ItemIndex = 0));
     Check('the defaults are shown', (Frame.LanguageCombo.Text = 'en-GB') And (Frame.CorrectorCombo.Text = 'None') And
       Not (Frame.CorrectorModelCombo.Enabled Or Frame.ExpectedWordsEdit.Enabled));
     { This program was built for a platform that has downloads, or the list would be empty. }
@@ -231,7 +235,7 @@ Begin
     Frame.EngineLibraryEdit.Text := 'missing';
     Frame.OptionEditingDone(Nil);
     Check('a missing file gives its reason', FinalState(Frame) = 'The fake library is missing.');
-    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineCombo.ItemIndex := WindowsItem;
     Frame.EngineComboChange(Nil);
     Check('library and model fields are for Vosk only', Not (Frame.EngineLibraryEdit.Enabled Or Frame.CaptureLibraryEdit.Enabled Or
       Frame.ModelFolderEdit.Enabled));
@@ -249,7 +253,7 @@ Var
 Begin
   Frame := NewFrame(Host);
   Try
-    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineCombo.ItemIndex := WindowsItem;
     Frame.LanguageCombo.Text := 'en-US';
     Frame.EngineLibraryEdit.Text := ' /a/libvosk.so ';
     Frame.CaptureLibraryEdit.Text := '/a/libportaudio.so.2';
@@ -267,7 +271,7 @@ Begin
       (Settings.ModelFolder = '/a/model') And (Settings.InputDevice = 'USB Mic'));
     Settings.EngineText := 'macos';
     Frame.SettingsToControls(Settings);
-    Check('an engine of another platform is shown and explained', (Frame.EngineCombo.Items.Count = 3) And
+    Check('an engine of another platform is shown and explained', (Frame.EngineCombo.Items.Count = 4) And
       (Pos('not available on this platform', FinalState(Frame)) > 0));
     Settings.EngineText := 'future';
     Frame.SettingsToControls(Settings);
@@ -619,7 +623,7 @@ Begin
     Frame.InstallAction.Execute;
     Check('a library of the system is not installed again', (Pos(LibraryAddress, LastQuestion) = 0) And (Pos(ModelAddress, LastQuestion) > 0));
     VoskInSystem := False;
-    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineCombo.ItemIndex := WindowsItem;
     Frame.EngineComboChange(Nil);
     FinalState(Frame);
     Check('Install is disabled for another engine', (Not Frame.InstallAction.Enabled) And (Pos('Only Vosk', Frame.InstallAction.Hint) = 1));
@@ -726,7 +730,7 @@ Begin
     Check('the lists show it', (Pos('(installed)', Frame.ModelCombo.Text) > 0) And (Frame.CorrectorModelCombo.Text = 'Other choice (installed)') And
       (Pos('not installed', Frame.CorrectorModelCombo.Items[0]) > 0));
     Check('and nothing more is offered', Not Frame.InstallAction.Enabled);
-    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineCombo.ItemIndex := WindowsItem;
     Frame.EngineComboChange(Nil);
     Check('another engine has no second pass', Not (Frame.CorrectorCombo.Enabled Or Frame.CorrectorModelCombo.Enabled));
     Settings.CorrectorText := 'future';
@@ -737,6 +741,79 @@ Begin
     Frame.SettingsToControls(DefaultSpeechSettings);
     FinalState(Frame);
     { Not from the page, which would save the name of the model that it suggests. }
+    Check('save the defaults again', WriteSpeechSettings(DefaultSpeechSettings, ErrorText));
+  Finally
+    CapturesOwn := True;
+    Answer := False;
+    Frame.Free;
+  End;
+  RemoveFolder(DefaultSpeechFolder);
+End;
+
+Procedure ChooseEngine(Frame: TSpeechSettingsFrame; ItemIndex: Integer);
+Begin
+  Frame.EngineCombo.ItemIndex := ItemIndex;
+  Frame.EngineComboChange(Nil);
+End;
+
+{ sherpa-onnx as the engine shares its library and models with the second pass. }
+Procedure CheckSherpaEngine(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+  Settings: TSpeechSettings;
+  ErrorText: String;
+Begin
+  CapturesOwn := False;
+  Answer := False;
+  Frame := NewFrame(Host);
+  Try
+    Frame.SetDownloads(SecondPassRows, '');
+    Choose(Frame, scoSherpa);
+    Frame.EngineLibraryEdit.Text := '/a/libvosk.so';
+    ChooseEngine(Frame, SherpaItem);
+    Check('a missing sherpa-onnx model gives its reason', FinalState(Frame) = 'The fake second pass has no model.');
+    Check('the engine fields are those of sherpa-onnx', (Frame.ModelLabel.Caption = 'Model:') And (Frame.EngineLibraryEdit.Text = '') And
+      (Frame.ModelCombo.Items.Count = 2) And (Pos('First choice', Frame.ModelCombo.Text) = 1) And Frame.ModelCombo.Enabled And
+      Frame.EngineLibraryEdit.Enabled And Frame.CaptureLibraryEdit.Enabled);
+    Check('the language and a second pass are not for it', Not (Frame.LanguageCombo.Enabled Or Frame.CorrectorCombo.Enabled Or
+      Frame.CorrectorModelCombo.Enabled Or Frame.CorrectorLibraryEdit.Enabled));
+    Frame.InstallAction.Execute;
+    Check('only its own parts are offered', (Pos('Second library', LastQuestion) > 0) And (Pos('First second-pass model', LastQuestion) > 0) And
+      (Pos('Test library', LastQuestion) = 0) And (Pos('Test model', LastQuestion) = 0));
+    Frame.ModelCombo.ItemIndex := 1;
+    Frame.EngineLibraryEdit.Text := '/a/sherpa.so';
+    Frame.OptionEditingDone(Nil);
+    ChooseEngine(Frame, VoskItem);
+    Check('Vosk gets its own fields back', (Frame.ModelLabel.Caption = 'Vosk model:') And (Frame.EngineLibraryEdit.Text = '/a/libvosk.so') And
+      Frame.LanguageCombo.Enabled);
+    Check('and its second pass has the same library and model', (Frame.CorrectorCombo.Text = 'sherpa-onnx') And
+      (Frame.CorrectorLibraryEdit.Text = '/a/sherpa.so') And (Pos('Other choice', Frame.CorrectorModelCombo.Text) = 1));
+    ChooseEngine(Frame, SherpaItem);
+    Check('save sherpa-onnx as the engine', Frame.SaveToConfig(ErrorText));
+  Finally
+    Frame.Free;
+  End;
+
+  Frame := TSpeechSettingsFrame.Create(Nil);
+  Try
+    Frame.Parent := Host;
+    Frame.SetDownloads(SecondPassRows, '');
+    Frame.LoadFromConfig;
+    Settings := Frame.SettingsFromControls;
+    Check('both engines keep their options', (Settings.EngineText = 'sherpa-onnx') And (Settings.EngineLibrary = '/a/libvosk.so') And
+      (Settings.CorrectorText = 'sherpa-onnx') And (Settings.Correctors[scoSherpa].LibraryPath = '/a/sherpa.so') And
+      (Settings.Correctors[scoSherpa].ModelName = 'second-two'));
+    Frame.EngineLibraryEdit.Text := '';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Answer := True;
+    Frame.InstallAction.Execute;
+    Check('its parts are installed and tested', WaitForStatus(Frame, 'sherpa-onnx loaded correctly.') And
+      (Frame.ModelCombo.Text = 'Other choice (installed)'));
+    Check('without Vosk', Not FileExists(DefaultSpeechFolder + PathDelim + 'libvosk.so'));
+    Check('and nothing more is needed', Not Frame.InstallAction.Enabled);
+    Frame.SettingsToControls(DefaultSpeechSettings);
+    FinalState(Frame);
     Check('save the defaults again', WriteSpeechSettings(DefaultSpeechSettings, ErrorText));
   Finally
     CapturesOwn := True;
@@ -830,6 +907,7 @@ Begin
     CheckInstalled(Host);
     CheckInstallOffers(Host);
     CheckSecondPass(Host);
+    CheckSherpaEngine(Host);
     CheckCaptureAdvice(Host);
     Check('installing did no engine work on the main thread', Not WorkedOnMainThread);
   Finally

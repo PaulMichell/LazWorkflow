@@ -45,7 +45,7 @@ the model the same view of the project that you have:
 | **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
 | **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
 | **LazWorkflowSpeech** | Optional. Dictation into the assistant prompt and the commit message: adds the **Dictate** buttons and the Speech page of the assistant settings. Needs SpeechInput. |
-| **SpeechInput** | Optional. On-device speech input for ordinary applications: microphone capture, a Vosk engine, and an optional second pass with sherpa-onnx or whisper.cpp. The libraries and speech models are not included. No IDE dependency. |
+| **SpeechInput** | Optional. On-device speech input for ordinary applications: microphone capture, engines for Vosk and sherpa-onnx, and an optional second pass with sherpa-onnx or whisper.cpp. The libraries and speech models are not included. No IDE dependency. |
 
 ### Project Assistant
 
@@ -142,12 +142,19 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
 2. Install PortAudio, which records from the microphone. On Debian and Ubuntu, run `sudo apt install libportaudio2`. On other
    systems, use the package manager.
-3. Open the Speech page of the assistant settings, choose a Vosk model and, if you want one, a second pass. Then choose
-   *Install…*. It shows what it will download and asks first. Then it installs the [Vosk](https://alphacephei.com/vosk/) library
-   and the parts you chose, and tests them. You do not need to restart the IDE. The button works on 64-bit Intel and AMD Linux
+3. Open the Speech page of the assistant settings, choose an engine, a model and, if you want one, a second pass. The usual engine
+   is [Vosk](https://alphacephei.com/vosk/). Then choose *Install…*. It shows what it will download and asks first. Then it
+   installs the parts you chose and tests them. You do not need to restart the IDE. The button works on 64-bit Intel and AMD Linux
    only.
 
 There are two Vosk models: a small one (41 MB) and a larger, more accurate one (131 MB). Both are for US English.
+
+#### Other languages
+
+To dictate in another language, choose *sherpa-onnx* as the engine on the Speech page, with the Parakeet Ultra model. Its authors
+list 25 languages, and it finds the language by itself. The words appear about once a second instead of at once, and are settled
+when you pause, with punctuation. Vosk is not needed then, and there is no second pass. The engine and the second pass below share
+the same sherpa-onnx library and models, so nothing is downloaded twice.
 
 #### Better text with a second pass (optional)
 

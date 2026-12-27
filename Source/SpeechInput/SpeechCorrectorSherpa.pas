@@ -174,7 +174,7 @@ Var
     For FileName In FileNames Do
       If Not FileExists(Folder + FileName) Then
         Begin
-          Reason := 'The second-pass model is not complete. This file is missing: ' + Folder + FileName + '. Install the model again, or ' +
+          Reason := 'The sherpa-onnx model is not complete. This file is missing: ' + Folder + FileName + '. Install the model again, or ' +
             'choose another in Settings.';
           Exit(False);
         End;
@@ -184,12 +184,12 @@ Begin
   Result := False;
   Reason := '';
   If Trim(ModelFolder) = '' Then
-    Reason := 'No model is chosen for the second pass. Choose one in Settings.'
+    Reason := 'No model is chosen for sherpa-onnx. Choose one in Settings.'
   Else
     Begin
       Folder := IncludeTrailingPathDelimiter(ExpandFileName(Trim(ModelFolder)));
       If Not DirectoryExists(Folder) Then
-        Reason := 'The second-pass model was not found: ' + Folder + '. Install it, or choose another in Settings.'
+        Reason := 'The sherpa-onnx model was not found: ' + Folder + '. Install it, or choose another in Settings.'
       Else If IsMoonshine(Folder) Then
         Result := HasAll(MoonshineFiles)
       Else

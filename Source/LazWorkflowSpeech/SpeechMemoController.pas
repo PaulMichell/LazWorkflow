@@ -25,7 +25,7 @@ Type
     EngineSession: Integer; { the shared session's number for this dictation, or zero }
     SpanStart: Integer; { UTF-8 characters, as in TSpellMemo.SelStart }
     HeardReady: Boolean;
-    CorrectionMs: Integer; { how much longer the last words may take with a second pass }
+    CorrectionMs: Integer; { how much longer the last words may take with sherpa-onnx or a second pass }
     ShownListening: Boolean;
     ShownStatus: String;
     Procedure StartDictation;
@@ -170,7 +170,7 @@ Begin
     Begin
       OpenSpan;
       CorrectionMs := 0;
-      If Options.Corrector <> scoNone Then
+      If (Kind = spkSherpa) Or (Options.Corrector <> scoNone) Then
         CorrectionMs := SpeechCorrectionDeadlineMs;
       If Not Assigned(SharedSpeech) Then
         SharedSpeech := TSpeechSession.Create;
