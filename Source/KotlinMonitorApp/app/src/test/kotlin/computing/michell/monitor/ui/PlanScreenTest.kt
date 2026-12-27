@@ -112,4 +112,12 @@ class PlanScreenTest {
     assertFalse(planSectionExcerpt(body, item).contains("### 1.2 Second"))
     assertEquals("", planSectionExcerpt("", item))
   }
+
+  @Test
+  fun aMissingSectionSaysWhetherItIsBeingFetched() {
+    assertEquals(PlanFetchingNotice, planSectionNotice(online = true, body = ""))
+    assertEquals(PlanSectionAbsentNotice, planSectionNotice(online = true, body = "# Plan"))
+    assertEquals(PlanOfflineNotice, planSectionNotice(online = false, body = ""))
+    assertEquals(PlanOfflineNotice, planSectionNotice(online = false, body = "# Plan"))
+  }
 }

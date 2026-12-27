@@ -717,6 +717,11 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
   fun continuePlanFetch() {}
 
+  /** Reads the rows and the document again, for a preview whose text is missing. Does nothing while the link is down. */
+  fun fetchPlanText() {
+    if (tabState.value == AppTab.Plan) session.planOpen(true)
+  }
+
   fun readPlanWindow(row: PlanRow?): String {
     val body = uiState.value.planBody
     if (row == null) return body

@@ -156,6 +156,10 @@ abstract class MonitorDao {
   @Query("SELECT * FROM plan WHERE host = :host AND path = :path")
   abstract fun plan(host: String, path: String): PlanCacheRow?
 
+  /** 1 when the stored document is not [shown], otherwise 0. The text itself is not read out. */
+  @Query("SELECT COUNT(*) FROM plan WHERE host = :host AND path = :path AND documentText != :shown")
+  abstract fun countChangedPlanText(host: String, path: String, shown: String): Int
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   abstract fun replaceOutbox(row: OutboxRow)
 

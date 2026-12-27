@@ -3,11 +3,14 @@ package computing.michell.monitor.ui
 /* Approval, save question and plan controls against a fake host.
    (c) 2026 Michell Computing. */
 
+import computing.michell.monitor.data.HostRow
+import computing.michell.monitor.data.PlanCacheRow
 import computing.michell.monitor.data.openTestDatabase
 import computing.michell.monitor.net.CommandSender
 import computing.michell.monitor.net.LinkState
 import computing.michell.monitor.net.SaveQuestion
 import computing.michell.monitor.net.SyncEngine
+import computing.michell.monitor.ui.model.MonitorUi
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -169,6 +172,32 @@ class PlanControlsTest {
       engine.close()
       server.shutdown()
       client.dispatcher.executorService.shutdownNow()
+      database.close()
+    }
+  }
+
+  /** The rows are stored before the document, so the revision already matches when the text lands. */
+  @Test
+  fun planTextIsShownWhenItArrivesAfterItsRows() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      val tail = computing.michell.monitor.net.LiveTailSnapshot.Empty
+      fun store(text: String) = dao.replacePlan(PlanCacheRow("desk", "Documents/Plan.md", "Plan", "p1", "[]", text))
+      fun project(previous: MonitorUi) = projectMonitor(dao, planPulse("p1"), LinkState.Connected(1L), 1L, true,
+        previous, assistantEndpoint = "desk", tail = tail)
+      dao.replaceHost(HostRow("desk", "", "desk", "e", 1))
+      store("")
+      val rowsOnly = project(MonitorUi())
+      assertEquals("p1", rowsOnly.planRevision)
+      assertEquals("", rowsOnly.planBody)
+      store("# One")
+      val arrived = project(rowsOnly)
+      assertEquals("# One", arrived.planBody)
+      // Newer text of the same length must also replace the old text.
+      store("# Two")
+      assertEquals("# Two", project(arrived).planBody)
+    } finally {
       database.close()
     }
   }

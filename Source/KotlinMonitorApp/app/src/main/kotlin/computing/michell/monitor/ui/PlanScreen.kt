@@ -123,6 +123,17 @@ fun planSectionExcerpt(body: String, row: PlanRow): String {
   return lines.subList(match.start, end + 1).joinToString("\n").trimEnd()
 }
 
+internal const val PlanFetchingNotice = "Fetching the plan text from the desktop…"
+internal const val PlanSectionAbsentNotice = "This section is not in the current plan text. It may have been renamed or removed."
+internal const val PlanOfflineNotice = "This section is not in the plan text stored on this phone. It is fetched when the desktop is connected."
+
+/** Shown in place of a section that [planSectionExcerpt] could not find in [body]. */
+fun planSectionNotice(online: Boolean, body: String): String = when {
+  !online -> PlanOfflineNotice
+  body.isEmpty() -> PlanFetchingNotice
+  else -> PlanSectionAbsentNotice
+}
+
 private data class PlanHeadingSlice(
   val start: Int,
   val level: Int,

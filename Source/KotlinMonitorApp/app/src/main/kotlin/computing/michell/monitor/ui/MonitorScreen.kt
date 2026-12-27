@@ -198,7 +198,9 @@ internal fun projectMonitor(
     pulse.planPath == previous.planPath && pulse.planEtag == previous.planRevision &&
     !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
     // The final body can arrive without changing the turn or item count.
-    (closedId == null || previous.closedTurnVersion == (closedId to dao.turn(closedId)?.etag.orEmpty()))) {
+    (closedId == null || previous.closedTurnVersion == (closedId to dao.turn(closedId)?.etag.orEmpty())) &&
+    // The document is stored after its rows, so it can land when the revision already matches.
+    dao.countChangedPlanText(assistantEndpoint, pulse.planPath, previous.planBody) == 0) {
     return projectOpenItem(previous, pulse, status, root, tail, kind, seenAtMs, pulse, approvalDetail, dao, assistantEndpoint)
   }
   val conversations = if (assistantEndpoint.isEmpty()) dao.conversations() else dao.conversationsForAssistant(assistantEndpoint)

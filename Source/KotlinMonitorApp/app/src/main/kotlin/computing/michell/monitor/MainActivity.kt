@@ -109,6 +109,7 @@ import computing.michell.monitor.ui.PlanScreen
 import computing.michell.monitor.ui.planLoaded
 import computing.michell.monitor.ui.planSectionCaption
 import computing.michell.monitor.ui.planSectionExcerpt
+import computing.michell.monitor.ui.planSectionNotice
 import computing.michell.monitor.ui.SettingsScreen
 import computing.michell.monitor.ui.pageForTab
 import computing.michell.monitor.ui.tabAfterSwipe
@@ -474,15 +475,18 @@ private fun MonitorShell(model: MonitorViewModel) {
               // Above both pages. A plan preview, drawn after it, covers it while open.
               if (lagOverlay) LagOverlay(model::lagFigures, lagPosition, Modifier.matchParentSize()) { lagBounds = it }
               val shownSection = sectionPreview
-              var planWindow by remember { mutableStateOf("") }
-              LaunchedEffect(planPreviewOpen, shownSection, ui.planPath, ui.planBody, ui.planTotal) {
-                planWindow = if (ui.planTotal > PlanInlineBytes) model.readPlanWindow(shownSection)
+              val planWindow = remember(shownSection, ui.planPath, ui.planBody, ui.planTotal) {
+                if (ui.planTotal > PlanInlineBytes) model.readPlanWindow(shownSection)
                 else if (shownSection == null) ui.planBody
                 else planSectionExcerpt(ui.planBody, shownSection)
               }
+              // Asks once for each preview, reconnection or change of text. A section that is really gone cannot repeat it.
+              LaunchedEffect(planPreviewOpen, shownSection, ui.planPath, ui.planBody, ui.disconnected) {
+                if ((planPreviewOpen || shownSection != null) && planWindow.isEmpty() && !ui.disconnected) model.fetchPlanText()
+              }
               if ((planPreviewOpen || shownSection != null) && planLoaded(ui.planPath) && tabForPage(pagerState.currentPage) == AppTab.Plan) {
                 val text = if (shownSection == null) planWindow.ifEmpty { ui.planBody } else planWindow.ifEmpty {
-                  "This section is not in the loaded plan text yet."
+                  planSectionNotice(!ui.disconnected, ui.planBody)
                 }
                 PlanPreviewPanel(
                   if (shownSection == null) ui.planTitle else planSectionCaption(shownSection),
