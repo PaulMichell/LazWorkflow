@@ -10,9 +10,19 @@ Program SpeechSettingsFrameTest;
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, Classes, SysUtils, Contnrs, zipper, fpsha256, fphashutils, WorkflowSettings, SpeechEngine, SpeechLibrary, SpeechCapture,
-  SpeechDictation, SpeechConfig, SpeechInstaller, SpeechSettingsFrame;
+  SpeechDictation, SpeechCorrection, SpeechConfig, SpeechDownloads, SpeechInstaller, SpeechSettingsFrame;
 
 Type
+  { Its models are folders with a folder named am, like those of Vosk. }
+  TFakeCorrector = Class(TSpeechCorrector)
+  Public
+    Class Function Kind: TSpeechCorrectorKind; Override;
+    Class Function IsModel(Const ModelPath: String): Boolean; Override;
+    Class Function CheckAvailable(Const NewOptions: TSpeechEngineOptions; Out Reason: String): Boolean; Override;
+    Function Load: Boolean; Override;
+    Function Recognise(Const Samples: TSpeechSamples; SampleRate: Integer; Out SpokenText: String): Boolean; Override;
+  End;
+
   TFakeEngine = Class(TSpeechEngine)
   Protected
     Procedure StartSession(SampleRate: Integer); Override;
@@ -48,6 +58,7 @@ Var
   Checks, Loads, Captures: Integer;
   WorkedOnMainThread: Boolean;
   LoadResult: TLoadResult;
+  FakeReason: String;
   HoldLoad: Boolean;
   LoadStarted, ReleaseLoad: PRTLEvent;
   { The installation. The faults are set only while no installer reads them, except to end a hold. }
@@ -87,6 +98,41 @@ End;
 
 Procedure TFakeEngine.CancelSession;
 Begin
+End;
+{$POP}
+
+Class Function TFakeCorrector.Kind: TSpeechCorrectorKind;
+Begin
+  Result := scoSherpa;
+End;
+
+Class Function TFakeCorrector.IsModel(Const ModelPath: String): Boolean;
+Begin
+  Result := DirectoryExists(ModelPath + PathDelim + 'am');
+End;
+
+Class Function TFakeCorrector.CheckAvailable(Const NewOptions: TSpeechEngineOptions; Out Reason: String): Boolean;
+Begin
+  If GetCurrentThreadId = MainThreadID Then
+    WorkedOnMainThread := True;
+  Reason := '';
+  Result := IsModel(NewOptions.CorrectorModel);
+  If Not Result Then
+    Reason := 'The fake second pass has no model.';
+End;
+
+Function TFakeCorrector.Load: Boolean;
+Begin
+  Result := CheckAvailable(Options, FakeReason);
+  If Not Result Then
+    SetLastError(FakeReason);
+End;
+
+{$PUSH}{$HINTS OFF}
+Function TFakeCorrector.Recognise(Const Samples: TSpeechSamples; SampleRate: Integer; Out SpokenText: String): Boolean;
+Begin
+  SpokenText := '';
+  Result := True;
 End;
 {$POP}
 
@@ -170,7 +216,12 @@ Begin
     Check('opening loads no model and creates no capture', (Loads = 0) And (Captures = 0));
     Check('Vosk is first, then the native engine', (Frame.EngineCombo.Items.Count = 2) And (Frame.EngineCombo.Items[0] = 'Vosk') And
       (Frame.EngineCombo.ItemIndex = 0));
-    Check('the defaults are shown', (Frame.LanguageCombo.Text = 'en-GB') And (Frame.ModelFolderEdit.TextHint = DefaultSpeechFolder));
+    Check('the defaults are shown', (Frame.LanguageCombo.Text = 'en-GB') And (Frame.CorrectorCombo.Text = 'None') And
+      Not (Frame.CorrectorModelCombo.Enabled Or Frame.ExpectedWordsEdit.Enabled));
+    { This program was built for a platform that has downloads, or the list would be empty. }
+    If Frame.ModelCombo.Items.Count > 0 Then
+      Check('both Vosk models are offered, and the small one is suggested', (Frame.ModelCombo.Items.Count = 2) And
+        (Frame.SettingsFromControls.ModelName = DefaultVoskModel) And (Pos('not installed', Frame.ModelCombo.Text) > 0));
     Check('Vosk fields are enabled', Frame.EngineLibraryEdit.Enabled And Frame.CaptureLibraryEdit.Enabled And Frame.ModelFolderEdit.Enabled);
     FirstChecks := Checks;
     Frame.LoadFromConfig;
@@ -223,7 +274,8 @@ Begin
     Check('an unknown engine is explained and kept', (Pos('"future"', FinalState(Frame)) > 0) And
       (Frame.SettingsFromControls.EngineText = 'future'));
     Frame.SettingsToControls(DefaultSpeechSettings);
-    Check('save the defaults again', Frame.SaveToConfig(ErrorText));
+    { Not from the page, which would save the name of the model that it suggests. }
+    Check('save the defaults again', WriteSpeechSettings(DefaultSpeechSettings, ErrorText));
   Finally
     Frame.Free;
   End;
@@ -378,6 +430,7 @@ Begin
   Result.State := slsMissing;
   Result.Reason := 'The fake ' + SavedPath + ' library was not found.';
   If ((Kind = slkVosk) And (VoskInSystem Or FileExists(SpeechFolder + PathDelim + 'libvosk.so'))) Or
+    ((Kind = slkSherpa) And FileExists(SpeechFolder + PathDelim + 'sherpa.so')) Or
     ((Kind = slkPortAudio) And Not CaptureIsMissing) Then
     Begin
       Result.State := slsLoaded;
@@ -444,7 +497,7 @@ Begin
     Frame.SetDownloads(BothRows, '');
     Check('Install waits for the check', (Not Frame.InstallAction.Enabled) And (Pos('Wait', Frame.InstallAction.Hint) = 1));
     FinalState(Frame);
-    Check('Install is offered when both parts are missing', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…'));
+    Check('Install is offered when both parts are missing', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install…'));
     Answer := False;
     Frame.InstallAction.Execute;
     Check('the question names each file, its address and its licence', (Questions = 1) And (Pos('Test library', LastQuestion) > 0) And
@@ -453,7 +506,7 @@ Begin
     Check('and the sizes and the folder', (Pos(' MB', LastQuestion) > 0) And (Pos(DefaultSpeechFolder, LastQuestion) > 0));
     Check('a refusal downloads nothing', (Fetches = 0) And Not DirectoryExists(DefaultSpeechFolder));
     Check('and Install can be chosen again', Frame.InstallAction.Enabled And Frame.TestAction.Enabled And
-      (Frame.InstallButton.Caption = 'Install Vosk…'));
+      (Frame.InstallButton.Caption = 'Install…'));
   Finally
     Frame.Free;
   End;
@@ -481,12 +534,12 @@ Begin
     Check('a cancel is shown and cannot be repeated', (Frame.StatusLabel.Caption = 'Cancelling…') And Not Frame.InstallAction.Enabled);
     Check('a cancel ends it', WaitForStatus(Frame, 'was cancelled'));
     Check('a cancel leaves nothing and tests nothing', (Not DirectoryExists(DefaultSpeechFolder)) And (Loads = 0));
-    Check('the page can be used again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…') And
+    Check('the page can be used again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install…') And
       Frame.TestAction.Enabled And Frame.EngineCombo.Enabled And Frame.EngineLibraryEdit.Enabled And Frame.ModelFolderEdit.Enabled);
     DownloadFault := dfDamage;
     Frame.InstallAction.Execute;
     Check('a failure gives its reason', WaitForStatus(Frame, 'SHA-256'));
-    Check('and Install can be tried again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install Vosk…') And (Loads = 0));
+    Check('and Install can be tried again', Frame.InstallAction.Enabled And (Frame.InstallButton.Caption = 'Install…') And (Loads = 0));
   Finally
     DownloadFault := dfNone;
     Frame.Free;
@@ -582,6 +635,117 @@ Begin
   End;
 End;
 
+{ The rows for Vosk, a library for the second pass, and two models for it. }
+Function SecondPassRows: TSpeechDownloadArray;
+Begin
+  Result := BothRows;
+  SetLength(Result, 5);
+  Result[2] := Result[0];
+  Result[2].Corrector := scoSherpa;
+  Result[2].Title := 'Second library';
+  Result[2].InstallName := 'sherpa.so';
+  Result[3] := Result[1];
+  Result[3].Corrector := scoSherpa;
+  Result[3].Title := 'First second-pass model';
+  Result[3].Choice := 'First choice';
+  Result[3].InstallName := 'second-one';
+  Result[4] := Result[3];
+  Result[4].Title := 'Other second-pass model';
+  Result[4].Choice := 'Other choice';
+  Result[4].InstallName := 'second-two';
+End;
+
+Procedure Choose(Frame: TSpeechSettingsFrame; Kind: TSpeechCorrectorKind);
+Begin
+  Frame.CorrectorCombo.ItemIndex := Ord(Kind);
+  Frame.CorrectorComboChange(Nil);
+End;
+
+Procedure CheckSecondPass(Host: TForm);
+Var
+  Frame: TSpeechSettingsFrame;
+  Settings: TSpeechSettings;
+  ErrorText: String;
+Begin
+  CapturesOwn := False;
+  Answer := False;
+  Frame := NewFrame(Host);
+  Try
+    Frame.SetDownloads(SecondPassRows, '');
+    FinalState(Frame);
+    Frame.InstallAction.Execute;
+    Check('without a second pass only Vosk is installed', (Pos('Test model', LastQuestion) > 0) And (Pos('Second library', LastQuestion) = 0));
+    Choose(Frame, scoSherpa);
+    Check('a missing second-pass model gives its reason', FinalState(Frame) = 'The fake second pass has no model.');
+    Check('its models are listed', Frame.CorrectorModelCombo.Enabled And (Frame.CorrectorModelCombo.Items.Count = 2) And
+      (Pos('First choice', Frame.CorrectorModelCombo.Text) = 1) And (Pos('not installed', Frame.CorrectorModelCombo.Text) > 0));
+    Check('expected words are for whisper.cpp only', Not Frame.ExpectedWordsEdit.Enabled);
+    Frame.InstallAction.Execute;
+    Check('its library and the chosen model are offered', (Pos('Second library', LastQuestion) > 0) And
+      (Pos('First second-pass model', LastQuestion) > 0) And (Pos('Other second-pass model', LastQuestion) = 0));
+    Frame.CorrectorModelCombo.ItemIndex := 1;
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Frame.InstallAction.Execute;
+    Check('another choice offers the other model', (Pos('First second-pass model', LastQuestion) = 0) And
+      (Pos('Other second-pass model', LastQuestion) > 0));
+    Frame.CorrectorLibraryEdit.Text := '/a/sherpa.so';
+    Frame.CorrectorModelPathEdit.Text := '/a/model';
+    Frame.OptionEditingDone(Nil);
+    Check('a model path replaces the list', Not Frame.CorrectorModelCombo.Enabled);
+
+    Choose(Frame, scoWhisper);
+    Check('the other recogniser has its own fields', (Frame.CorrectorLibraryEdit.Text = '') And (Frame.CorrectorModelPathEdit.Text = '') And
+      Frame.ExpectedWordsEdit.Enabled);
+    Frame.CorrectorLibraryEdit.Text := '/a/whisper.so';
+    Frame.ExpectedWordsEdit.Text := 'Lazarus';
+    Choose(Frame, scoNone);
+    Check('none has no fields', (Frame.CorrectorLibraryEdit.Text = '') And Not Frame.CorrectorLibraryEdit.Enabled);
+    Choose(Frame, scoSherpa);
+    Check('save the second pass', Frame.SaveToConfig(ErrorText));
+  Finally
+    Frame.Free;
+  End;
+
+  Frame := TSpeechSettingsFrame.Create(Nil);
+  Try
+    Frame.Parent := Host;
+    Frame.SetDownloads(SecondPassRows, '');
+    Frame.LoadFromConfig;
+    Settings := Frame.SettingsFromControls;
+    Check('both recognisers keep their options', (Settings.CorrectorText = 'sherpa-onnx') And (Settings.ExpectedWords = 'Lazarus') And
+      (Settings.Correctors[scoSherpa].LibraryPath = '/a/sherpa.so') And (Settings.Correctors[scoSherpa].ModelPath = '/a/model') And
+      (Settings.Correctors[scoSherpa].ModelName = 'second-two') And (Settings.Correctors[scoWhisper].LibraryPath = '/a/whisper.so'));
+    Frame.CorrectorLibraryEdit.Text := '';
+    Frame.CorrectorModelPathEdit.Text := '';
+    Frame.OptionEditingDone(Nil);
+    FinalState(Frame);
+    Answer := True;
+    Frame.InstallAction.Execute;
+    Check('everything chosen is installed and tested', WaitForStatus(Frame, 'Vosk and sherpa-onnx loaded correctly.'));
+    Check('the lists show it', (Pos('(installed)', Frame.ModelCombo.Text) > 0) And (Frame.CorrectorModelCombo.Text = 'Other choice (installed)') And
+      (Pos('not installed', Frame.CorrectorModelCombo.Items[0]) > 0));
+    Check('and nothing more is offered', Not Frame.InstallAction.Enabled);
+    Frame.EngineCombo.ItemIndex := 1;
+    Frame.EngineComboChange(Nil);
+    Check('another engine has no second pass', Not (Frame.CorrectorCombo.Enabled Or Frame.CorrectorModelCombo.Enabled));
+    Settings.CorrectorText := 'future';
+    Settings.EngineText := 'vosk';
+    Frame.SettingsToControls(Settings);
+    Check('an unknown second pass is explained and kept', (Pos('"future"', FinalState(Frame)) > 0) And
+      (Frame.SettingsFromControls.CorrectorText = 'future'));
+    Frame.SettingsToControls(DefaultSpeechSettings);
+    FinalState(Frame);
+    { Not from the page, which would save the name of the model that it suggests. }
+    Check('save the defaults again', WriteSpeechSettings(DefaultSpeechSettings, ErrorText));
+  Finally
+    CapturesOwn := True;
+    Answer := False;
+    Frame.Free;
+  End;
+  RemoveFolder(DefaultSpeechFolder);
+End;
+
 Procedure WriteReleaseFile(Const Content: String);
 Var
   Lines: TStringList;
@@ -654,6 +818,7 @@ Begin
   SystemReleaseFile := Root + PathDelim + 'os-release';
   RegisterSpeechEngine(TFakeWindowsEngine);
   RegisterSpeechEngine(TFakeEngine);
+  RegisterSpeechCorrector(TFakeCorrector);
   Host := TForm.CreateNew(Nil);
   Try
     CheckOpening(Host);
@@ -664,6 +829,7 @@ Begin
     CheckInstallClosed(Host);
     CheckInstalled(Host);
     CheckInstallOffers(Host);
+    CheckSecondPass(Host);
     CheckCaptureAdvice(Host);
     Check('installing did no engine work on the main thread', Not WorkedOnMainThread);
   Finally

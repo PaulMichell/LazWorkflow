@@ -1,9 +1,11 @@
 Program SpeechInstallerTest;
 
-{ Installing the Vosk library and model (c) 2026 Michell Computing.
+{ Installing the speech libraries and models (c) 2026 Michell Computing.
 
-  Uses small archives that it makes itself, and no network. With LAZ_TEST_SPEECH_DOWNLOAD=1 it also installs the real files
-  from their publishers into a scratch folder, which needs a network and about 150 MB of disk. }
+  Uses small archives that it makes itself, and no network. With LAZ_TEST_SPEECH_DOWNLOAD=1 it also installs the real libraries and
+  the smallest models from their publishers into a scratch folder, which needs a network and about 350 MB of disk. With
+  LAZ_TEST_SPEECH_DOWNLOAD=all it installs every file, which needs about 3 GB. Any other value installs the files whose title holds it,
+  such as whisper. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -12,16 +14,21 @@ Program SpeechInstallerTest;
 
 Uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, zipper, fpsha256, fphashutils, SpeechEngineVosk, SpeechInstaller;
+  Classes, SysUtils, zipper, zstream, libtar, fpsha256, fphashutils, SpeechEngine, SpeechEngineVosk, SpeechDownloads, SpeechInstaller;
 
 Const
+  PackedAddress = 'https://example.invalid/packed.tar.gz';
+  FirstFileAddress = 'https://example.invalid/first.onnx';
+  SecondFileAddress = 'https://example.invalid/second.txt';
+  FirstFileText = 'first file';
+  SecondFileText = 'second';
   LibraryAddress = 'https://example.invalid/library.zip';
   ModelAddress = 'https://example.invalid/model.zip';
   LinkName = 'vosk-test/link';
   ModelFiles: Array[0..4] Of String = ('am/final.mdl', 'conf/mfcc.conf', 'conf/model.conf', 'graph/HCLr.fst', 'graph/Gr.fst');
 
 Type
-  TFakeFault = (ffNone, ffDamage, ffOversize, ffShort, ffFail, ffWait, ffAddLibrary);
+  TFakeFault = (ffNone, ffDamage, ffOversize, ffShort, ffFail, ffFailOnce, ffWait, ffAddLibrary);
 
   TRecorder = Class
     DoneCount, ProgressCount: Integer;
@@ -40,7 +47,7 @@ Type
 Var
   FailureCount: Integer;
   Scratch, SpeechFolder: String;
-  LibraryArchive, ModelArchive: TBytes;
+  LibraryArchive, ModelArchive, PackedArchive: TBytes;
   { What the fake download does, and to which address. Set only while no installer runs. }
   Fault: TFakeFault;
   FaultAddress: String;
@@ -88,6 +95,12 @@ Begin
     Data := Copy(LibraryArchive)
   Else If WebAddress = ModelAddress Then
     Data := Copy(ModelArchive)
+  Else If WebAddress = PackedAddress Then
+    Data := Copy(PackedArchive)
+  Else If WebAddress = FirstFileAddress Then
+    Data := TEncoding.UTF8.GetBytes(FirstFileText)
+  Else If WebAddress = SecondFileAddress Then
+    Data := TEncoding.UTF8.GetBytes(SecondFileText)
   Else
     Raise Exception.Create('unknown address');
   Applied := ffNone;
@@ -99,6 +112,12 @@ Begin
   Target.WriteBuffer(Data[0], Half);
   Case Applied Of
     ffFail: Raise Exception.Create('the line went dead');
+    ffFailOnce:
+      Begin
+        { Only this thread uses the fault now, and the test waits for it. }
+        Fault := ffNone;
+        Raise Exception.Create('the line went dead');
+      End;
     ffShort: Exit;
     ffWait:
       Begin
@@ -352,15 +371,29 @@ Procedure TestTable;
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
-  Reason: String;
+  Reason, Names: String;
   Sound: Boolean;
+  Corrector: TSpeechCorrectorKind;
+  LibraryCount: Integer;
 Begin
-  Check('Linux x86-64 has a library and a model', FindSpeechDownloads('Linux', 'x86_64', Found, Reason) And (Length(Found) = 2) And
-    (Found[0].Kind = sptLibrary) And (Found[1].Kind = sptModel) And (Reason = ''));
+  Check('Linux x86-64 has downloads', FindSpeechDownloads('Linux', 'x86_64', Found, Reason) And (Length(Found) > 0) And (Reason = ''));
+  For Corrector In TSpeechCorrectorKind Do
+    Begin
+      LibraryCount := 0;
+      Names := '|';
+      For Row In Found Do
+        If (Row.Corrector = Corrector) And (Row.Kind = sptLibrary) Then
+          Inc(LibraryCount)
+        Else If (Row.Corrector = Corrector) And (Pos('|' + InstalledSpeechName(Row) + '|', Names) = 0) Then
+          Names := Names + InstalledSpeechName(Row) + '|';
+      WriteLn('     ', Corrector, ': ', Names);
+      Check('one library and a choice of models', (LibraryCount = 1) And (Length(Names.Split(['|'])) >= 4));
+    End;
   Sound := True;
   For Row In Found Do
     Sound := Sound And (Pos('https://', Row.WebAddress) = 1) And (Length(Row.SHA256) = 64) And (Row.SHA256 = LowerCase(Row.SHA256)) And
-      (Row.Size > 0) And (Row.Licence <> '') And (Row.Title <> '');
+      (Row.Size > 0) And (Row.Licence <> '') And (Row.Title <> '') And (InstalledSpeechName(Row) <> '') And
+      ((Row.Kind = sptLibrary) Or (Row.Choice <> ''));
   Check('every row is complete', Sound);
   Check('an unsupported platform is refused', (Not FindSpeechDownloads('Plan9', 'mips', Found, Reason)) And (Found = Nil));
   Check('and is named in the reason', (Pos('not available', Reason) > 0) And (Pos('Plan9', Reason) > 0) And (Pos('mips', Reason) > 0));
@@ -406,6 +439,11 @@ Begin
   FetchCount := 0;
   Got := RunRows(BothRows);
   Check('a second run downloads nothing', (Got.Outcome = sioInstalled) And (FetchCount = 0) And (Snapshot(SpeechFolder) = Before));
+  ResetFolder;
+  Fault := ffFailOnce;
+  FaultAddress := ModelAddress;
+  Got := RunRows(BothRows);
+  Check('a lost connection is tried again', (Got.Outcome = sioInstalled) And (FetchCount = 3) And (Snapshot(SpeechFolder) = Before));
 End;
 
 Procedure TestPresentParts;
@@ -424,11 +462,10 @@ Begin
     (Pos('libvosk.so=older' + LineEnding, Snapshot(SpeechFolder)) > 0) And DirectoryExists(SpeechFolder + PathDelim + 'model-test'));
 
   ResetFolder;
-  { Not complete, but another model beside it would make two. }
   MakeFile(SpeechFolder + PathDelim + SetDirSeparators('my-model/am/final.mdl'), 'mine');
   Got := RunRows(BothRows);
-  Check('another model is kept and none is added', (Got.Outcome = sioInstalled) And (FetchCount = 1) And FileExists(LibraryName) And
-    Not DirectoryExists(SpeechFolder + PathDelim + 'model-test'));
+  Check('another model is kept beside the new one', (Got.Outcome = sioInstalled) And (FetchCount = 2) And FileExists(LibraryName) And
+    (Length(ListVoskModels(SpeechFolder)) = 2) And (ListVoskModels(SpeechFolder)[0] = 'model-test'));
 
   ResetFolder;
   MakeFile(SpeechFolder + PathDelim + SetDirSeparators('model-test/readme'), 'mine');
@@ -500,6 +537,145 @@ Begin
   SpeechFolder := Scratch + 'speech';
 End;
 
+{ Names and contents in pairs. A content that starts with > is a link to what follows. }
+Function MakePacked(Const Items: Array Of String): TBytes;
+Var
+  Tar, Content: TMemoryStream;
+  Writer: TTarWriter;
+  Compressor: TGZFileStream;
+  Stream: TFileStream;
+  Index: Integer;
+Begin
+  Result := Nil;
+  Tar := TMemoryStream.Create;
+  Try
+    Writer := TTarWriter.Create(Tar);
+    Try
+      For Index := 0 To Length(Items) Div 2 - 1 Do
+        If Items[Index * 2 + 1].StartsWith('>') Then
+          Writer.AddSymbolicLink(Items[Index * 2], Copy(Items[Index * 2 + 1], 2, MaxInt), Now)
+        Else
+          Begin
+            Content := TMemoryStream.Create;
+            Try
+              Content.WriteBuffer(Items[Index * 2 + 1][1], Length(Items[Index * 2 + 1]));
+              Content.Position := 0;
+              Writer.AddStream(Content, Items[Index * 2], Now);
+            Finally
+              Content.Free;
+            End;
+          End;
+      Writer.Finalize;
+    Finally
+      Writer.Free;
+    End;
+    Compressor := TGZFileStream.Create(Scratch + 'packed', gzOpenWrite);
+    Try
+      Compressor.WriteBuffer(Tar.Memory^, Tar.Size);
+    Finally
+      Compressor.Free;
+    End;
+  Finally
+    Tar.Free;
+  End;
+  Stream := TFileStream.Create(Scratch + 'packed', fmOpenRead);
+  Try
+    SetLength(Result, Stream.Size);
+    Stream.ReadBuffer(Result[0], Length(Result));
+  Finally
+    Stream.Free;
+  End;
+  DeleteFile(Scratch + 'packed');
+End;
+
+Function PackedRow: TSpeechDownloadArray;
+Begin
+  Result := Nil;
+  SetLength(Result, 1);
+  Result[0].Corrector := scoWhisper;
+  Result[0].Packing := sapTarGz;
+  Result[0].Title := 'Packed library';
+  Result[0].InstallName := 'packed.cpp';
+  Result[0].WebAddress := PackedAddress;
+  Result[0].Size := Length(PackedArchive);
+  Result[0].SHA256 := HashOf(PackedArchive);
+  Result[0].KeepPath := 'pack/';
+  Result[0].KeepNames := 'libmain.so.1 libcpu-*.so';
+End;
+
+Procedure TestPacked;
+Const
+  Main = 'pack/libmain.so.1.2';
+Var
+  Got: TRunResult;
+Begin
+  ResetFolder;
+  PackedArchive := MakePacked(['pack/libmain.so', '>libmain.so.1', 'pack/libmain.so.1', '>libmain.so.1.2', 'pack/tool', 'tool', Main, 'main',
+    'pack/libcpu-a.so', 'cpu a', 'pack/libcpu-b.so', 'cpu b', 'pack/deep/libcpu-c.so', 'deep']);
+  Got := RunRows(PackedRow);
+  Check('a packed library is installed', (Got.Outcome = sioInstalled) And (Got.Reason = ''));
+  If Got.Reason <> '' Then
+    WriteLn('     reason: ', Got.Reason);
+  Check('with the wanted files only, and links as files', Snapshot(SpeechFolder) = 'packed.cpp/' + LineEnding +
+    'packed.cpp/libcpu-a.so=cpu a' + LineEnding + 'packed.cpp/libcpu-b.so=cpu b' + LineEnding + 'packed.cpp/libmain.so.1=main' + LineEnding);
+  Check('it is then not missing', MissingSpeechDownloads(SpeechFolder, PackedRow) = Nil);
+
+  PackedArchive := MakePacked([Main, 'main', 'pack/libmain.so.1', '>../../escaped']);
+  CheckFailure('a link that leaves the folder', ffNone, '', PackedRow, 'unsafe entry');
+  PackedArchive := MakePacked([Main, 'main', 'pack/libmain.so.1', '>/etc/passwd']);
+  CheckFailure('a link to the system', ffNone, '', PackedRow, 'unsafe entry');
+  PackedArchive := MakePacked([Main, 'main', '../escaped.txt', 'bad']);
+  CheckFailure('a packed entry outside the folder', ffNone, '', PackedRow, 'unsafe entry');
+  PackedArchive := MakePacked([Main, 'main', 'pack/libmain.so.1', '>absent']);
+  CheckFailure('a link that leads nowhere', ffNone, '', PackedRow, 'leads nowhere');
+  PackedArchive := MakePacked(['pack/other', 'x']);
+  CheckFailure('a packed archive without the library', ffNone, '', PackedRow, 'expected files');
+End;
+
+Function FileRows: TSpeechDownloadArray;
+Begin
+  Result := Nil;
+  SetLength(Result, 2);
+  Result[0].Corrector := scoSherpa;
+  Result[0].Kind := sptModel;
+  Result[0].Packing := sapFile;
+  Result[0].Title := 'File model';
+  Result[0].InstallName := 'file-model';
+  Result[0].WebAddress := FirstFileAddress;
+  Result[0].Size := Length(FirstFileText);
+  Result[0].SHA256 := HashOf(TEncoding.UTF8.GetBytes(FirstFileText));
+  Result[0].KeepPath := 'first.onnx';
+  Result[1] := Result[0];
+  Result[1].WebAddress := SecondFileAddress;
+  Result[1].Size := Length(SecondFileText);
+  Result[1].SHA256 := HashOf(TEncoding.UTF8.GetBytes(SecondFileText));
+  Result[1].KeepPath := 'second.txt';
+End;
+
+Procedure TestPlainFiles;
+Var
+  Rows: TSpeechDownloadArray;
+  Got: TRunResult;
+Begin
+  ResetFolder;
+  Got := RunRows(FileRows);
+  Check('a model of several files is one folder', (Got.Outcome = sioInstalled) And (FetchCount = 2) And (Snapshot(SpeechFolder) = 'file-model/' +
+    LineEnding + 'file-model/first.onnx=' + FirstFileText + LineEnding + 'file-model/second.txt=' + SecondFileText + LineEnding));
+  DeleteFile(SpeechFolder + PathDelim + SetDirSeparators('file-model/second.txt'));
+  FetchCount := 0;
+  Got := RunRows(FileRows);
+  Check('an incomplete one is reported, not repaired', (Got.Outcome = sioFailed) And (FetchCount = 0) And (Pos('not complete', Got.Reason) > 0));
+  CheckFailure('a wrong hash of a second file', ffDamage, SecondFileAddress, FileRows, 'SHA-256');
+
+  ResetFolder;
+  Rows := FileRows;
+  SetLength(Rows, 1);
+  Rows[0].KeepPath := '';
+  Rows[0].InstallName := 'ggml-test.bin';
+  Got := RunRows(Rows);
+  Check('a model can be one file', (Got.Outcome = sioInstalled) And (Snapshot(SpeechFolder) = 'ggml-test.bin=' + FirstFileText + LineEnding));
+End;
+
 { What closing Settings does: cancel, then free without waiting for an event. }
 Procedure TestFreeWhileRunning;
 Var
@@ -529,21 +705,44 @@ End;
 
 Procedure TestRealDownload;
 Var
-  Found: TSpeechDownloadArray;
+  All, Found: TSpeechDownloadArray;
+  Row: TSpeechDownload;
   Got: TRunResult;
   Recorder: TRecorder;
-  FoundFolder, Reason: String;
+  FoundFolder, Reason, ModelName, Wanted: String;
+  IsWanted: Boolean;
 Begin
   ResetFolder;
+  Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
   SpeechDownloadRoutine := @DownloadSpeechFile;
+  SpeechRetryDelayMs := 3000;
   Recorder := TRecorder.Create;
   Try
-    Check('this platform has downloads', FindSpeechDownloads(Found, Reason));
-    Got := Run(Found, Recorder, 600000);
+    Check('this platform has downloads', FindSpeechDownloads(All, Reason));
+    Found := Nil;
+    For Row In All Do
+      Begin
+        Case Wanted Of
+          'all':
+            IsWanted := True;
+          '1':
+            IsWanted := (Row.Kind = sptLibrary) Or ((Row.Size < 60000000) And (Row.Corrector <> scoSherpa));
+        Else
+          IsWanted := Pos(Wanted, LowerCase(Row.Title)) > 0;
+        End;
+        If IsWanted Then
+          Begin
+            SetLength(Found, Length(Found) + 1);
+            Found[High(Found)] := Row;
+          End;
+      End;
+    Check('some downloads were chosen', Length(Found) > 0);
+    Got := Run(Found, Recorder, 1800000);
     Check('the real files are installed', Got.Outcome = sioInstalled);
-    WriteLn('     ', Recorder.ProgressCount, ' progress events; reason: ', Got.Reason);
-    Check('the real library is there', FileExists(SpeechFolder + PathDelim + 'libvosk.so'));
-    Check('the real model is complete', FindVoskModel('', SpeechFolder, FoundFolder, Reason));
+    WriteLn('     ', Length(Found), ' files, ', Recorder.ProgressCount, ' progress events; reason: ', Got.Reason);
+    Check('nothing is missing afterwards', MissingSpeechDownloads(SpeechFolder, Found) = Nil);
+    For ModelName In ListVoskModels(SpeechFolder) Do
+      Check(ModelName + ' is complete', FindVoskModel(SpeechFolder + PathDelim + ModelName, SpeechFolder, FoundFolder, Reason));
   Finally
     Recorder.Free;
   End;
@@ -568,6 +767,7 @@ Begin
     End;
   ModelArchive := MakeArchive(Items);
   SpeechDownloadRoutine := @FakeDownload;
+  SpeechRetryDelayMs := 1;
   Try
     TestTable;
     TestRedirects;
@@ -575,8 +775,10 @@ Begin
     TestPresentParts;
     TestRollback;
     TestFailures;
+    TestPacked;
+    TestPlainFiles;
     TestFreeWhileRunning;
-    If GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') = '1' Then
+    If GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') <> '' Then
       TestRealDownload;
   Finally
     RemoveFolder(ExcludeTrailingPathDelimiter(Scratch));

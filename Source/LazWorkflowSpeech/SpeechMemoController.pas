@@ -25,6 +25,7 @@ Type
     EngineSession: Integer; { the shared session's number for this dictation, or zero }
     SpanStart: Integer; { UTF-8 characters, as in TSpellMemo.SelStart }
     HeardReady: Boolean;
+    CorrectionMs: Integer; { how much longer the last words may take with a second pass }
     ShownListening: Boolean;
     ShownStatus: String;
     Procedure StartDictation;
@@ -56,7 +57,7 @@ Type
 Implementation
 
 Uses
-  SysUtils, LazUTF8, SpeechEngine, SpeechSession, SpeechConfig, WorkflowLog;
+  SysUtils, LazUTF8, SpeechEngine, SpeechCorrection, SpeechSession, SpeechConfig, WorkflowLog;
 
 Const
   DeadlineIntervalMs = 200;
@@ -131,7 +132,7 @@ Begin
     StartDictation
   Else If Dictation.Phase <> dpAwaitingFinal Then
     Begin
-      ApplyStep(Dictation.Stop(GetTickCount64));
+      ApplyStep(Dictation.Stop(GetTickCount64, CorrectionMs));
       If Listening Then
         Begin
           DeadlineTimer.Enabled := True;
@@ -168,6 +169,9 @@ Begin
   Else
     Begin
       OpenSpan;
+      CorrectionMs := 0;
+      If Options.Corrector <> scoNone Then
+        CorrectionMs := SpeechCorrectionDeadlineMs;
       If Not Assigned(SharedSpeech) Then
         SharedSpeech := TSpeechSession.Create;
       SharedSpeech.OnReady := @SpeechReady;

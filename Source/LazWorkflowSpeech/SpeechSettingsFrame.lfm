@@ -1,315 +1,553 @@
 object SpeechSettingsFrame: TSpeechSettingsFrame
   Left = 0
-  Height = 400
+  Height = 780
   Top = 0
-  Width = 560
-  ClientHeight = 400
-  ClientWidth = 560
+  Width = 620
+  ClientHeight = 780
+  ClientWidth = 620
   TabOrder = 0
   DesignLeft = 300
-  DesignTop = 200
-  object SpeechGroup: TGroupBox
+  DesignTop = 100
+  object SpeechScroll: TScrollBox
     Left = 0
-    Height = 400
+    Height = 780
     Top = 0
-    Width = 560
+    Width = 620
+    HorzScrollBar.Page = 1
+    VertScrollBar.Page = 1
     Align = alClient
-    Caption = 'Speech input'
-    ChildSizing.LeftRightSpacing = 8
-    ChildSizing.TopBottomSpacing = 8
-    ChildSizing.HorizontalSpacing = 8
-    ChildSizing.VerticalSpacing = 6
-    ClientHeight = 380
-    ClientWidth = 556
+    BorderStyle = bsNone
+    ClientHeight = 780
+    ClientWidth = 620
     TabOrder = 0
-    object EngineLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = EngineCombo
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 15
-      Width = 128
-      Caption = 'Engine:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object EngineCombo: TComboBox
-      AnchorSideLeft.Control = EngineLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = SpeechGroup
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 8
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      ItemHeight = 0
-      OnChange = EngineComboChange
-      Style = csDropDownList
+    object SpeechGroup: TGroupBox
+      Left = 0
+      Height = 356
+      Top = 0
+      Width = 600
+      Align = alTop
+      AutoSize = True
+      BorderSpacing.Right = 20
+      BorderSpacing.Bottom = 8
+      Caption = 'Speech input'
+      ChildSizing.LeftRightSpacing = 8
+      ChildSizing.TopBottomSpacing = 8
+      ChildSizing.HorizontalSpacing = 8
+      ChildSizing.VerticalSpacing = 6
+      ClientHeight = 336
+      ClientWidth = 596
       TabOrder = 0
+      object EngineLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = EngineCombo
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 15
+        Width = 136
+        Caption = 'Engine:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object EngineCombo: TComboBox
+        AnchorSideLeft.Control = EngineLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = SpeechGroup
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 8
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        ItemHeight = 0
+        OnChange = EngineComboChange
+        Style = csDropDownList
+        TabOrder = 0
+      end
+      object LanguageLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = LanguageCombo
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 53
+        Width = 136
+        Caption = 'Language:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object LanguageCombo: TComboBox
+        AnchorSideLeft.Control = LanguageLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = EngineCombo
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 46
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        ItemHeight = 0
+        Items.Strings = (
+          'en-GB'
+          'en-US'
+        )
+        OnEditingDone = OptionEditingDone
+        TabOrder = 1
+        Text = 'en-GB'
+      end
+      object ModelLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = ModelCombo
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 91
+        Width = 136
+        Caption = 'Vosk model:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object ModelCombo: TComboBox
+        AnchorSideLeft.Control = ModelLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = LanguageCombo
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 84
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        ItemHeight = 0
+        OnChange = OptionEditingDone
+        Style = csDropDownList
+        TabOrder = 2
+      end
+      object ModelFolderLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = ModelFolderEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 129
+        Width = 136
+        Caption = 'Model folder:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object ModelFolderEdit: TEdit
+        AnchorSideLeft.Control = ModelFolderLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = ModelCombo
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 122
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 3
+        TextHint = 'Uses the model chosen above'
+      end
+      object EngineLibraryLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = EngineLibraryEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 167
+        Width = 136
+        Caption = 'Vosk library:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object EngineLibraryEdit: TEdit
+        AnchorSideLeft.Control = EngineLibraryLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = ModelFolderEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 160
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 4
+        TextHint = 'Found automatically'
+      end
+      object CaptureLibraryLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = CaptureLibraryEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 205
+        Width = 136
+        Caption = 'PortAudio library:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object CaptureLibraryEdit: TEdit
+        AnchorSideLeft.Control = CaptureLibraryLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = EngineLibraryEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 198
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 5
+        TextHint = 'Found automatically'
+      end
+      object InputDeviceLabel: TLabel
+        AnchorSideLeft.Control = SpeechGroup
+        AnchorSideTop.Control = InputDeviceEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 243
+        Width = 136
+        Caption = 'Microphone:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object InputDeviceEdit: TEdit
+        AnchorSideLeft.Control = InputDeviceLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CaptureLibraryEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 236
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 6
+        TextHint = 'System default'
+      end
+      object ModelNoteLabel: TLabel
+        AnchorSideLeft.Control = InputDeviceEdit
+        AnchorSideTop.Control = InputDeviceEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = SpeechGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 54
+        Top = 274
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        Caption = 'With Vosk, the model decides the language, not the setting above. Vosk has no British English model. Its usual English models are for US English, so spellings may be American.'
+        ParentColor = False
+        WordWrap = True
+      end
     end
-    object LanguageLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = LanguageCombo
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 53
-      Width = 128
-      Caption = 'Language:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object LanguageCombo: TComboBox
-      AnchorSideLeft.Control = LanguageLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = EngineCombo
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 46
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      ItemHeight = 0
-      Items.Strings = (
-        'en-GB'
-        'en-US'
-      )
-      OnEditingDone = OptionEditingDone
+    object CorrectionGroup: TGroupBox
+      Left = 0
+      Height = 280
+      Top = 364
+      Width = 600
+      Align = alTop
+      AutoSize = True
+      BorderSpacing.Right = 20
+      BorderSpacing.Bottom = 8
+      Caption = 'Second pass'
+      ChildSizing.LeftRightSpacing = 8
+      ChildSizing.TopBottomSpacing = 8
+      ChildSizing.HorizontalSpacing = 8
+      ChildSizing.VerticalSpacing = 6
+      ClientHeight = 260
+      ClientWidth = 596
       TabOrder = 1
-      Text = 'en-GB'
+      object CorrectorLabel: TLabel
+        AnchorSideLeft.Control = CorrectionGroup
+        AnchorSideTop.Control = CorrectorCombo
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 15
+        Width = 136
+        Caption = 'Recogniser:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object CorrectorCombo: TComboBox
+        AnchorSideLeft.Control = CorrectorLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CorrectionGroup
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 8
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        ItemHeight = 0
+        OnChange = CorrectorComboChange
+        Style = csDropDownList
+        TabOrder = 0
+      end
+      object CorrectorModelLabel: TLabel
+        AnchorSideLeft.Control = CorrectionGroup
+        AnchorSideTop.Control = CorrectorModelCombo
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 53
+        Width = 136
+        Caption = 'Model:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object CorrectorModelCombo: TComboBox
+        AnchorSideLeft.Control = CorrectorModelLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CorrectorCombo
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 46
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        ItemHeight = 0
+        OnChange = OptionEditingDone
+        Style = csDropDownList
+        TabOrder = 1
+      end
+      object CorrectorModelPathLabel: TLabel
+        AnchorSideLeft.Control = CorrectionGroup
+        AnchorSideTop.Control = CorrectorModelPathEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 91
+        Width = 136
+        Caption = 'Model path:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object CorrectorModelPathEdit: TEdit
+        AnchorSideLeft.Control = CorrectorModelPathLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CorrectorModelCombo
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 84
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 2
+        TextHint = 'Uses the model chosen above'
+      end
+      object CorrectorLibraryLabel: TLabel
+        AnchorSideLeft.Control = CorrectionGroup
+        AnchorSideTop.Control = CorrectorLibraryEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 129
+        Width = 136
+        Caption = 'Library:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object CorrectorLibraryEdit: TEdit
+        AnchorSideLeft.Control = CorrectorLibraryLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CorrectorModelPathEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 122
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 3
+        TextHint = 'Found automatically'
+      end
+      object ExpectedWordsLabel: TLabel
+        AnchorSideLeft.Control = CorrectionGroup
+        AnchorSideTop.Control = ExpectedWordsEdit
+        AnchorSideTop.Side = asrCenter
+        Left = 8
+        Height = 18
+        Top = 167
+        Width = 136
+        Caption = 'Expected words:'
+        Constraints.MinWidth = 136
+        ParentColor = False
+      end
+      object ExpectedWordsEdit: TEdit
+        AnchorSideLeft.Control = ExpectedWordsLabel
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = CorrectorLibraryEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 32
+        Top = 160
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        OnEditingDone = OptionEditingDone
+        TabOrder = 4
+        TextHint = 'For whisper.cpp only, such as: Lazarus, Free Pascal, TSpellMemo'
+      end
+      object CorrectorNoteLabel: TLabel
+        AnchorSideLeft.Control = ExpectedWordsEdit
+        AnchorSideTop.Control = ExpectedWordsEdit
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CorrectionGroup
+        AnchorSideRight.Side = asrBottom
+        Left = 152
+        Height = 54
+        Top = 198
+        Width = 436
+        Anchors = [akTop, akLeft, akRight]
+        Caption = 'Vosk shows the words as you speak. At each pause, the second pass listens to the sentence again and replaces it with better text, with punctuation. Everything stays on this computer.'
+        ParentColor = False
+        WordWrap = True
+      end
     end
-    object EngineLibraryLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = EngineLibraryEdit
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 91
-      Width = 128
-      Caption = 'Vosk library:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object EngineLibraryEdit: TEdit
-      AnchorSideLeft.Control = EngineLibraryLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = LanguageCombo
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 84
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      OnEditingDone = OptionEditingDone
+    object CheckPanel: TPanel
+      Left = 0
+      Height = 122
+      Top = 652
+      Width = 600
+      Align = alTop
+      AutoSize = True
+      BorderSpacing.Right = 20
+      BevelOuter = bvNone
+      ChildSizing.LeftRightSpacing = 8
+      ChildSizing.TopBottomSpacing = 4
+      ChildSizing.HorizontalSpacing = 8
+      ChildSizing.VerticalSpacing = 6
+      ClientHeight = 122
+      ClientWidth = 600
       TabOrder = 2
-      TextHint = 'Found automatically'
-    end
-    object CaptureLibraryLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = CaptureLibraryEdit
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 129
-      Width = 128
-      Caption = 'PortAudio library:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object CaptureLibraryEdit: TEdit
-      AnchorSideLeft.Control = CaptureLibraryLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = EngineLibraryEdit
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 122
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      OnEditingDone = OptionEditingDone
-      TabOrder = 3
-      TextHint = 'Found automatically'
-    end
-    object ModelFolderLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = ModelFolderEdit
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 167
-      Width = 128
-      Caption = 'Model folder:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object ModelFolderEdit: TEdit
-      AnchorSideLeft.Control = ModelFolderLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = CaptureLibraryEdit
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 160
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      OnEditingDone = OptionEditingDone
-      TabOrder = 4
-    end
-    object InputDeviceLabel: TLabel
-      AnchorSideLeft.Control = SpeechGroup
-      AnchorSideTop.Control = InputDeviceEdit
-      AnchorSideTop.Side = asrCenter
-      Left = 8
-      Height = 18
-      Top = 205
-      Width = 128
-      Caption = 'Microphone:'
-      Constraints.MinWidth = 128
-      ParentColor = False
-    end
-    object InputDeviceEdit: TEdit
-      AnchorSideLeft.Control = InputDeviceLabel
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = ModelFolderEdit
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 32
-      Top = 198
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      OnEditingDone = OptionEditingDone
-      TabOrder = 5
-      TextHint = 'System default'
-    end
-    object ModelNoteLabel: TLabel
-      AnchorSideLeft.Control = InputDeviceEdit
-      AnchorSideTop.Control = InputDeviceEdit
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 54
-      Top = 236
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      Caption = 'With Vosk, the model decides the language, not the setting above. Vosk has no British English model. Its usual English model is for US English, so spellings may be American.'
-      ParentColor = False
-      WordWrap = True
-    end
-    object TestButton: TButton
-      AnchorSideLeft.Control = InputDeviceEdit
-      AnchorSideTop.Control = ModelNoteLabel
-      AnchorSideTop.Side = asrBottom
-      Left = 144
-      Height = 33
-      Top = 296
-      Width = 100
-      Action = TestAction
-      AutoSize = True
-      Constraints.MinWidth = 100
-      TabOrder = 6
-    end
-    object InstallButton: TButton
-      AnchorSideLeft.Control = TestButton
-      AnchorSideLeft.Side = asrBottom
-      AnchorSideTop.Control = TestButton
-      Left = 252
-      Height = 33
-      Top = 296
-      Width = 112
-      Action = InstallAction
-      AutoSize = True
-      Constraints.MinWidth = 100
-      ParentShowHint = False
-      ShowHint = True
-      TabOrder = 7
-    end
-    object StatusLabel: TLabel
-      AnchorSideLeft.Control = InputDeviceEdit
-      AnchorSideTop.Control = TestButton
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 18
-      Top = 335
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      Caption = 'Not checked yet.'
-      ParentColor = False
-      WordWrap = True
-    end
-    object CaptureAdviceLabel: TLabel
-      AnchorSideLeft.Control = InputDeviceEdit
-      AnchorSideTop.Control = StatusLabel
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 144
-      Height = 18
-      Top = 359
-      Width = 404
-      Anchors = [akTop, akLeft, akRight]
-      Caption = 'PortAudio is missing.'
-      ParentColor = False
-      Visible = False
-      WordWrap = True
-    end
-    object CaptureCommandEdit: TEdit
-      AnchorSideLeft.Control = InputDeviceEdit
-      AnchorSideTop.Control = CaptureAdviceLabel
-      AnchorSideTop.Side = asrBottom
-      AnchorSideRight.Control = CopyButton
-      Left = 144
-      Height = 32
-      Top = 383
-      Width = 296
-      Anchors = [akTop, akLeft, akRight]
-      ReadOnly = True
-      TabOrder = 8
-      Visible = False
-    end
-    object CopyButton: TButton
-      AnchorSideTop.Control = CaptureCommandEdit
-      AnchorSideTop.Side = asrCenter
-      AnchorSideRight.Control = SpeechGroup
-      AnchorSideRight.Side = asrBottom
-      Left = 448
-      Height = 33
-      Top = 383
-      Width = 100
-      Action = CopyAction
-      Anchors = [akTop, akRight]
-      AutoSize = True
-      Constraints.MinWidth = 100
-      ParentShowHint = False
-      ShowHint = True
-      TabOrder = 9
+      object TestButton: TButton
+        AnchorSideLeft.Control = CheckPanel
+        AnchorSideTop.Control = CheckPanel
+        Left = 8
+        Height = 33
+        Top = 4
+        Width = 100
+        Action = TestAction
+        AutoSize = True
+        Constraints.MinWidth = 100
+        ParentShowHint = False
+        ShowHint = True
+        TabOrder = 0
+      end
+      object InstallButton: TButton
+        AnchorSideLeft.Control = TestButton
+        AnchorSideLeft.Side = asrBottom
+        AnchorSideTop.Control = TestButton
+        Left = 116
+        Height = 33
+        Top = 4
+        Width = 100
+        Action = InstallAction
+        AutoSize = True
+        Constraints.MinWidth = 100
+        ParentShowHint = False
+        ShowHint = True
+        TabOrder = 1
+      end
+      object StatusLabel: TLabel
+        AnchorSideLeft.Control = CheckPanel
+        AnchorSideTop.Control = TestButton
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CheckPanel
+        AnchorSideRight.Side = asrBottom
+        Left = 8
+        Height = 18
+        Top = 43
+        Width = 584
+        Anchors = [akTop, akLeft, akRight]
+        Caption = 'Not checked yet.'
+        ParentColor = False
+        WordWrap = True
+      end
+      object CaptureAdviceLabel: TLabel
+        AnchorSideLeft.Control = CheckPanel
+        AnchorSideTop.Control = StatusLabel
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CheckPanel
+        AnchorSideRight.Side = asrBottom
+        Left = 8
+        Height = 18
+        Top = 67
+        Width = 584
+        Anchors = [akTop, akLeft, akRight]
+        Caption = 'PortAudio is missing.'
+        ParentColor = False
+        Visible = False
+        WordWrap = True
+      end
+      object CaptureCommandEdit: TEdit
+        AnchorSideLeft.Control = CheckPanel
+        AnchorSideTop.Control = CaptureAdviceLabel
+        AnchorSideTop.Side = asrBottom
+        AnchorSideRight.Control = CopyButton
+        Left = 8
+        Height = 32
+        Top = 91
+        Width = 476
+        Anchors = [akTop, akLeft, akRight]
+        ReadOnly = True
+        TabOrder = 2
+        Visible = False
+      end
+      object CopyButton: TButton
+        AnchorSideTop.Control = CaptureCommandEdit
+        AnchorSideTop.Side = asrCenter
+        AnchorSideRight.Control = CheckPanel
+        AnchorSideRight.Side = asrBottom
+        Left = 492
+        Height = 33
+        Top = 91
+        Width = 100
+        Action = CopyAction
+        Anchors = [akTop, akRight]
+        AutoSize = True
+        Constraints.MinWidth = 100
+        ParentShowHint = False
+        ShowHint = True
+        TabOrder = 3
+      end
     end
   end
   object ActionList: TActionList
     Left = 24
-    Top = 296
+    Top = 300
     object TestAction: TAction
       Caption = 'Test'
-      Hint = 'Load the engine and its model once. The microphone is not used.'
+      Hint = 'Load the engine, the second pass and their models once. The microphone is not used.'
       OnExecute = TestActionExecute
     end
     object InstallAction: TAction
-      Caption = 'Install Vosk…'
+      Caption = 'Install…'
       Enabled = False
       OnExecute = InstallActionExecute
     end

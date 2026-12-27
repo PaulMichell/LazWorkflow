@@ -45,7 +45,7 @@ the model the same view of the project that you have:
 | **SpellingControls** | Spell-check memo and engines (Hunspell, Aspell, Windows) for ordinary LCL applications. No IDE dependency. |
 | **LazWorkflowCommon** | Shared foundation: event bus, logging, and UI helpers. |
 | **LazWorkflowSpeech** | Optional. Dictation into the assistant prompt and the commit message: adds the **Dictate** buttons and the Speech page of the assistant settings. Needs SpeechInput. |
-| **SpeechInput** | Optional. On-device speech input for ordinary applications: microphone capture and a Vosk engine. The Vosk and PortAudio libraries and a speech model are not included. No IDE dependency. |
+| **SpeechInput** | Optional. On-device speech input for ordinary applications: microphone capture, a Vosk engine, and an optional second pass with sherpa-onnx or whisper.cpp. The libraries and speech models are not included. No IDE dependency. |
 
 ### Project Assistant
 
@@ -142,11 +142,37 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
 2. Install PortAudio, which records from the microphone. On Debian and Ubuntu, run `sudo apt install libportaudio2`. On other
    systems, use the package manager.
-3. Open the Speech page of the assistant settings and choose *Install Vosk…*. It shows what it will download and asks first.
-   Then it installs the [Vosk](https://alphacephei.com/vosk/) library and a small US English model, and tests them. You do not
-   need to restart the IDE. The button works on 64-bit Intel and AMD Linux only.
+3. Open the Speech page of the assistant settings, choose a Vosk model and, if you want one, a second pass. Then choose
+   *Install…*. It shows what it will download and asks first. Then it installs the [Vosk](https://alphacephei.com/vosk/) library
+   and the parts you chose, and tests them. You do not need to restart the IDE. The button works on 64-bit Intel and AMD Linux
+   only.
 
-To install Vosk by hand instead of step 3:
+There are two Vosk models: a small one (41 MB) and a larger, more accurate one (131 MB). Both are for US English.
+
+#### Better text with a second pass (optional)
+
+Vosk shows the words as you speak. With a second pass, a slower and more accurate recogniser listens to each sentence again when
+you pause, and replaces Vosk's words with its own, with punctuation. If it fails, Vosk's words stay. It is off until you choose a
+recogniser on the Speech page:
+
+| Recogniser | Model | Download | Licence | Languages |
+|---|---|---|---|---|
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Parakeet Ultra (recommended) | 672 MB | CC BY 4.0 | 25 |
+| | Parakeet v2 | 661 MB | CC BY 4.0 | English |
+| | Moonshine base | 287 MB | MIT | English |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Small English (recommended) | 190 MB | MIT | English |
+| | Base English | 60 MB | MIT | English |
+| | Large turbo | 574 MB | MIT | 99 |
+
+Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. It needs the GNU OpenMP library,
+which most systems have; on Debian and Ubuntu it is `libgomp1`.
+
+Only the tested library versions are accepted: sherpa-onnx 2.0.4 and whisper.cpp 1.9.6. The Speech page has fields for a library
+or a model that you keep somewhere else.
+
+#### Installing Vosk by hand
+
+Instead of step 3:
 
 1. Make a folder named `speech` inside your Lazarus configuration folder (`~/.lazarus/speech` on Linux).
 2. Download the Vosk library and put `libvosk.so` directly in the `speech` folder, not in a subfolder.

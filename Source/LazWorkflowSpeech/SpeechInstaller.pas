@@ -1,9 +1,9 @@
 Unit SpeechInstaller;
 
-{ Downloads the Vosk library and its model into the speech folder (c) 2026 Michell Computing.
+{ Downloads the speech libraries and models into the speech folder (c) 2026 Michell Computing.
 
   Every part is downloaded, checked and unpacked in a temporary folder inside the speech folder before any part is moved into
-  place. A failure or a cancel therefore leaves the speech folder as it was. }
+  place. A failure or a cancel therefore leaves the speech folder as it was. SpeechDownloads lists the files. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -13,24 +13,9 @@ Unit SpeechInstaller;
 Interface
 
 Uses
-  Classes, SysUtils;
+  Classes, SysUtils, SpeechDownloads;
 
 Type
-  TSpeechPartKind = (sptLibrary, sptModel);
-
-  TSpeechDownload = Record
-    TargetSystem, TargetProcessor: String; { as the compiler names them }
-    Kind: TSpeechPartKind;
-    Title: String;
-    WebAddress: String;
-    Size: Int64; { of the archive, in bytes }
-    SHA256: String; { of the archive, in lower case }
-    Licence: String;
-    { The file in the archive to keep or, with / at the end, the folder. It is installed under its own last name. }
-    KeepPath: String;
-  End;
-  TSpeechDownloadArray = Array Of TSpeechDownload;
-
   { The message is a complete reason for the user. }
   ESpeechInstall = Class(Exception);
 
@@ -61,10 +46,17 @@ Type
     Procedure CheckCancelled;
     Procedure ReportReceived(ReceivedBytes, ExpectedBytes: Int64);
     Procedure UnpackProgress(Sender: TObject; Const Percent: Double);
+    Function DownloadPath(Index: Integer): String;
     Function StagedPath(Index: Integer): String;
     Function InstalledPath(Index: Integer): String;
+    Function IsFirstOfPart(Index: Integer): Boolean;
+    Procedure Receive(Const WebAddress: String; Target: TStream);
     Procedure Fetch(Index: Integer);
     Procedure Unpack(Index: Integer);
+    Procedure UnpackZip(Index: Integer; Const OutputFolder: String);
+    Procedure Expand(Const PackedName, TarName: String);
+    Procedure UnpackTar(Index: Integer; Const OutputFolder: String);
+    Procedure RefuseUnsafeEntry;
     Procedure MoveIntoPlace;
     Procedure Install;
   Protected
@@ -84,12 +76,6 @@ Type
     Property OnDone: TNotifyEvent Read FOnDone Write FOnDone;
   End;
 
-/// The downloads for a platform. False and a reason when there are none.
-Function FindSpeechDownloads(Const TargetSystem, TargetProcessor: String; Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
-/// The same for the platform that this program was built for.
-Function FindSpeechDownloads(Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
-/// Those of the downloads whose part is not in the speech folder. Any model there counts, also one that is not complete.
-Function MissingSpeechDownloads(Const SpeechFolder: String; Const Downloads: TSpeechDownloadArray): TSpeechDownloadArray;
 /// Where a redirect leads, with a relative address completed. False when that is not an HTTPS address.
 Function ResolveSpeechRedirect(Const SourceAddress, Location: String; Out Resolved: String): Boolean;
 /// Fetches over HTTPS. The certificate is not checked, so the caller must check what was received.
@@ -98,27 +84,19 @@ Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
 Var
   { What each new installer uses. A test supplies its own. }
   SpeechDownloadRoutine: TSpeechDownloadRoutine = @DownloadSpeechFile;
+  SpeechRetryDelayMs: Integer = 3000;
 
 Implementation
 
 Uses
-  fphttpclient, opensslsockets, openssl, URIParser, fpsha256, fphashutils, zipper, SafeFileAccess, SpeechEngineVosk;
+  Masks, fphttpclient, opensslsockets, openssl, URIParser, fpsha256, fphashutils, zipper, zstream, libtar, SafeFileAccess;
 
 Const
-  { The publishers list no hashes. We computed these SHA-256 values from the files that we downloaded and tested on 24 December
-    2026. They show that a user gets the same files, not that the publisher vouches for them. }
-  DownloadTable: Array[0..1] Of TSpeechDownload = (
-    (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Kind: sptLibrary; Title: 'Vosk 0.3.45';
-      WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
-      Size: 7185065; SHA256: 'bbdc8ed85c43979f6443142889770ea95cbfbc56cffb5c5dcd73afa875c5fbb2';
-      Licence: 'Apache 2.0'; KeepPath: 'vosk-linux-x86_64-0.3.45/libvosk.so'),
-    (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Kind: sptModel; Title: 'vosk-model-small-en-us-0.15';
-      WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
-      Size: 41205931; SHA256: '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498';
-      Licence: 'Apache 2.0'; KeepPath: 'vosk-model-small-en-us-0.15/'));
-
   ConnectTimeoutMs = 15000;
   ReadTimeoutMs = 30000;
+  CopyBlockSize = 65536;
+  MaxAttempts = 4;
+  RetryPollMs = 50;
 
 Type
   TReceivedEvent = Procedure(ReceivedBytes, ExpectedBytes: Int64) Of Object;
@@ -130,6 +108,8 @@ Type
     ReceivedBytes: Int64;
     OnReceived: TReceivedEvent;
   Public
+    /// Forgets what was received.
+    Procedure Restart;
     Function Write(Const Buffer; Count: LongInt): LongInt; Override;
   End;
 
@@ -138,55 +118,21 @@ Type
     Procedure CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
   End;
 
-Function FindSpeechDownloads(Const TargetSystem, TargetProcessor: String; Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
+{ Whether a file of an archive belongs to the part. }
+Function KeepsEntry(Const Download: TSpeechDownload; Const EntryName: String): Boolean;
 Var
-  Row: TSpeechDownload;
+  KeptName, Mask: String;
 Begin
-  Found := Nil;
-  Reason := '';
-  For Row In DownloadTable Do
-    If SameText(Row.TargetSystem, TargetSystem) And SameText(Row.TargetProcessor, TargetProcessor) Then
-      Begin
-        SetLength(Found, Length(Found) + 1);
-        Found[High(Found)] := Row;
-      End;
-  Result := Length(Found) > 0;
-  If Not Result Then
-    Reason := 'Automatic installation of Vosk is not available for ' + TargetSystem + ' on ' + TargetProcessor + '.';
-End;
-
-Function FindSpeechDownloads(Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
-Begin
-  Result := FindSpeechDownloads({$I %FPCTARGETOS%}, {$I %FPCTARGETCPU%}, Found, Reason);
-End;
-
-{ The last name in KeepPath, which is also the name in the speech folder. }
-Function InstalledName(Const Download: TSpeechDownload): String;
-Begin
-  Result := ExtractFileName(ExcludeTrailingPathDelimiter(SetDirSeparators(Download.KeepPath)));
-End;
-
-Function PartIsMissing(Const Folder: String; Const Download: TSpeechDownload): Boolean;
-Var
-  FoundFolder: String;
-Begin
-  If Download.Kind = sptModel Then
-    Result := CountVoskModels(Folder, FoundFolder) = 0
-  Else
-    Result := Not PathEntryExists(Folder + InstalledName(Download));
-End;
-
-Function MissingSpeechDownloads(Const SpeechFolder: String; Const Downloads: TSpeechDownloadArray): TSpeechDownloadArray;
-Var
-  Download: TSpeechDownload;
-Begin
-  Result := Nil;
-  For Download In Downloads Do
-    If PartIsMissing(IncludeTrailingPathDelimiter(SpeechFolder), Download) Then
-      Begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := Download;
-      End;
+  Result := EntryName = Download.KeepPath;
+  If Result Or Not Download.KeepPath.EndsWith('/') Or Not EntryName.StartsWith(Download.KeepPath) Then
+    Exit;
+  KeptName := Copy(EntryName, Length(Download.KeepPath) + 1, MaxInt);
+  Result := Download.KeepNames = '';
+  If Result Then
+    Exit;
+  For Mask In Download.KeepNames.Split([' ']) Do
+    If (Pos('/', KeptName) = 0) And MatchesMask(KeptName, Mask, True) Then
+      Exit(True);
 End;
 
 Function IsHttpsAddress(Const WebAddress: String): Boolean;
@@ -241,6 +187,12 @@ Begin
   Finally
     Client.Free;
   End;
+End;
+
+Procedure TDownloadFile.Restart;
+Begin
+  Size := 0;
+  ReceivedBytes := 0;
 End;
 
 Function TDownloadFile.Write(Const Buffer; Count: LongInt): LongInt;
@@ -404,14 +356,63 @@ Begin
   CheckCancelled;
 End;
 
+Function TSpeechInstaller.DownloadPath(Index: Integer): String;
+Begin
+  Result := TemporaryFolder + IntToStr(Index) + '.download';
+End;
+
+{ Where a part is put together. All rows of one part give the same path. }
 Function TSpeechInstaller.StagedPath(Index: Integer): String;
 Begin
-  Result := TemporaryFolder + IntToStr(Index) + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
+  Result := TemporaryFolder + 'parts' + PathDelim + InstalledSpeechName(Downloads[Index]);
 End;
 
 Function TSpeechInstaller.InstalledPath(Index: Integer): String;
 Begin
-  Result := Folder + InstalledName(Downloads[Index]);
+  Result := Folder + InstalledSpeechName(Downloads[Index]);
+End;
+
+Function TSpeechInstaller.IsFirstOfPart(Index: Integer): Boolean;
+Var
+  Earlier: Integer;
+Begin
+  Result := True;
+  For Earlier := 0 To Index - 1 Do
+    If InstalledPath(Earlier) = InstalledPath(Index) Then
+      Exit(False);
+End;
+
+Procedure TSpeechInstaller.RefuseUnsafeEntry;
+Begin
+  Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' has an unsafe entry, so it was not unpacked.');
+End;
+
+{ Tries again after a network failure. All the files are installed together, so one lost connection would waste every download before
+  it. }
+Procedure TSpeechInstaller.Receive(Const WebAddress: String; Target: TStream);
+Var
+  Attempt: Integer;
+  RetryTime: QWord;
+Begin
+  For Attempt := 1 To MaxAttempts Do
+    Begin
+      TDownloadFile(Target).Restart;
+      ReportReceived(0, TDownloadFile(Target).ExpectedBytes);
+      Try
+        DownloadRoutine(WebAddress, Target);
+        Exit;
+      Except
+        On ESpeechInstall Do
+          Raise;
+        On Error: Exception Do
+          If Terminated Or (Attempt = MaxAttempts) Then
+            Raise ESpeechInstall.Create(CurrentTitle + ' could not be downloaded: ' + Error.Message);
+      End;
+      SetStatus('The connection was lost. Trying ' + CurrentTitle + ' again…');
+      RetryTime := GetTickCount64 + QWord(SpeechRetryDelayMs);
+      While (GetTickCount64 < RetryTime) And Not Terminated Do
+        Sleep(RetryPollMs);
+    End;
 End;
 
 Procedure TSpeechInstaller.Fetch(Index: Integer);
@@ -420,20 +421,15 @@ Var
   ArchiveName: String;
 Begin
   CurrentTitle := Downloads[Index].Title;
-  ArchiveName := TemporaryFolder + IntToStr(Index) + '.zip';
+  { A part of several files is downloaded one by one. }
+  If (Downloads[Index].Packing = sapFile) And (Downloads[Index].KeepPath <> '') Then
+    CurrentTitle := CurrentTitle + ' (' + Downloads[Index].KeepPath + ')';
+  ArchiveName := DownloadPath(Index);
   Target := TDownloadFile.Create(ArchiveName, fmCreate);
   Try
     Target.ExpectedBytes := Downloads[Index].Size;
     Target.OnReceived := @ReportReceived;
-    ReportReceived(0, Target.ExpectedBytes);
-    Try
-      DownloadRoutine(Downloads[Index].WebAddress, Target);
-    Except
-      On ESpeechInstall Do
-        Raise;
-      On Error: Exception Do
-        Raise ESpeechInstall.Create(CurrentTitle + ' could not be downloaded: ' + Error.Message);
-    End;
+    Receive(Downloads[Index].WebAddress, Target);
     CheckCancelled;
     If Target.ReceivedBytes <> Target.ExpectedBytes Then
       Raise ESpeechInstall.Create('The download of ' + CurrentTitle + ' is not complete. Try again.');
@@ -457,22 +453,149 @@ Begin
   DeleteFile(ArchiveName);
 End;
 
+{ Unpacks one download and puts it where its part is put together. }
 Procedure TSpeechInstaller.Unpack(Index: Integer);
+Var
+  OutputFolder, Unpacked, Staged: String;
+Begin
+  OutputFolder := TemporaryFolder + IntToStr(Index);
+  Unpacked := OutputFolder + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
+  Staged := StagedPath(Index);
+  If Not ForceDirectories(OutputFolder) Then
+    Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
+  Case Downloads[Index].Packing Of
+    sapZip: UnpackZip(Index, OutputFolder);
+    sapTarGz: UnpackTar(Index, OutputFolder);
+  Else
+    Unpacked := DownloadPath(Index);
+    If Downloads[Index].KeepPath <> '' Then
+      Staged := Staged + PathDelim + Downloads[Index].KeepPath;
+  End;
+  If Not ForceDirectories(ExtractFileDir(Staged)) Or Not RenameFile(Unpacked, Staged) Then
+    Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
+End;
+
+Procedure TSpeechInstaller.Expand(Const PackedName, TarName: String);
+Var
+  Source: TGZFileStream;
+  Target: TFileStream;
+  Block: TBytes;
+  Count: LongInt;
+Begin
+  Block := Nil;
+  SetLength(Block, CopyBlockSize);
+  Source := TGZFileStream.Create(PackedName, gzOpenRead);
+  Try
+    Target := TFileStream.Create(TarName, fmCreate);
+    Try
+      Repeat
+        CheckCancelled;
+        Count := Source.Read(Block[0], CopyBlockSize);
+        If Count > 0 Then
+          Target.WriteBuffer(Block[0], Count);
+      Until Count <= 0;
+    Finally
+      Target.Free;
+    End;
+  Finally
+    Source.Free;
+  End;
+End;
+
+{ A library often has links to its own name with a version. Those are replaced by the file that they lead to, so that a link never
+  has to be made. Any other link is refused. }
+Procedure TSpeechInstaller.UnpackTar(Index: Integer; Const OutputFolder: String);
+Var
+  Source: TFileStream;
+  Content: TMemoryStream; { of one file; the libraries are small }
+  Archive: TTarArchive;
+  Entry: TTarDirRec;
+  Wanted: TStringList; { name in the archive = name to write; one file can have several }
+  TarName, TargetName: String;
+  WantedIndex, WrittenCount: Integer;
+
+  Function Folded(Const EntryName: String): String;
+  Begin
+    Result := EntryName;
+    If Result.StartsWith('./') Then
+      Delete(Result, 1, 2);
+  End;
+
+Begin
+  TarName := DownloadPath(Index) + '.tar';
+  Expand(DownloadPath(Index), TarName);
+  WrittenCount := 0;
+  Source := TFileStream.Create(TarName, fmOpenRead Or fmShareDenyWrite);
+  Wanted := TStringList.Create;
+  Wanted.CaseSensitive := True;
+  Content := TMemoryStream.Create;
+  Try
+    { Every entry is checked before any is written, also those that are not kept. }
+    Archive := TTarArchive.Create(Source);
+    Try
+      While Archive.FindNext(Entry) Do
+        Begin
+          If Not IsSafeEntryName(Entry.Name) Or Not (Entry.FileType In [ftNormal, ftDirectory, ftSymbolicLink]) Then
+            RefuseUnsafeEntry;
+          If (Entry.FileType = ftSymbolicLink) And (Not IsSafeEntryName(Entry.LinkName) Or (Pos('/', Entry.LinkName) > 0)) Then
+            RefuseUnsafeEntry;
+          If (Entry.FileType = ftDirectory) Or Not KeepsEntry(Downloads[Index], Folded(Entry.Name)) Then
+            Continue;
+          If Entry.FileType = ftSymbolicLink Then
+            Wanted.Add(Copy(Folded(Entry.Name), 1, LastDelimiter('/', Folded(Entry.Name))) + Entry.LinkName + '=' + Folded(Entry.Name))
+          Else
+            Wanted.Add(Folded(Entry.Name) + '=' + Folded(Entry.Name));
+        End;
+    Finally
+      Archive.Free;
+    End;
+    If Wanted.Count = 0 Then
+      Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
+    Source.Position := 0;
+    Archive := TTarArchive.Create(Source);
+    Try
+      While Archive.FindNext(Entry) Do
+        If (Entry.FileType = ftNormal) And (Wanted.IndexOfName(Folded(Entry.Name)) >= 0) Then
+          Begin
+            CheckCancelled;
+            Content.Clear;
+            Archive.ReadFile(Content);
+            If Content.Size <> Entry.Size Then
+              Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' is damaged.');
+            For WantedIndex := 0 To Wanted.Count - 1 Do
+              If Wanted.Names[WantedIndex] = Folded(Entry.Name) Then
+                Begin
+                  TargetName := OutputFolder + PathDelim + SetDirSeparators(Wanted.ValueFromIndex[WantedIndex]);
+                  If Not ForceDirectories(ExtractFileDir(TargetName)) Then
+                    Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
+                  Content.SaveToFile(TargetName);
+                  Inc(WrittenCount);
+                End;
+          End;
+    Finally
+      Archive.Free;
+    End;
+    If WrittenCount <> Wanted.Count Then
+      Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' has a link that leads nowhere.');
+  Finally
+    Content.Free;
+    Wanted.Free;
+    Source.Free;
+  End;
+  DeleteFile(TarName);
+End;
+
+Procedure TSpeechInstaller.UnpackZip(Index: Integer; Const OutputFolder: String);
 Var
   Archive: TUnZipper;
   Entry: TFullZipFileEntry;
   Names: TStringList;
-  OutputFolder, KeepPath: String;
   EntryIndex: Integer;
-  KeepsFolder: Boolean;
 Begin
-  KeepPath := Downloads[Index].KeepPath;
-  KeepsFolder := KeepPath[Length(KeepPath)] = '/';
-  OutputFolder := TemporaryFolder + IntToStr(Index);
   Names := TStringList.Create;
   Archive := TUnZipper.Create;
   Try
-    Archive.FileName := OutputFolder + '.zip';
+    Archive.FileName := DownloadPath(Index);
     Archive.OutputPath := OutputFolder;
     Archive.OnProgress := @UnpackProgress;
     Archive.Examine;
@@ -481,16 +604,14 @@ Begin
       Begin
         Entry := Archive.Entries.FullEntries[EntryIndex];
         If Entry.IsLink Or Not IsSafeEntryName(Entry.ArchiveFileName) Then
-          Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' has an unsafe entry, so it was not unpacked.');
-        If Entry.IsDirectory Or (Entry.ArchiveFileName[Length(Entry.ArchiveFileName)] = '/') Then
+          RefuseUnsafeEntry;
+        If Entry.IsDirectory Or Entry.ArchiveFileName.EndsWith('/') Then
           Continue;
-        If (Entry.ArchiveFileName = KeepPath) Or (KeepsFolder And (Pos(KeepPath, Entry.ArchiveFileName) = 1)) Then
+        If KeepsEntry(Downloads[Index], Entry.ArchiveFileName) Then
           Names.Add(Entry.ArchiveFileName);
       End;
     If Names.Count = 0 Then
       Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
-    If Not ForceDirectories(OutputFolder) Then
-      Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
     Archive.UnZipFiles(Names);
     For EntryIndex := 0 To Archive.Entries.Count - 1 Do
       Begin
@@ -507,23 +628,27 @@ End;
 
 Procedure TSpeechInstaller.MoveIntoPlace;
 Var
-  Index, MovedCount: Integer;
+  Index, HandledCount: Integer;
 Begin
-  MovedCount := 0;
+  HandledCount := 0;
   Try
     For Index := 0 To High(Downloads) Do
       Begin
-        { Someone may have installed it by hand meanwhile. A rename would replace a file. }
-        If PathEntryExists(InstalledPath(Index)) Or Not PartIsMissing(Folder, Downloads[Index]) Then
-          Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
-        If Not RenameFile(StagedPath(Index), InstalledPath(Index)) Then
-          Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(Index) + '.');
-        Inc(MovedCount);
+        If IsFirstOfPart(Index) Then
+          Begin
+            { Someone may have installed it by hand meanwhile. A rename would replace a file. }
+            If PathEntryExists(InstalledPath(Index)) Then
+              Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
+            If Not RenameFile(StagedPath(Index), InstalledPath(Index)) Then
+              Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(Index) + '.');
+          End;
+        Inc(HandledCount);
       End;
   Except
     { The parts moved so far go back, to be deleted with the temporary folder. }
-    For Index := MovedCount - 1 DownTo 0 Do
-      RenameFile(InstalledPath(Index), StagedPath(Index));
+    For Index := HandledCount - 1 DownTo 0 Do
+      If IsFirstOfPart(Index) Then
+        RenameFile(InstalledPath(Index), StagedPath(Index));
     Raise;
   End;
 End;
@@ -542,7 +667,7 @@ Begin
     Exit;
   For Index := 0 To High(Downloads) Do
     If PathEntryExists(InstalledPath(Index)) Then
-      Raise ESpeechInstall.Create(InstalledPath(Index) + ' is there, but it is not a speech model. Remove or rename it, then try again.');
+      Raise ESpeechInstall.Create(InstalledPath(Index) + ' is there, but it is not complete. Remove or rename it, then try again.');
   CreateGUID(Guid);
   TemporaryFolder := Folder + '.installing-' + GUIDToString(Guid) + PathDelim;
   MadeFolder := Not DirectoryExists(Folder);

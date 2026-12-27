@@ -10,7 +10,8 @@ Unit SpeechSettingsFrame;
 Interface
 
 Uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ActnList, MemoDictation, SpeechConfig, SpeechLibrary, SpeechInstaller;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ActnList, MemoDictation, SpeechEngine, SpeechConfig, SpeechLibrary,
+  SpeechDownloads, SpeechInstaller;
 
 Type
   { Loading the settings checks for the engine's files on a worker. Only the Test command loads a model, and nothing here
@@ -20,20 +21,36 @@ Type
     TestAction: TAction;
     InstallAction: TAction;
     CopyAction: TAction;
+    SpeechScroll: TScrollBox;
     SpeechGroup: TGroupBox;
     EngineLabel: TLabel;
     EngineCombo: TComboBox;
     LanguageLabel: TLabel;
     LanguageCombo: TComboBox;
+    ModelLabel: TLabel;
+    ModelCombo: TComboBox;
+    ModelFolderLabel: TLabel;
+    ModelFolderEdit: TEdit;
     EngineLibraryLabel: TLabel;
     EngineLibraryEdit: TEdit;
     CaptureLibraryLabel: TLabel;
     CaptureLibraryEdit: TEdit;
-    ModelFolderLabel: TLabel;
-    ModelFolderEdit: TEdit;
     InputDeviceLabel: TLabel;
     InputDeviceEdit: TEdit;
     ModelNoteLabel: TLabel;
+    CorrectionGroup: TGroupBox;
+    CorrectorLabel: TLabel;
+    CorrectorCombo: TComboBox;
+    CorrectorModelLabel: TLabel;
+    CorrectorModelCombo: TComboBox;
+    CorrectorModelPathLabel: TLabel;
+    CorrectorModelPathEdit: TEdit;
+    CorrectorLibraryLabel: TLabel;
+    CorrectorLibraryEdit: TEdit;
+    ExpectedWordsLabel: TLabel;
+    ExpectedWordsEdit: TEdit;
+    CorrectorNoteLabel: TLabel;
+    CheckPanel: TPanel;
     TestButton: TButton;
     InstallButton: TButton;
     StatusLabel: TLabel;
@@ -41,6 +58,7 @@ Type
     CaptureCommandEdit: TEdit;
     CopyButton: TButton;
     Procedure EngineComboChange(Sender: TObject);
+    Procedure CorrectorComboChange(Sender: TObject);
     Procedure OptionEditingDone(Sender: TObject);
     Procedure TestActionExecute(Sender: TObject);
     Procedure InstallActionExecute(Sender: TObject);
@@ -49,13 +67,22 @@ Type
     Check: TThread;
     Checking: Boolean; { Check has not reported yet }
     CheckedText: String; { the settings that the shown state belongs to }
-    SavedEngineText: String;
+    SavedEngineText, SavedCorrectorText, SavedModelName: String;
+    ModelNames, CorrectorModelNames: TStringList; { the name of each item of the two model lists }
+    CorrectorSettings: Array[scoSherpa..scoWhisper] Of TSpeechCorrectorSettings; { those of the shown one are in the controls }
+    ShownCorrector: TSpeechCorrectorKind;
     Installer: TSpeechInstaller; { Nil unless an installation runs }
     Cancelling: Boolean;
     Downloads: TSpeechDownloadArray; { all that this platform has }
     NoDownloadsReason: String;
-    LibraryFound: Boolean; { by the last check, in any place }
+    LibraryFound, CorrectorLibraryFound: Boolean; { by the last check, in any place }
     Procedure FillEngines;
+    Procedure FillCorrectors;
+    Procedure FillModels(Combo: TComboBox; Names: TStringList; Corrector: TSpeechCorrectorKind; Const SelectedName: String);
+    Function ModelText(Corrector: TSpeechCorrectorKind; Const ModelName: String; IsFound: Boolean): String;
+    Function ChosenCorrector: TSpeechCorrectorKind;
+    Procedure KeepCorrectorFields;
+    Procedure ShowCorrectorFields;
     Procedure UpdateFields;
     Procedure UpdateInstall;
     Procedure StartCheck(LoadsModel: Boolean);
@@ -97,13 +124,13 @@ Implementation
 {$R *.lfm}
 
 Uses
-  Math, Dialogs, Clipbrd, SpeechEngine, SpeechDictation;
+  Math, Dialogs, Clipbrd, SpeechEngineVosk, SpeechCorrection, SpeechDictation;
 
 Const
   { The combo item for a saved engine that this platform does not have. }
   SavedEngineItem = -1;
 
-  InstallCaption = 'Install Vosk…';
+  InstallCaption = 'Install…';
   DebianCaptureCommand = 'sudo apt install libportaudio2';
   CaptureAdvice = 'PortAudio is missing. It records from the microphone, and the button above cannot install it. ';
 
@@ -117,9 +144,12 @@ Type
     Passed: Boolean;
     Reason: String;
     LibraryFound: Boolean; { for Vosk only }
+    HasCorrector, CorrectorLibraryFound: Boolean;
     CaptureMissing: Boolean;
     OnDone: TNotifyEvent; { read and cleared on the main thread only }
     Procedure Deliver;
+    Function CheckFiles(EngineClass: TSpeechEngineClass): Boolean;
+    Function LoadModels: Boolean;
     Procedure RunCheck;
   Protected
     Procedure Execute; Override;
@@ -134,7 +164,7 @@ Var
 
 Function AskToInstall(Const QuestionText: String): Boolean;
 Begin
-  Result := MessageDlg('Install Vosk', QuestionText, mtConfirmation, [mbYes, mbCancel], 0, mbCancel) = mrYes;
+  Result := MessageDlg('Install speech files', QuestionText, mtConfirmation, [mbYes, mbCancel], 0, mbCancel) = mrYes;
 End;
 
 Constructor TSpeechCheck.Create(NewKind: TSpeechEngineKind; Const NewOptions: TSpeechEngineOptions; WithModel: Boolean; DoneHandler: TNotifyEvent);
@@ -153,18 +183,50 @@ Begin
     OnDone(Self);
 End;
 
+Function TSpeechCheck.CheckFiles(EngineClass: TSpeechEngineClass): Boolean;
+Var
+  CorrectorClass: TSpeechCorrectorClass;
+Begin
+  Result := EngineClass.CheckAvailable(Options, Reason);
+  If Not Result Or Not HasCorrector Then
+    Exit;
+  CorrectorClass := FindSpeechCorrector(Options.Corrector, Reason);
+  Result := Assigned(CorrectorClass) And CorrectorClass.CheckAvailable(Options, Reason);
+End;
+
+Function TSpeechCheck.LoadModels: Boolean;
+Var
+  Engine: TSpeechEngine;
+Begin
+  Engine := CreateCorrectedEngine(Kind, Options, Reason);
+  Result := Assigned(Engine);
+  If Not Result Then
+    Exit;
+  Try
+    Result := Engine.Load;
+    Reason := Engine.LastError;
+  Finally
+    Engine.Free;
+  End;
+End;
+
 Procedure TSpeechCheck.RunCheck;
+Const
+  CorrectorLibraries: Array[scoSherpa..scoWhisper] Of TSpeechLibraryKind = (slkSherpa, slkWhisper);
 Var
   EngineClass: TSpeechEngineClass;
-  Engine: TSpeechEngine;
   CaptureLibrary: TSpeechLibrary;
 Begin
   EngineClass := FindSpeechEngine(Kind, Reason);
   If Not Assigned(EngineClass) Then
     Exit;
-  { Both libraries are looked for first, so that everything that is missing is known even when the engine fails. }
+  { The libraries are looked for first, so that everything that is missing is known even when the engine fails. }
   If Kind = spkVosk Then
     LibraryFound := SpeechLibraryRoutine(slkVosk, Options.EngineLibrary, Options.SpeechFolder).State = slsLoaded;
+  HasCorrector := (Options.Corrector <> scoNone) And Not EngineClass.CapturesOwnAudio;
+  If HasCorrector Then
+    CorrectorLibraryFound := SpeechLibraryRoutine(CorrectorLibraries[Options.Corrector], Options.CorrectorLibrary,
+      Options.SpeechFolder).State = slsLoaded;
   If Not EngineClass.CapturesOwnAudio Then
     Begin
       { Loading PortAudio opens no device. }
@@ -172,17 +234,9 @@ Begin
       CaptureMissing := CaptureLibrary.State = slsMissing;
     End;
   If LoadsModel Then
-    Begin
-      Engine := EngineClass.Create(Options);
-      Try
-        Passed := Engine.Load;
-        Reason := Engine.LastError;
-      Finally
-        Engine.Free;
-      End;
-    End
+    Passed := LoadModels
   Else
-    Passed := EngineClass.CheckAvailable(Options, Reason);
+    Passed := CheckFiles(EngineClass);
   If Passed And Not EngineClass.CapturesOwnAudio Then
     Begin
       Passed := CaptureLibrary.State = slsLoaded;
@@ -252,6 +306,10 @@ End;
 Constructor TSpeechSettingsFrame.Create(TheOwner: TComponent);
 Begin
   Inherited Create(TheOwner);
+  ModelNames := TStringList.Create;
+  ModelNames.CaseSensitive := True;
+  CorrectorModelNames := TStringList.Create;
+  CorrectorModelNames.CaseSensitive := True;
   FindSpeechDownloads(Downloads, NoDownloadsReason);
 End;
 
@@ -259,6 +317,8 @@ Destructor TSpeechSettingsFrame.Destroy;
 Begin
   StopInstall;
   StopCheck;
+  FreeAndNil(CorrectorModelNames);
+  FreeAndNil(ModelNames);
   Inherited Destroy;
 End;
 
@@ -286,9 +346,13 @@ Begin
 End;
 
 Function SettingsText(Const Settings: TSpeechSettings): String;
+Var
+  Corrector: TSpeechCorrectorSettings;
 Begin
-  Result := Settings.EngineText + LineEnding + Settings.Language + LineEnding + Settings.EngineLibrary + LineEnding +
-    Settings.CaptureLibrary + LineEnding + Settings.ModelFolder + LineEnding + Settings.InputDevice;
+  Result := String.Join(LineEnding, [Settings.EngineText, Settings.Language, Settings.EngineLibrary, Settings.CaptureLibrary,
+    Settings.ModelName, Settings.ModelFolder, Settings.InputDevice, Settings.CorrectorText, Settings.ExpectedWords]);
+  For Corrector In Settings.Correctors Do
+    Result := Result + LineEnding + String.Join(LineEnding, [Corrector.LibraryPath, Corrector.ModelName, Corrector.ModelPath]);
 End;
 
 Procedure TSpeechSettingsFrame.StartCheck(LoadsModel: Boolean);
@@ -323,19 +387,26 @@ End;
 Procedure TSpeechSettingsFrame.CheckDone(Sender: TObject);
 Var
   Finished: TSpeechCheck;
+  EngineName: String;
 Begin
   If Sender <> Check Then
     Exit;
   Finished := TSpeechCheck(Sender);
   Checking := False;
   LibraryFound := Finished.LibraryFound;
+  CorrectorLibraryFound := Finished.CorrectorLibraryFound;
   TestAction.Enabled := True;
+  EngineName := SpeechEngineDisplayName(Finished.Kind);
+  If Finished.HasCorrector Then
+    EngineName := EngineName + ' and ' + SpeechCorrectorDisplayName(Finished.Options.Corrector);
   If Not Finished.Passed Then
     StatusLabel.Caption := Finished.Reason
   Else If Finished.LoadsModel Then
-    StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' loaded correctly.'
+    StatusLabel.Caption := EngineName + ' loaded correctly.'
+  Else If Finished.HasCorrector Then
+    StatusLabel.Caption := EngineName + ' were found. Choose Test to check that they load.'
   Else
-    StatusLabel.Caption := SpeechEngineDisplayName(Finished.Kind) + ' was found. Choose Test to check that it loads.';
+    StatusLabel.Caption := EngineName + ' was found. Choose Test to check that it loads.';
   ShowCaptureAdvice(Finished.CaptureMissing);
   UpdateInstall;
 End;
@@ -399,6 +470,158 @@ Begin
   End;
 End;
 
+Procedure TSpeechSettingsFrame.FillCorrectors;
+Var
+  Kind, SavedKind: TSpeechCorrectorKind;
+  Known: Boolean;
+  Reason: String;
+Begin
+  Known := TextToSpeechCorrectorKind(SavedCorrectorText, SavedKind, Reason);
+  CorrectorCombo.Items.BeginUpdate;
+  Try
+    { The index of each item is the order of its kind. }
+    CorrectorCombo.Items.Clear;
+    For Kind := Low(TSpeechCorrectorKind) To High(TSpeechCorrectorKind) Do
+      CorrectorCombo.Items.Add(SpeechCorrectorDisplayName(Kind));
+    If Not Known Then
+      CorrectorCombo.Items.Add(SavedCorrectorText + ' (not available)');
+  Finally
+    CorrectorCombo.Items.EndUpdate;
+  End;
+  If Known Then
+    CorrectorCombo.ItemIndex := Ord(SavedKind)
+  Else
+    CorrectorCombo.ItemIndex := CorrectorCombo.Items.Count - 1;
+End;
+
+{ None also when the saved one is not known. }
+Function TSpeechSettingsFrame.ChosenCorrector: TSpeechCorrectorKind;
+Begin
+  Result := scoNone;
+  If (CorrectorCombo.ItemIndex > 0) And (CorrectorCombo.ItemIndex <= Ord(High(TSpeechCorrectorKind))) Then
+    Result := TSpeechCorrectorKind(CorrectorCombo.ItemIndex);
+End;
+
+Function SelectedModel(Combo: TComboBox; Names: TStringList): String;
+Begin
+  Result := '';
+  If (Combo.ItemIndex >= 0) And (Combo.ItemIndex < Names.Count) Then
+    Result := Names[Combo.ItemIndex];
+End;
+
+Function HasName(Const Names: TStringArray; Const NameToFind: String): Boolean;
+Var
+  Candidate: String;
+Begin
+  Result := False;
+  For Candidate In Names Do
+    If Candidate = NameToFind Then
+      Exit(True);
+End;
+
+Function TSpeechSettingsFrame.ModelText(Corrector: TSpeechCorrectorKind; Const ModelName: String; IsFound: Boolean): String;
+Var
+  Download: TSpeechDownload;
+  Size: Int64;
+Begin
+  Result := '';
+  Size := 0;
+  For Download In Downloads Do
+    If (Download.Kind = sptModel) And (Download.Corrector = Corrector) And (InstalledSpeechName(Download) = ModelName) Then
+      Begin
+        Result := Download.Choice;
+        If Result = '' Then
+          Result := Download.Title;
+        Size := Size + Download.Size;
+      End;
+  If Result = '' Then
+    Begin
+      Result := ModelName;
+      If Not IsFound Then
+        Result := Result + ' (not found)';
+    End
+  Else If IsFound Then
+    Result := Result + ' (installed)'
+  Else
+    Result := Result + ' (' + FormatFloat('0', Size / 1000000) + ' MB, not installed)';
+End;
+
+{ Lists what can be installed, then other models that are in the speech folder. Without a saved name, the only model that is there
+  is selected, or else the first that can be installed. }
+Procedure TSpeechSettingsFrame.FillModels(Combo: TComboBox; Names: TStringList; Corrector: TSpeechCorrectorKind; Const SelectedName: String);
+Var
+  Download: TSpeechDownload;
+  Found: TStringArray;
+  FoundName, ModelName, NewName: String;
+
+  Procedure Add(Const NameToAdd: String);
+  Begin
+    If (NameToAdd <> '') And (Names.IndexOf(NameToAdd) < 0) Then
+      Names.Add(NameToAdd);
+  End;
+
+Begin
+  Found := Nil;
+  If DefaultSpeechFolder <> '' Then
+    If Corrector = scoNone Then
+      Found := ListVoskModels(DefaultSpeechFolder)
+    Else
+      Found := ListCorrectorModels(Corrector, DefaultSpeechFolder);
+  Names.Clear;
+  For Download In Downloads Do
+    If (Download.Kind = sptModel) And (Download.Corrector = Corrector) Then
+      Add(InstalledSpeechName(Download));
+  NewName := SelectedName;
+  If (NewName = '') And (Length(Found) = 1) Then
+    NewName := Found[0]
+  Else If (NewName = '') And (Names.Count > 0) Then
+    NewName := Names[0];
+  For FoundName In Found Do
+    Add(FoundName);
+  Add(NewName);
+  { Selecting the same position again would leave the old text in the box. }
+  Combo.ItemIndex := -1;
+  Combo.Items.BeginUpdate;
+  Try
+    Combo.Items.Clear;
+    For ModelName In Names Do
+      Combo.Items.Add(ModelText(Corrector, ModelName, HasName(Found, ModelName)));
+  Finally
+    Combo.Items.EndUpdate;
+  End;
+  Combo.ItemIndex := Names.IndexOf(NewName);
+End;
+
+Procedure TSpeechSettingsFrame.KeepCorrectorFields;
+Begin
+  If ShownCorrector = scoNone Then
+    Exit;
+  CorrectorSettings[ShownCorrector].LibraryPath := Trim(CorrectorLibraryEdit.Text);
+  CorrectorSettings[ShownCorrector].ModelName := SelectedModel(CorrectorModelCombo, CorrectorModelNames);
+  CorrectorSettings[ShownCorrector].ModelPath := Trim(CorrectorModelPathEdit.Text);
+End;
+
+Procedure TSpeechSettingsFrame.ShowCorrectorFields;
+Var
+  Kind: TSpeechCorrectorKind;
+Begin
+  { Half filled fields must not be kept, should a control report its change. }
+  ShownCorrector := scoNone;
+  Kind := ChosenCorrector;
+  If Kind = scoNone Then
+    Begin
+      CorrectorModelNames.Clear;
+      CorrectorModelCombo.Items.Clear;
+      CorrectorModelPathEdit.Text := '';
+      CorrectorLibraryEdit.Text := '';
+      Exit;
+    End;
+  FillModels(CorrectorModelCombo, CorrectorModelNames, Kind, CorrectorSettings[Kind].ModelName);
+  CorrectorModelPathEdit.Text := CorrectorSettings[Kind].ModelPath;
+  CorrectorLibraryEdit.Text := CorrectorSettings[Kind].LibraryPath;
+  ShownCorrector := Kind;
+End;
+
 Function TSpeechSettingsFrame.IsForVosk: Boolean;
 Begin
   Result := SettingsFromControls.EngineText = SpeechEngineKindToText(spkVosk);
@@ -406,11 +629,27 @@ End;
 
 Procedure TSpeechSettingsFrame.UpdateFields;
 Var
-  ForVosk, CanChoose: Boolean;
+  ForVosk, CanChoose, HasCorrector, HasWords: Boolean;
 Begin
   ForVosk := IsForVosk;
   { What is being installed depends on these, so they wait for it. }
   CanChoose := Not Assigned(Installer);
+  { Only Vosk gets its sound from here, so only it can have a second pass. }
+  HasCorrector := ForVosk And (ChosenCorrector <> scoNone);
+  HasWords := ForVosk And (ChosenCorrector = scoWhisper);
+  CorrectorLabel.Enabled := ForVosk;
+  CorrectorCombo.Enabled := ForVosk And CanChoose;
+  CorrectorModelLabel.Enabled := HasCorrector;
+  CorrectorModelCombo.Enabled := HasCorrector And CanChoose And (Trim(CorrectorModelPathEdit.Text) = '');
+  CorrectorModelPathLabel.Enabled := HasCorrector;
+  CorrectorModelPathEdit.Enabled := HasCorrector And CanChoose;
+  CorrectorLibraryLabel.Enabled := HasCorrector;
+  CorrectorLibraryEdit.Enabled := HasCorrector And CanChoose;
+  ExpectedWordsLabel.Enabled := HasWords;
+  ExpectedWordsEdit.Enabled := HasWords;
+  CorrectorNoteLabel.Enabled := ForVosk;
+  ModelLabel.Enabled := ForVosk;
+  ModelCombo.Enabled := ForVosk And CanChoose And (Trim(ModelFolderEdit.Text) = '');
   EngineCombo.Enabled := CanChoose;
   EngineLibraryLabel.Enabled := ForVosk;
   EngineLibraryEdit.Enabled := ForVosk And CanChoose;
@@ -422,22 +661,29 @@ Begin
   UpdateInstall;
 End;
 
-{ What is missing. A part whose path the user has chosen is theirs to provide. }
+{ What is missing of the choices on this page. A part whose path the user has chosen is theirs to provide. }
 Function TSpeechSettingsFrame.OfferedDownloads: TSpeechDownloadArray;
 Var
   Download: TSpeechDownload;
-  IsProvided: Boolean;
+  IsWanted: Boolean;
 Begin
   Result := Nil;
   If DefaultSpeechFolder = '' Then
     Exit;
   For Download In MissingSpeechDownloads(DefaultSpeechFolder, Downloads) Do
     Begin
-      If Download.Kind = sptLibrary Then
-        IsProvided := LibraryFound Or (Trim(EngineLibraryEdit.Text) <> '')
+      If (Download.Corrector = scoNone) And (Download.Kind = sptLibrary) Then
+        IsWanted := Not LibraryFound And (Trim(EngineLibraryEdit.Text) = '')
+      Else If Download.Corrector = scoNone Then
+        IsWanted := (Trim(ModelFolderEdit.Text) = '') And (InstalledSpeechName(Download) = SelectedModel(ModelCombo, ModelNames))
+      Else If Download.Corrector <> ChosenCorrector Then
+        IsWanted := False
+      Else If Download.Kind = sptLibrary Then
+        IsWanted := Not CorrectorLibraryFound And (Trim(CorrectorLibraryEdit.Text) = '')
       Else
-        IsProvided := Trim(ModelFolderEdit.Text) <> '';
-      If IsProvided Then
+        IsWanted := (Trim(CorrectorModelPathEdit.Text) = '') And
+          (InstalledSpeechName(Download) = SelectedModel(CorrectorModelCombo, CorrectorModelNames));
+      If Not IsWanted Then
         Continue;
       SetLength(Result, Length(Result) + 1);
       Result[High(Result)] := Download;
@@ -455,7 +701,7 @@ Begin
   Else If Checking Then
     Result := 'Wait until the check has finished.'
   Else If Length(OfferedDownloads) = 0 Then
-    Result := 'Nothing to install. The Vosk library and a model are already there, or you have chosen their paths above.';
+    Result := 'Nothing to install. The chosen libraries and models are already there, or you have chosen their paths above.';
 End;
 
 Procedure TSpeechSettingsFrame.UpdateInstall;
@@ -473,7 +719,7 @@ Begin
   InstallAction.Caption := InstallCaption;
   InstallAction.Enabled := Reason = '';
   If Reason = '' Then
-    Reason := 'Download the missing Vosk library or speech model. You are asked first.';
+    Reason := 'Download the chosen libraries and models that are missing. You are asked first.';
   InstallAction.Hint := Reason;
 End;
 
@@ -481,17 +727,37 @@ Procedure TSpeechSettingsFrame.SetDownloads(Const NewDownloads: TSpeechDownloadA
 Begin
   Downloads := Copy(NewDownloads);
   NoDownloadsReason := NewReason;
+  FillModels(ModelCombo, ModelNames, scoNone, SavedModelName);
+  ShowCorrectorFields;
   UpdateInstall;
 End;
 
 Function InstallQuestion(Const Offered: TSpeechDownloadArray): String;
 Var
-  Download: TSpeechDownload;
+  Download, Part: TSpeechDownload;
+  PartName, LastName, Addresses: String;
+  Size: Int64;
 Begin
   Result := 'This will be downloaded:' + LineEnding + LineEnding;
+  LastName := '';
   For Download In Offered Do
-    Result := Result + Download.Title + LineEnding + Download.WebAddress + LineEnding + FormatFloat('0.0', Download.Size / 1000000) +
-      ' MB, licence: ' + Download.Licence + LineEnding + LineEnding;
+    Begin
+      { The files of one part follow each other, and are described together. }
+      PartName := InstalledSpeechName(Download);
+      If PartName = LastName Then
+        Continue;
+      LastName := PartName;
+      Size := 0;
+      Addresses := '';
+      For Part In Offered Do
+        If InstalledSpeechName(Part) = PartName Then
+          Begin
+            Size := Size + Part.Size;
+            Addresses := Addresses + Part.WebAddress + LineEnding;
+          End;
+      Result := Result + Download.Title + ', ' + FormatFloat('0.0', Size / 1000000) + ' MB, licence: ' + Download.Licence + LineEnding +
+        Addresses + LineEnding;
+    End;
   Result := Result + 'It will be installed in:' + LineEnding + DefaultSpeechFolder + LineEnding + LineEnding + 'Download and install it now?';
 End;
 
@@ -540,6 +806,10 @@ Begin
   Finished := Installer;
   Installer := Nil;
   TestAction.Enabled := True;
+  { The lists say what is installed. }
+  FillModels(ModelCombo, ModelNames, scoNone, SelectedModel(ModelCombo, ModelNames));
+  KeepCorrectorFields;
+  ShowCorrectorFields;
   UpdateFields;
   Case Finished.Outcome Of
     sioInstalled: StartCheck(True);
@@ -559,13 +829,20 @@ End;
 Procedure TSpeechSettingsFrame.SettingsToControls(Const Settings: TSpeechSettings);
 Begin
   SavedEngineText := Settings.EngineText;
+  SavedCorrectorText := Settings.CorrectorText;
+  SavedModelName := Settings.ModelName;
   FillEngines;
   LanguageCombo.Text := Settings.Language;
   EngineLibraryEdit.Text := Settings.EngineLibrary;
   CaptureLibraryEdit.Text := Settings.CaptureLibrary;
+  FillModels(ModelCombo, ModelNames, scoNone, SavedModelName);
   ModelFolderEdit.Text := Settings.ModelFolder;
-  ModelFolderEdit.TextHint := DefaultSpeechFolder;
   InputDeviceEdit.Text := Settings.InputDevice;
+  ShownCorrector := scoNone;
+  CorrectorSettings := Settings.Correctors;
+  FillCorrectors;
+  ShowCorrectorFields;
+  ExpectedWordsEdit.Text := Settings.ExpectedWords;
   UpdateFields;
   CheckIfChanged;
 End;
@@ -587,8 +864,15 @@ Begin
     Result.Language := Trim(LanguageCombo.Text);
   Result.EngineLibrary := Trim(EngineLibraryEdit.Text);
   Result.CaptureLibrary := Trim(CaptureLibraryEdit.Text);
+  Result.ModelName := SelectedModel(ModelCombo, ModelNames);
   Result.ModelFolder := Trim(ModelFolderEdit.Text);
   Result.InputDevice := Trim(InputDeviceEdit.Text);
+  Result.CorrectorText := SpeechCorrectorKindToText(ChosenCorrector);
+  If CorrectorCombo.ItemIndex > Ord(High(TSpeechCorrectorKind)) Then
+    Result.CorrectorText := SavedCorrectorText;
+  KeepCorrectorFields;
+  Result.Correctors := CorrectorSettings;
+  Result.ExpectedWords := Trim(ExpectedWordsEdit.Text);
 End;
 
 Procedure TSpeechSettingsFrame.LoadFromConfig;
@@ -607,8 +891,18 @@ Begin
   CheckIfChanged;
 End;
 
+Procedure TSpeechSettingsFrame.CorrectorComboChange(Sender: TObject);
+Begin
+  KeepCorrectorFields;
+  ShowCorrectorFields;
+  UpdateFields;
+  CheckIfChanged;
+End;
+
 Procedure TSpeechSettingsFrame.OptionEditingDone(Sender: TObject);
 Begin
+  { A chosen path takes the place of the list above it. }
+  UpdateFields;
   CheckIfChanged;
 End;
 

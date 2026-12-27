@@ -70,10 +70,17 @@ Begin
 End;
 
 Function SameSettings(Const First, Second: TSpeechSettings): Boolean;
+Var
+  Kind: TSpeechCorrectorKind;
 Begin
   Result := (First.EngineText = Second.EngineText) And (First.Language = Second.Language) And
     (First.EngineLibrary = Second.EngineLibrary) And (First.CaptureLibrary = Second.CaptureLibrary) And
-    (First.ModelFolder = Second.ModelFolder) And (First.InputDevice = Second.InputDevice);
+    (First.ModelName = Second.ModelName) And (First.ModelFolder = Second.ModelFolder) And (First.InputDevice = Second.InputDevice) And
+    (First.CorrectorText = Second.CorrectorText) And (First.ExpectedWords = Second.ExpectedWords);
+  For Kind := scoSherpa To scoWhisper Do
+    Result := Result And (First.Correctors[Kind].LibraryPath = Second.Correctors[Kind].LibraryPath) And
+      (First.Correctors[Kind].ModelName = Second.Correctors[Kind].ModelName) And
+      (First.Correctors[Kind].ModelPath = Second.Correctors[Kind].ModelPath);
 End;
 
 Procedure CheckDefaults;
@@ -106,6 +113,15 @@ Begin
   Settings.CaptureLibrary := '/opt/libportaudio.so.2';
   Settings.ModelFolder := '/opt/modèle';
   Settings.InputDevice := 'USB "Mic" £1';
+  Settings.ModelName := 'vosk-model';
+  Settings.CorrectorText := 'whisper.cpp';
+  Settings.Correctors[scoSherpa].LibraryPath := '/opt/sherpa.so';
+  Settings.Correctors[scoSherpa].ModelName := 'parakeet';
+  Settings.Correctors[scoSherpa].ModelPath := '/opt/parakeet';
+  Settings.Correctors[scoWhisper].LibraryPath := '/opt/whisper.so';
+  Settings.Correctors[scoWhisper].ModelName := 'ggml-base.en.bin';
+  Settings.Correctors[scoWhisper].ModelPath := '';
+  Settings.ExpectedWords := 'Lazarus, TSpellMemo';
   Check('save', WriteSpeechSettings(Settings, ErrorText) And (ErrorText = ''));
   Check('every option is read back', SameSettings(ReadSpeechSettings, Settings));
   Check('other sections are unchanged', OtherText(ReadDocument) = OtherText(OtherSections));
@@ -114,6 +130,16 @@ Begin
     (Options.EngineLibrary = Settings.EngineLibrary) And (Options.CaptureLibrary = Settings.CaptureLibrary) And
     (Options.ModelFolder = Settings.ModelFolder) And (Options.InputDevice = Settings.InputDevice) And
     (Options.SpeechFolder = DefaultSpeechFolder));
+  Check('so do those of the chosen second pass', (Options.Corrector = scoWhisper) And (Options.CorrectorLibrary = '/opt/whisper.so') And
+    (Options.CorrectorModel = DefaultSpeechFolder + PathDelim + 'ggml-base.en.bin') And (Options.ExpectedWords = 'Lazarus, TSpellMemo'));
+  Settings.CorrectorText := 'sherpa-onnx';
+  Settings.ModelFolder := '';
+  ResolveSpeechSettings(Settings, Kind, Options, ErrorText);
+  Check('a model path replaces its name', (Options.Corrector = scoSherpa) And (Options.CorrectorModel = '/opt/parakeet'));
+  Check('a Vosk model name is a folder in the speech folder', Options.ModelFolder = DefaultSpeechFolder + PathDelim + 'vosk-model');
+  Settings.CorrectorText := 'future';
+  Check('an unknown second pass is reported', (Not ResolveSpeechSettings(Settings, Kind, Options, ErrorText)) And
+    (Pos('"future"', ErrorText) > 0));
   Check('save defaults over them', WriteSpeechSettings(DefaultSpeechSettings, ErrorText) And
     SameSettings(ReadSpeechSettings, DefaultSpeechSettings));
 End;
@@ -138,6 +164,27 @@ Begin
     (ReadDocument = 'not json'));
 End;
 
+{ Settings saved before the model could be chosen have no name, and must go on working when a second model is installed. }
+Procedure CheckSeveralModels;
+Var
+  Kind: TSpeechEngineKind;
+  Options: TSpeechEngineOptions;
+  Folder, Reason: String;
+Begin
+  Folder := DefaultSpeechFolder + PathDelim;
+  ForceDirectories(Folder + 'another-model' + PathDelim + 'am');
+  ResolveSpeechSettings(DefaultSpeechSettings, Kind, Options, Reason);
+  Check('the only model needs no name', Options.ModelFolder = DefaultSpeechFolder);
+  ForceDirectories(Folder + DefaultVoskModel + PathDelim + 'am');
+  ResolveSpeechSettings(DefaultSpeechSettings, Kind, Options, Reason);
+  Check('of several, the usual one is used', Options.ModelFolder = Folder + DefaultVoskModel);
+  RemoveDir(Folder + DefaultVoskModel + PathDelim + 'am');
+  RemoveDir(Folder + DefaultVoskModel);
+  RemoveDir(Folder + 'another-model' + PathDelim + 'am');
+  RemoveDir(Folder + 'another-model');
+  RemoveDir(DefaultSpeechFolder);
+End;
+
 Var
   Root: String;
   Guid: TGuid;
@@ -150,6 +197,7 @@ Begin
     CheckDefaults;
     CheckRoundTrip;
     CheckOddContent;
+    CheckSeveralModels;
   Finally
     DeleteFile(WorkflowSettingsPath);
     DeleteFile(WorkflowSettingsPath + '.lock');
