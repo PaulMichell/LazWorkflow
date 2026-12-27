@@ -74,6 +74,7 @@ The locations are those after section 6. Until 6.4, `SpeechConfig`, `SpeechSetti
 | `SpeechMemoController` | `Source/LazWorkflowSpeech` | Connects one session to one `TSpellMemo` |
 | `SpeechCorrection` | `Source/SpeechInput` | Second pass: recognises each segment again after the live engine (9.1) |
 | `SpeechCorrectorSherpa`, `SpeechCorrectorWhisper` | `Source/SpeechInput` | The two recognisers for the second pass (9.1) |
+| `SpeechEngineSherpa` | `Source/SpeechInput` | sherpa-onnx as the engine itself, for other languages (9.4) |
 | `SpeechDownloads` | `Source/LazWorkflowSpeech` | Table of the libraries and models that can be installed (9.2) |
 | `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs the chosen parts when the user asks (6.7, 9.2) |
 | `RegLazWorkflowSpeech` | `Source/LazWorkflowSpeech` | Designer registration for the optional package |
@@ -538,9 +539,24 @@ Status: blocked
 
 User action: do these steps on the Linux machine and record the result here.
 
-1. In the Lazarus package editor, add `SpeechCorrection`, `SpeechCorrectorSherpa` and `SpeechCorrectorWhisper` to `SpeechInput.lpk`, and `SpeechDownloads` to `LazWorkflowSpeech.lpk`. The project tools cannot edit an existing `.lpk`.
+1. In the Lazarus package editor, add `SpeechCorrection`, `SpeechCorrectorSherpa`, `SpeechCorrectorWhisper` and `SpeechEngineSherpa` to `SpeechInput.lpk`, and `SpeechDownloads` to `LazWorkflowSpeech.lpk`. The project tools cannot edit an existing `.lpk`.
 2. Rebuild the IDE.
 3. On the Speech page, choose the larger Vosk model and a second pass, and choose *Install…*.
 4. Dictate the same few sentences with the second pass off, then with Parakeet Ultra, and compare.
 
+5. Choose *sherpa-onnx* as the engine, and dictate in English and in another language.
+
 Done when the user has chosen a setup by ear and the changed `.lpk` files are committed.
+
+### 9.4 Add sherpa-onnx as an engine, for other languages
+Status: complete
+
+Result: committed in `9a65cb65`. The speech tests and `--package-check` passed. With the fixture given at the speed of speech, all three models gave live text and the right words, 0.15 to 0.33 seconds after the end. A whole 20 second segment took 1.0 s with Moonshine, 1.5 s with Parakeet Ultra and 1.8 s with Parakeet v2.
+
+Requested by the user on 27 December 2026, because both Vosk models are for US English only.
+
+- Add `SpeechEngineSherpa`. Its models recognise whole sentences, so the current sentence is recognised again about once a second for the live text, and once more at a pause. A pause is 0.7 seconds that are quiet compared with the noise of the room. Speech without one is divided after 20 seconds.
+- Share the library and models with the second pass. Vosk stays the default, and sherpa-onnx as the engine has no second pass.
+- Let the Speech page choose, install and test it.
+
+Done when the speech tests and `--package-check` pass with the real library and all three models. Speech in another language is tried in 9.3, because there is no recording of one to test with.
