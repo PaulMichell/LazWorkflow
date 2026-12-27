@@ -75,6 +75,10 @@ fun planNewEnabled(online: Boolean, running: Boolean): Boolean = online && !runn
 
 fun planOpenEnabled(loaded: Boolean, running: Boolean): Boolean = loaded && !running
 
+/** The desktop refuses to close a plan during a run or a reply. */
+fun planCloseEnabled(loaded: Boolean, online: Boolean, running: Boolean, sending: Boolean): Boolean =
+  loaded && online && !running && !sending
+
 fun keptPlanBody(
   previousPath: String,
   previousBody: String,
@@ -216,6 +220,7 @@ fun PlanScreen(
   onNew: () -> Unit,
   onPreview: () -> Unit,
   onPreviewSection: (PlanRow) -> Unit,
+  onClose: () -> Unit,
   onCancelFetch: () -> Unit = {},
   onContinueFetch: () -> Unit = {}
 ) {
@@ -258,6 +263,13 @@ fun PlanScreen(
       if ("new_plan" in ui.capabilities)
         Button(onClick = onNew, enabled = planNewEnabled(online, running)) { Text("New") }
       Button(onClick = onPreview, enabled = planOpenEnabled(loaded, running)) { Text("Preview") }
+      Button(
+        onClick = onClose,
+        enabled = commandWired(
+          ui.capabilities, "close_plan",
+          planCloseEnabled(loaded, online, running, ui.view.sending || ui.view.busy)
+        )
+      ) { Text("Close") }
     }
     if (planFetchVisible(ui.planTotal, ui.planReceived, ui.planIncomplete)) {
       PlanFetchCard(ui.planReceived, ui.planTotal, ui.planIncomplete, onCancelFetch, onContinueFetch)

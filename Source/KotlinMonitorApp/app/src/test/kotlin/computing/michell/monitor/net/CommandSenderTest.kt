@@ -39,7 +39,7 @@ class CommandSenderTest {
       }
     }) { sender, server, _ ->
       val commands = listOf("select_conversation" to "chat-id", "select_plan" to "Documents/Plan.md",
-        "new_conversation" to "", "new_plan" to "")
+        "new_conversation" to "", "new_plan" to "", "close_plan" to "")
       for ((type, value) in commands) {
         assertEquals(if (type == "new_plan") "Wait for the plan to finish." else null, sender.navigationFailure(type, value))
         val request = server.takeRequest(5, TimeUnit.SECONDS) ?: error("No navigation request")

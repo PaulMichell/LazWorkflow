@@ -77,6 +77,15 @@ class PlanScreenTest {
   }
 
   @Test
+  fun closeNeedsALoadedPlanAndAnIdleDesktop() {
+    assertTrue(planCloseEnabled(loaded = true, online = true, running = false, sending = false))
+    assertFalse(planCloseEnabled(loaded = false, online = true, running = false, sending = false))
+    assertFalse(planCloseEnabled(loaded = true, online = false, running = false, sending = false))
+    assertFalse(planCloseEnabled(loaded = true, online = true, running = true, sending = false))
+    assertFalse(planCloseEnabled(loaded = true, online = true, running = false, sending = true))
+  }
+
+  @Test
   fun trimmedDisplayCaptionStillTags() {
     val marker = planMarker("  Complete  ", true)
     assertEquals("Complete", marker?.caption)

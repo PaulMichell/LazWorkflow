@@ -201,6 +201,28 @@ class PlanControlsTest {
       database.close()
     }
   }
+
+  /** The cached plan stays in Room, so only the empty path in the pulse says it was closed. */
+  @Test
+  fun aPlanClosedOnTheDesktopClearsThePlanTab() {
+    val database = openTestDatabase()
+    try {
+      val dao = database.monitor()
+      val tail = computing.michell.monitor.net.LiveTailSnapshot.Empty
+      dao.replaceHost(HostRow("desk", "", "desk", "e", 1))
+      dao.replacePlan(PlanCacheRow("desk", "Documents/Plan.md", "Plan", "p1",
+        """[{"index":1,"level":3,"title":"Review","status":"not started","actionable":true}]""", "# One"))
+      val open = projectMonitor(dao, planPulse("p1"), LinkState.Connected(1L), 1L, true, assistantEndpoint = "desk", tail = tail)
+      assertTrue(planLoaded(open.planPath))
+      val closed = projectMonitor(dao, approvalPulse(null), LinkState.Connected(2L), 2L, true, open, assistantEndpoint = "desk", tail = tail)
+      assertFalse(planLoaded(closed.planPath))
+      assertEquals("", closed.planTitle)
+      assertEquals("", closed.planBody)
+      assertTrue(closed.planRows.isEmpty())
+    } finally {
+      database.close()
+    }
+  }
 }
 
 private fun client(): OkHttpClient {

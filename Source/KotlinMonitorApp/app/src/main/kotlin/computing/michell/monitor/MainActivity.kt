@@ -466,6 +466,7 @@ private fun MonitorShell(model: MonitorViewModel) {
                         sectionPreview = row
                         planPreviewOpen = false
                       },
+                      onClose = model::closePlan,
                       onCancelFetch = model::cancelPlanFetch,
                       onContinueFetch = model::continuePlanFetch
                     )

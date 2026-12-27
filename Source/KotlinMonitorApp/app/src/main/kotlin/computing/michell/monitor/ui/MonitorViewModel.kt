@@ -713,6 +713,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
   fun newPlan() = navigateOnDesktop("new_plan")
 
+  /** The next pulse has no plan path, which clears the tab. The plan file stays in the desktop list. */
+  fun closePlan() = navigateOnDesktop("close_plan")
+
   fun cancelPlanFetch() {}
 
   fun continuePlanFetch() {}
