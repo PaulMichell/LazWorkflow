@@ -145,7 +145,7 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 3. Open the Speech page of the assistant settings, choose an engine, a model and, if you want one, a second pass. The usual engine
    is [Vosk](https://alphacephei.com/vosk/). Then choose *Install…*. It shows what it will download and asks first. Then it
    installs the parts you chose and tests them. You do not need to restart the IDE. The button works on Linux and Windows with a
-   64-bit Intel or AMD processor. On Windows it installs only Vosk, its small model and PortAudio.
+   64-bit Intel or AMD processor.
 
 There are two Vosk models: a small one (41 MB) and a larger, more accurate one (131 MB). Both are for US English.
 
@@ -171,8 +171,10 @@ recogniser on the Speech page:
 | | Base English | 60 MB | MIT | English |
 | | Large turbo | 574 MB | MIT | 99 |
 
-Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. It needs the GNU OpenMP library,
-which most systems have; on Debian and Ubuntu it is `libgomp1`.
+Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. On Linux it needs the GNU OpenMP
+library, which most systems have; on Debian and Ubuntu it is `libgomp1`. On Windows it needs the
+[Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) for x64, which many programs install. The
+other recognisers do not need it.
 
 Only the tested library versions are accepted: sherpa-onnx 2.0.4 and whisper.cpp 1.9.6. The Speech page has fields for a library
 or a model that you keep somewhere else.

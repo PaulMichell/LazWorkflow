@@ -3,7 +3,7 @@ Program SpeechEngineSherpaTest;
 { Speech recognition with sherpa-onnx alone (c) 2026 Michell Computing.
 
   Uses a fake recogniser, which answers with the length of the sound. It also gives the speech fixture, at the speed of speech, to
-  each sherpa-onnx model that is in the speech folder. LAZ_TEST_SPEECH_FOLDER names that folder. The default is .lazarus/speech in
+  each sherpa-onnx model that is in the speech folder. The first argument or LAZ_TEST_SPEECH_FOLDER names it. The default is .lazarus/speech in
   the home folder. }
 
 {$IFDEF FPC}
@@ -318,6 +318,8 @@ Begin
   Check('a sound without words gives an empty final', WaitForFinals(1) And (Recorder.Finals[0] = '') And (Recorder.Partials = 0));
   Mode := 2;
   Speak(2, 3000);
+  { All of that takes no time here, so live text may not be due yet. This sends what was said in any case. }
+  Engine.Finish;
   WaitForEnd;
   Check('a failure gives its reason and ends the session', (Recorder.FailureReason = 'it failed') And Not Engine.SessionActive);
   Mode := 0;
@@ -468,7 +470,9 @@ Var
   Loaded: TSpeechLibrary;
 Begin
   Check('the speech fixture is there', ReadFixture(Samples));
-  Folder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
+  Folder := ParamStr(1);
+  If Folder = '' Then
+    Folder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
   If Folder = '' Then
     Folder := GetUserDir + SetDirSeparators('.lazarus/speech');
   Folder := ExcludeTrailingPathDelimiter(ExpandFileName(Folder));
@@ -487,6 +491,11 @@ Begin
 End;
 
 Begin
+  {$IFDEF WINDOWS}
+  { As in the IDE, where the LCL does this. }
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  {$ENDIF}
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   RegisterSpeechCorrector(TFakeRecogniser);
   Recorder := TRecorder.Create;

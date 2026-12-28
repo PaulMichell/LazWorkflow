@@ -3,7 +3,8 @@ Program SpeechCorrectionTest;
 { The second pass over dictated speech (c) 2026 Michell Computing.
 
   Uses a fake live engine and a fake corrector. It also recognises the speech fixture with each model of sherpa-onnx and whisper.cpp
-  that is in the speech folder. LAZ_TEST_SPEECH_FOLDER names that folder. The default is .lazarus/speech in the home folder. }
+  that is in the speech folder. The first argument or LAZ_TEST_SPEECH_FOLDER names that folder. The default is .lazarus/speech in the
+  home folder. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -604,7 +605,9 @@ Const
   LibraryKinds: Array[scoSherpa..scoWhisper] Of TSpeechLibraryKind = (slkSherpa, slkWhisper);
 Begin
   Check('the speech fixture is there', ReadFixture(Samples));
-  Folder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
+  Folder := ParamStr(1);
+  If Folder = '' Then
+    Folder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
   If Folder = '' Then
     Folder := GetUserDir + SetDirSeparators('.lazarus/speech');
   Folder := ExcludeTrailingPathDelimiter(ExpandFileName(Folder));
@@ -624,6 +627,11 @@ Begin
 End;
 
 Begin
+  {$IFDEF WINDOWS}
+  { As in the IDE, where the LCL does this. }
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  {$ENDIF}
   RegisterSpeechEngine(TFakeLive);
   RegisterSpeechCorrector(TFakeCorrector);
   TestRecords;

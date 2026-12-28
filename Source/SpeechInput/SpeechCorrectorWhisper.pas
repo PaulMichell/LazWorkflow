@@ -256,6 +256,12 @@ Var
       Missing := FunctionName;
   End;
 
+  Function BindBeside(Const CompanionName, FunctionName: String): Pointer;
+  Begin
+    If (Not BindCompanionFunction(Loaded, CompanionName, FunctionName, Result)) And (Missing = '') Then
+      Missing := FunctionName;
+  End;
+
 Begin
   Loaded := LoadSpeechLibrary(slkWhisper, Options.CorrectorLibrary, Options.SpeechFolder);
   Reason := Loaded.Reason;
@@ -275,10 +281,10 @@ Begin
   Pointer(Functions.Run) := Bind('whisper_full');
   Pointer(Functions.SegmentCount) := Bind('whisper_full_n_segments');
   Pointer(Functions.GetSegmentText) := Bind('whisper_full_get_segment_text');
-  { These are in the ggml library beside it, which the system loader searches too. }
-  Pointer(Functions.SetBackendLog) := Bind('ggml_log_set');
-  Pointer(Functions.LoadBackends) := Bind('ggml_backend_load_all');
-  Pointer(Functions.LoadBackendsFrom) := Bind('ggml_backend_load_all_from_path');
+  { These are in the ggml libraries beside it. }
+  Pointer(Functions.SetBackendLog) := BindBeside('ggml-base.dll', 'ggml_log_set');
+  Pointer(Functions.LoadBackends) := BindBeside('ggml.dll', 'ggml_backend_load_all');
+  Pointer(Functions.LoadBackendsFrom) := BindBeside('ggml.dll', 'ggml_backend_load_all_from_path');
   Result := Missing = '';
   If Not Result Then
     Begin

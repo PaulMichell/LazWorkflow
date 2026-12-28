@@ -6,7 +6,7 @@ Program SpeechInstallerTest;
   the smallest models from their publishers into a scratch folder, which needs a network and about 350 MB of disk. With
   LAZ_TEST_SPEECH_DOWNLOAD=all it installs every file, which needs about 3 GB. Any other value installs the files whose title holds it,
   such as whisper. The option --download does the same as 1, and a folder after it is used instead and kept, so that
-  SpeechEngineVoskTest and SpeechCaptureTest can use the files. }
+  SpeechEngineVoskTest and SpeechCaptureTest can use the files. An argument after the folder takes the place of the variable. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -279,7 +279,7 @@ Begin
   Try
     Add('');
     Lines.Sort;
-    Result := Lines.Text;
+    Result := StringReplace(Lines.Text, PathDelim, '/', [rfReplaceAll]);
   Finally
     Lines.Free;
   End;
@@ -374,7 +374,8 @@ Begin
     End;
 End;
 
-Procedure TestTable;
+{ Everything that can be chosen on the Speech page can be installed on this system. }
+Procedure CheckPlatform(Const TargetSystem: String);
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
@@ -383,7 +384,8 @@ Var
   Corrector: TSpeechCorrectorKind;
   LibraryCount: Integer;
 Begin
-  Check('Linux x86-64 has downloads', FindSpeechDownloads('Linux', 'x86_64', Found, Reason) And (Length(Found) > 0) And (Reason = ''));
+  Check(TargetSystem + ' x86-64 has downloads', FindSpeechDownloads(TargetSystem, 'x86_64', Found, Reason) And (Length(Found) > 0) And
+    (Reason = ''));
   For Corrector In TSpeechCorrectorKind Do
     Begin
       LibraryCount := 0;
@@ -400,14 +402,33 @@ Begin
   For Row In Found Do
     Sound := Sound And (Pos('https://', Row.WebAddress) = 1) And (Length(Row.SHA256) = 64) And (Row.SHA256 = LowerCase(Row.SHA256)) And
       (Row.Size > 0) And (Row.Licence <> '') And (Row.Title <> '') And (InstalledSpeechName(Row) <> '') And
-      ((Row.Kind = sptLibrary) Or (Row.Choice <> ''));
+      ((Row.Kind <> sptModel) Or (Row.Choice <> ''));
   Check('every row is complete', Sound);
+End;
+
+Procedure TestTable;
+Var
+  Found: TSpeechDownloadArray;
+  Row: TSpeechDownload;
+  Reason: String;
+  CompanionCount, CaptureCount: Integer;
+Begin
+  CheckPlatform('Linux');
+  CheckPlatform('Win64');
+  CompanionCount := 0;
+  CaptureCount := 0;
+  { Found holds the rows of Windows again. }
+  FindSpeechDownloads('Win64', 'x86_64', Found, Reason);
+  For Row In Found Do
+    Begin
+      Inc(CompanionCount, Length(Row.Companions));
+      If Row.Kind = sptCapture Then
+        Inc(CaptureCount);
+    End;
+  Check('64-bit Windows also has PortAudio and the runtime files of Vosk', (CaptureCount = 1) And (CompanionCount = 3));
   Check('an unsupported platform is refused', (Not FindSpeechDownloads('Plan9', 'mips', Found, Reason)) And (Found = Nil));
   Check('and is named in the reason', (Pos('not available', Reason) > 0) And (Pos('Plan9', Reason) > 0) And (Pos('mips', Reason) > 0));
   Check('another processor is refused', Not FindSpeechDownloads('Linux', 'aarch64', Found, Reason));
-  Check('64-bit Windows has Vosk with its runtime files, PortAudio and a model', FindSpeechDownloads('Win64', 'x86_64', Found, Reason) And
-    (Length(Found) = 3) And (Found[0].Kind = sptLibrary) And (Length(Found[0].Companions) = 3) And (Found[1].Kind = sptCapture) And
-    (Found[2].Kind = sptModel));
 End;
 
 Procedure TestRedirects;
@@ -732,7 +753,9 @@ Var
   IsWanted: Boolean;
 Begin
   ResetFolder;
-  Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
+  Wanted := LowerCase(ParamStr(3));
+  If Wanted = '' Then
+    Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
   If Wanted = '' Then
     Wanted := '1';
   If ParamStr(2) <> '' Then
