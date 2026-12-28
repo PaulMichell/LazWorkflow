@@ -7,7 +7,10 @@ package computing.michell.monitor.data
    the configured endpoint leaves the previous rows in place. Turns record the
    same key so retention and sync stay on that assistant. The token itself
    stays in encrypted preferences. updatedAt and modifiedAt are the retention
-   clocks. Catalogue 3 tables are not recreated. */
+   clocks. A conversation's updatedAt is its creation time once the host has
+   listed it, which gives the order of the desktop History list. Its etag is
+   written only by a turns page, and vouches for the stored turns. Catalogue 3
+   tables are not recreated. */
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Entity
@@ -21,7 +24,9 @@ data class HostRow(
   val pin: String,
   val tokenRef: String,
   val lastEpoch: String,
-  val lastRev: Long
+  val lastRev: Long,
+  // The plan the desktop last had open. Empty means it had none. Null means it has not said.
+  val planPath: String? = null
 )
 
 @Entity(

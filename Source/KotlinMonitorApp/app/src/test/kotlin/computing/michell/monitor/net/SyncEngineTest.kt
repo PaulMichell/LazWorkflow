@@ -168,6 +168,124 @@ class SyncEngineTest {
     }
   }
 
+  /** The host lists a chat with the same etag its turns page has. Being listed is not the same as having its turns. */
+  @Test
+  fun aListedChatReopenedOnTheDesktopStillGetsItsTurns() {
+    val first = scriptHost()
+    val second = scriptHost()
+    second.conversationId = "c2"
+    second.conversationEtag = "c2-page"
+    second.listConversations = "lc-3"
+    second.turns.clear()
+    second.turns += HostTurn("b0", 0, "b0", "B prompt", "bi0", "B answer", 1, "done")
+    second.turnCount = 1
+    withEngine(first, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val path = request.requestUrl?.encodedPath.orEmpty()
+        if (path == "/v4/conversations") return MockResponse().setBody(
+          """[{"id":"c1","title":"A","created_at":"2026-12-27T11:20:01Z","turn_count":2,"etag":"c-final"},{"id":"c2","title":"B","created_at":"2026-12-26T09:00:00Z","turn_count":1,"etag":"c2-page"}]"""
+        )
+        if (path != "/v4/conversations/c2/turns") return first.serve(request)
+        if (request.getHeader("If-None-Match").orEmpty().contains("c2-page")) return MockResponse().setResponseCode(304)
+        return second.serve(request)
+      }
+    }) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      fixture.onPulse(first.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      first.listConversations = "lc-2"
+      fixture.onPulse(first.pulse(rev = 2))
+      assertTrue(fixture.awaitIdle())
+      fixture.onPulse(second.pulse(rev = 3))
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("b0"), dao.turnsForAssistant("desk", "c2").map { it.id })
+    }
+  }
+
+  /** An earlier app stored the listed etag. Its chats must not stay empty after the update. */
+  @Test
+  fun aChatLeftEmptyByAStoredListEtagIsReadInFull() {
+    val host = scriptHost()
+    withEngine(host, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val turns = request.requestUrl?.encodedPath == "/v4/conversations/c1/turns"
+        if (turns && request.getHeader("If-None-Match").orEmpty().contains("c-final")) return MockResponse().setResponseCode(304)
+        return host.serve(request)
+      }
+    }) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      dao.replaceHost(host("desk"))
+      dao.replaceConversation(conversation("c1", updatedAt = 1, title = "Chat").copy(host = "desk", etag = "c-final", turnCount = 2))
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("t0", "t1"), dao.turnsForAssistant("desk", "c1").map { it.id })
+    }
+  }
+
+  @Test
+  fun aPlanClosedOnTheDesktopStaysClosedWhenTheAppStartsOffline() {
+    val host = scriptHost()
+    withEngine(host) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      fun offlineStart() = projectMonitor(dao, "", LinkState.Stopped, 0, true, assistantEndpoint = "desk")
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("Documents/Plan.md", offlineStart().planPath)
+
+      host.planPath = ""
+      host.planEtag = ""
+      // No assistant window: the empty path is not a closed plan.
+      fixture.onPulse(host.pulse(rev = 2))
+      assertTrue(fixture.awaitIdle())
+      assertEquals("Documents/Plan.md", offlineStart().planPath)
+
+      fixture.onPulse(host.pulse(rev = 3).replace("\"status\":{", "\"status\":{\"available\":true,"))
+      assertTrue(fixture.awaitIdle())
+      val closed = offlineStart()
+      assertEquals("", closed.planPath)
+      assertTrue(closed.planRows.isEmpty())
+      assertTrue(closed.planChoices.any { it.path == "Documents/Plan.md" })
+    }
+  }
+
+  /** The list lands in Room after the pulse that named it was painted. The menu must still take it up. */
+  @Test
+  fun aListStoredAfterItsPulseReachesTheMenu() {
+    val host = scriptHost()
+    withEngine(host) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      val pulse = host.pulse(rev = 1)
+      fixture.onPulse(pulse)
+      assertTrue(fixture.awaitIdle())
+      fun paint(previous: computing.michell.monitor.ui.model.MonitorUi) = projectMonitor(
+        dao, pulse, LinkState.Connected(0), 0, true, previous, assistantEndpoint = "desk", tail = LiveTailSnapshot.Empty
+      )
+      val before = paint(computing.michell.monitor.ui.model.MonitorUi())
+      dao.replaceConversation(conversation("c9", updatedAt = 1, title = "Late").copy(host = "desk"))
+      assertEquals(before.conversationChoices.map { it.id } + "c9", paint(before).conversationChoices.map { it.id })
+    }
+  }
+
+  /** The current chat is first stored from a pulse, which has no creation time. The list gives it one. */
+  @Test
+  fun theListDatesAndOrdersChatsByCreationLikeTheDesktop() {
+    val host = scriptHost()
+    withEngine(host, clock = { parseMonitorTime("2026-12-28T10:00:00Z") }, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path == "/v4/conversations") return MockResponse().setBody(
+          """[{"id":"c1","title":"Older","created_at":"2026-12-20T09:00:00Z"},{"id":"c2","title":"Newer","created_at":"2026-12-27T11:20:01Z"},{"id":"c3","title":"Oldest","created_at":"2026-12-01T09:00:00Z"}]"""
+        )
+        return host.serve(request)
+      }
+    }) { fixture, _ ->
+      fixture.onPulse(host.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      val rows = fixture.database.monitor().conversationsForAssistant("desk")
+      assertEquals(listOf("c2", "c1", "c3"), rows.map { it.id })
+      assertEquals(parseMonitorTime("2026-12-20T09:00:00Z"), rows.single { it.id == "c1" }.updatedAt)
+    }
+  }
+
   @Test
   fun aHistoryPageRepairsTheOwnerOfAnAlreadyCachedTurnWithoutSelectingIt() {
     val host = scriptHost()

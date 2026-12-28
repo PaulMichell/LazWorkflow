@@ -104,7 +104,8 @@ data class ApprovalNotice(
 
 data class PlanChoice(val path: String, val caption: String)
 
-data class ConversationChoice(val id: String, val title: String, val current: Boolean)
+/** [date] is ready to show. Empty when the chat has no turns yet. */
+data class ConversationChoice(val id: String, val title: String, val current: Boolean, val date: String = "")
 
 data class TaskChoice(val id: String, val caption: String)
 

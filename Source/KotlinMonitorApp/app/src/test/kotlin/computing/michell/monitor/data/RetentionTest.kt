@@ -31,8 +31,9 @@ class RetentionTest {
       val removed = database.retain("10.0.0.8:56122", RetentionLimits(conversationCap = 2, imageBudgetBytes = 80))
       val left = dao.conversations().map { it.id }
       assertEquals(listOf("old"), removed.conversations.map { it.id })
-      assertEquals(listOf("current", "mid", "new"), left)
-      assertEquals(listOf("mid-pic"), removed.images.map { it.id })
+      assertEquals(listOf("new", "mid", "current"), left)
+      // The dropped chat's picture is returned as well, so its file is deleted.
+      assertEquals(listOf("old-pic", "mid-pic"), removed.images.map { it.id })
       assertEquals(listOf("new-pic"), dao.images().map { it.id })
       assertEquals(listOf("pending-1", "sent-1"), dao.outbox().map { it.commandId })
       assertEquals(OutboxPending, dao.outbox().first().state)
@@ -69,16 +70,16 @@ class RetentionTest {
       dao.replaceOutbox(outbox("pending-c", createdAt = 1, type = "send", state = OutboxPending).copy(host = configured))
       dao.replaceOutbox(outbox("pending-o", createdAt = 1, type = "send", state = OutboxPending).copy(host = other))
 
-      assertEquals(listOf("same", "old"), dao.conversationsForAssistant(configured).map { it.id })
+      assertEquals(listOf("old", "same"), dao.conversationsForAssistant(configured).map { it.id })
       assertEquals(listOf(configured), dao.conversationsForAssistant(configured).map { it.host }.distinct())
-      assertEquals(listOf("same", "other-old"), dao.conversationsForAssistant(other).map { it.id })
+      assertEquals(listOf("other-old", "same"), dao.conversationsForAssistant(other).map { it.id })
       assertEquals(listOf("pending-c"), dao.outboxForAssistant(configured).map { it.commandId })
 
       val removed = database.retain(configured, RetentionLimits(conversationCap = 0, imageBudgetBytes = 0))
       assertEquals(listOf("old"), removed.conversations.map { it.id })
       assertEquals(listOf("same"), dao.conversationsForAssistant(configured).map { it.id })
       assertEquals(true, dao.conversationsForAssistant(configured).single().current)
-      assertEquals(listOf("same", "other-old"), dao.conversationsForAssistant(other).map { it.id })
+      assertEquals(listOf("other-old", "same"), dao.conversationsForAssistant(other).map { it.id })
       assertEquals("Other", dao.conversation(other, "same")?.title)
       assertEquals(listOf("pic-other"), dao.images().map { it.id })
       assertEquals(listOf("pending-c", "pending-o"), dao.outbox().map { it.commandId }.sorted())

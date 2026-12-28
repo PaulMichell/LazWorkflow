@@ -90,6 +90,7 @@ data class MonitorUi(
   val conversationEtag: String = "",
   val closedTurnVersion: Pair<String, String>? = null,
   val listEtagConversations: String = "",
+  val conversationListKey: String = "",
   val listEtagPlans: String = "",
   val listEtagTasks: String = "",
   val gapFetchOpen: Boolean = false,

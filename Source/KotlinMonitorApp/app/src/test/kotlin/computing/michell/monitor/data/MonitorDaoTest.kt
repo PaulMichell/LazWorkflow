@@ -25,9 +25,10 @@ class MonitorDaoTest {
       } finally {
         original.close()
       }
-      // Version 3 has the same tables and indexes without the body revision column.
+      // Version 3 has the same tables and indexes without the body revision and open plan columns.
       driver.open(file.absolutePath).use { connection ->
         connection.execSQL("ALTER TABLE item DROP COLUMN bodyRevision")
+        connection.execSQL("ALTER TABLE host DROP COLUMN planPath")
         connection.execSQL("PRAGMA user_version = 3")
       }
       val upgraded = openMonitorDatabase(file.absolutePath, driver, allowMainThread = true)
@@ -38,6 +39,36 @@ class MonitorDaoTest {
         assertEquals(7L, item.revision)
         assertNull(item.bodyRevision)
         assertEquals(OutboxPending, dao.outboxItem("pending")?.state)
+      } finally {
+        upgraded.close()
+      }
+    } finally {
+      file.delete()
+    }
+  }
+
+  @Test
+  fun versionFourMigrationKeepsTheCacheAndDoesNotClaimAClosedPlan() {
+    val file = File.createTempFile("monitor-migration-", ".db")
+    val driver = JdbcSqliteDriver()
+    try {
+      val original = openMonitorDatabase(file.absolutePath, driver, allowMainThread = true)
+      try {
+        original.monitor().replaceHost(host("10.0.0.8:56122", rev = 7))
+        original.monitor().replacePlan(plan("docs/a.md", title = "A"))
+      } finally {
+        original.close()
+      }
+      driver.open(file.absolutePath).use { connection ->
+        connection.execSQL("ALTER TABLE host DROP COLUMN planPath")
+        connection.execSQL("PRAGMA user_version = 4")
+      }
+      val upgraded = openMonitorDatabase(file.absolutePath, driver, allowMainThread = true)
+      try {
+        val row = requireNotNull(upgraded.monitor().host("10.0.0.8:56122"))
+        assertEquals(7L, row.lastRev)
+        assertNull(row.planPath)
+        assertEquals("A", upgraded.monitor().plans().single().title)
       } finally {
         upgraded.close()
       }
@@ -60,8 +91,8 @@ class MonitorDaoTest {
       dao.replaceConversation(conversation("c-new", updatedAt = 30, title = "New"))
       dao.replaceConversation(conversation("c-old", updatedAt = 10, title = "Old"))
       dao.replaceConversation(conversation("c-old", updatedAt = 10, title = "Older"))
-      assertEquals(listOf("c-old", "c-new"), dao.conversations().map { it.id })
-      assertEquals("Older", dao.conversations().first().title)
+      assertEquals(listOf("c-new", "c-old"), dao.conversations().map { it.id })
+      assertEquals("Older", dao.conversations().last().title)
 
       dao.replaceTurn(turn("t-2", index = 2, prompt = "second"))
       dao.replaceTurn(turn("t-0", index = 0, prompt = "first"))

@@ -204,6 +204,8 @@ class SyncEngine(
   private var cursorRev = 0L
   private var cursorSavedRev = 0L
   private var cursorSavedAt = Long.MIN_VALUE / 4
+  /** The open plan as Room has it. Null until the desktop has said which, if any. */
+  private var savedPlanPath: String? = null
   private var shownConversationId = ""
   private var shownConversationTitle = ""
   /* Catalogue validators. The catalogue lane writes them after a read and the pulse lane compares with them, so each
@@ -502,14 +504,22 @@ class SyncEngine(
     val now = clock()
     val saveCursor = epochChanged || cursorEpoch.isEmpty() ||
       (pulse.rev != cursorSavedRev && now - cursorSavedAt >= HostCursorPersistMs)
+    // A closed plan is remembered too, or the next offline start would show one from the cache. An assistant window that
+    // is not open also sends no path, and says nothing about the plan.
+    val planKnown = pulse.planPath.isNotEmpty() || pulse.root.field("status")?.bool("available") == true
+    val planChanged = planKnown && pulse.planPath != savedPlanPath
     cursorEpoch = pulse.epoch
     cursorRev = pulse.rev
-    if (saveCursor || conversationChanged || titleChanged)
+    if (saveCursor || conversationChanged || titleChanged || planChanged)
     inTransaction {
       if (saveCursor) {
         saveHost(pulse.epoch, pulse.rev)
         cursorSavedRev = pulse.rev
         cursorSavedAt = now
+      }
+      if (planChanged) {
+        dao.updateHostPlan(endpoint, pulse.planPath)
+        savedPlanPath = pulse.planPath
       }
       if (conversationChanged || titleChanged) ensureConversation(pulse.conversationId, pulse.conversationTitle)
       if (conversationChanged) dao.selectCurrentConversation(endpoint, pulse.conversationId)
@@ -550,6 +560,7 @@ class SyncEngine(
     cursorEpoch = host.lastEpoch
     cursorRev = host.lastRev
     cursorSavedRev = host.lastRev
+    savedPlanPath = host.planPath
   }
 
   private fun retryMatches(job: FetchJob, pulse: PulseView?): Boolean {
@@ -1233,15 +1244,19 @@ class SyncEngine(
       val id = row.text("id")
       if (id.isEmpty()) continue
       val existing = dao.conversation(endpoint, id)
+      val createdAt = parseMonitorTime(row.text("created_at"))
+      // The listed etag is the one the turns page has. Storing it here would claim turns the phone has not read, and
+      // the page read that follows would be answered 304. Only a turns page may write it.
       if (existing == null) {
         dao.replaceConversation(ConversationRow(
-          id, endpoint, row.text("title"), "", 0, false, parseMonitorTime(row.text("created_at")).takeIf { it > 0L } ?: clock()
+          id, endpoint, row.text("title"), "", 0, false, createdAt.takeIf { it > 0L } ?: clock()
         ))
       } else if (id == job.conversationId) {
         ensureConversation(id, row.text("title"))
       } else {
-        ensureConversation(id, row.text("title"), row.text("etag"), row.int("turn_count"))
+        ensureConversation(id, row.text("title"), turnCount = row.int("turn_count"))
       }
+      if (createdAt > 0L) dao.dateConversation(endpoint, id, createdAt)
     }
     conversationsEtag = job.planEtag
   }
@@ -1386,11 +1401,18 @@ class SyncEngine(
     dao.write(block)
   }
 
+  /** Empty unless the phone holds the turns the etag stands for. An earlier app stored the listed etag without them. */
+  private fun storedPageEtag(conversationId: String): String {
+    val row = dao.conversation(endpoint, conversationId) ?: return ""
+    val stored = storedCount(conversationId)
+    return if (stored > 0 && stored >= row.turnCount) row.etag else ""
+  }
+
   private fun validatorFor(job: FetchJob): String {
     if (job.forceBody) return ""
     return when (job.kind) {
       FetchKind.TurnPage, FetchKind.History ->
-        if (job.turnIndex == 0) dao.conversation(endpoint, job.conversationId)?.etag.orEmpty() else ""
+        if (job.turnIndex == 0) storedPageEtag(job.conversationId) else ""
       FetchKind.ConversationList -> conversationsEtag
       FetchKind.Plan -> dao.plan(endpoint, job.planPath)?.etag.orEmpty()
       FetchKind.PlanDocument -> if (documentForEtag.isNotEmpty() && documentForEtag == job.planEtag) job.planEtag else ""

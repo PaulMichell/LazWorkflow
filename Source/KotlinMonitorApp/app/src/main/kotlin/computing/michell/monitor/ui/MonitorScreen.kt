@@ -193,7 +193,10 @@ internal fun projectMonitor(
   val status = pulseStatus(root)
   val pulse = pulseView
   val closedId = closedAnswerId(tail, pulse?.liveTurnId)
+  val listKey = if (assistantEndpoint.isEmpty()) "" else dao.conversationListKey(assistantEndpoint)
   if (pulse != null && root != null && tail != null && !historyChanged(pulse, previous) &&
+    // The list is stored after the pulse that named it, so the pulse alone does not show that the menu is current.
+    listKey == previous.conversationListKey &&
     // The plan list can stay unchanged. Reuse rows only once Room has supplied the advertised revision.
     pulse.planPath == previous.planPath && pulse.planEtag == previous.planRevision &&
     !storedTurnsGrew(dao, assistantEndpoint, pulse.conversationId, previous) &&
@@ -221,7 +224,8 @@ internal fun projectMonitor(
     else dao.planChoicesForAssistant(host, TaskCachePath).map { PlanChoice(it.path, it.title.ifEmpty { it.path }) }
   val pulsePath = if (pulse != null) pulse.planPath else offlinePlanPath(
     previous.planPath,
-    if (host.isEmpty()) fallbackPlans else dao.plansForAssistant(host).filter { it.path != TaskCachePath }
+    if (host.isEmpty()) fallbackPlans else dao.plansForAssistant(host).filter { it.path != TaskCachePath },
+    if (host.isEmpty()) null else dao.host(host)?.planPath
   )
   val plan = when {
     pulsePath.isEmpty() -> null
@@ -288,8 +292,10 @@ internal fun projectMonitor(
     selectedPlan = shown.selected,
     planChoices = planChoices,
     conversationChoices = conversations.map { row ->
-      ConversationChoice(row.id, row.title, row.id == currentId)
+      ConversationChoice(row.id, conversationMenuTitle(row.title), row.id == currentId,
+        conversationMenuDate(row.title, row.updatedAt))
     },
+    conversationListKey = listKey,
     conversationCurrent = currentId,
     approval = notice,
     approvalOpen = notice != null,
@@ -810,13 +816,30 @@ private fun previewOf(prompt: String): String {
   return line.substring(0, 80)
 }
 
+/** The first line with text, as the desktop History list shows it. The pulse marks the open chat; the menu's tick does that here. */
+internal fun conversationMenuTitle(title: String): String {
+  val line = title.removePrefix("Current — ").lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+  return line ?: "Untitled"
+}
+
+/** Creation time in the form the desktop History list uses. An empty chat has none there. */
+internal fun conversationMenuDate(title: String, createdMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+  if (createdMs <= 0L || title == EmptyConversationTitle) return ""
+  return java.time.Instant.ofEpochMilli(createdMs).atZone(zone).format(MenuDateFormat)
+}
+
+private const val EmptyConversationTitle = "Current (empty)"
+private val MenuDateFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.UK)
+
 /**
- * The plan to show with no pulse, so no host word on which plan is current.
- * The plan already on screen stays. Otherwise the newest cached plan with rows,
- * since only a current plan has its rows read, and plan names carry their date.
- * A listed plan whose rows were never read is the last resort.
+ * The plan to show with no pulse. [hostPath] is the plan the desktop last had
+ * open, so a plan closed there stays closed here. When it is null the desktop
+ * has not said: the plan already on screen stays, otherwise the newest cached
+ * plan with rows, since only a current plan has its rows read, and plan names
+ * carry their date. A listed plan whose rows were never read is the last resort.
  */
-internal fun offlinePlanPath(shownPath: String, plans: List<PlanCacheRow>): String {
+internal fun offlinePlanPath(shownPath: String, plans: List<PlanCacheRow>, hostPath: String? = null): String {
+  if (hostPath != null) return if (plans.any { it.path == hostPath }) hostPath else ""
   if (shownPath.isNotEmpty() && plans.any { it.path == shownPath }) return shownPath
   val withRows = plans.filter { planRowsOf(it.rowsJson).isNotEmpty() }.maxByOrNull { it.path }
   return withRows?.path ?: plans.firstOrNull()?.path.orEmpty()

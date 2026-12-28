@@ -49,6 +49,17 @@ abstract class MonitorDao {
   @Query("UPDATE conversation SET title = :title, etag = :etag, turnCount = :turnCount WHERE host = :endpoint AND id = :id")
   abstract fun updateConversation(endpoint: String, id: String, title: String, etag: String, turnCount: Int)
 
+  /** The host's creation time. A chat first stored from a pulse only has the time the phone saw it. */
+  @Query("UPDATE conversation SET updatedAt = :createdAt WHERE host = :endpoint AND id = :id AND updatedAt != :createdAt")
+  abstract fun dateConversation(endpoint: String, id: String, createdAt: Long)
+
+  /** Changes when a listed chat is added, removed, dated or titled. The titles are whole prompts, so they are not read out. */
+  @Query("SELECT COUNT(*) || ':' || COALESCE(SUM(updatedAt), 0) || ':' || COALESCE(SUM(LENGTH(title)), 0) FROM conversation WHERE host = :endpoint")
+  abstract fun conversationListKey(endpoint: String): String
+
+  @Query("UPDATE host SET planPath = :path WHERE endpoint = :endpoint")
+  abstract fun updateHostPlan(endpoint: String, path: String)
+
   @Query("UPDATE conversation SET current = (id = :id) WHERE host = :host AND current != (id = :id)")
   abstract fun selectCurrentConversation(host: String, id: String)
 

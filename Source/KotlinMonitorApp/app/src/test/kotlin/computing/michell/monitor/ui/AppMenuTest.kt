@@ -114,6 +114,22 @@ class AppMenuTest {
   }
 
   @Test
+  fun conversationRowsCarryTheDateAndTheFirstPromptLine() {
+    val utc = java.time.ZoneOffset.UTC
+    val created = java.time.Instant.parse("2026-12-27T11:20:01Z").toEpochMilli()
+    assertEquals("2026-12-27 11:20", conversationMenuDate("Add a button", created, utc))
+    assertEquals("", conversationMenuDate("Current (empty)", created, utc))
+    assertEquals("", conversationMenuDate("Add a button", 0L, utc))
+    assertEquals("Add a button", conversationMenuTitle("\n  Add a button\nand test it"))
+    assertEquals("Add a button", conversationMenuTitle("Current — Add a button"))
+    assertEquals("Untitled", conversationMenuTitle(" \n"))
+    val ui = sample().copy(conversationChoices = listOf(ConversationChoice("c1", "Add a button", true, "2026-12-27 11:20")))
+    val row = appMenuSections(ui).first { it.kind == MenuSectionKind.Conversation }.rows.single()
+    assertEquals("2026-12-27 11:20", row.date)
+    assertEquals("Add a button", row.caption)
+  }
+
+  @Test
   fun conversationRowsDisableWhileDisconnectedOrSending() {
     assertFalse(conversationRowsEnabled(true, false))
     assertFalse(conversationRowsEnabled(false, true))

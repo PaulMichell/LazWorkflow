@@ -124,7 +124,8 @@ enum class MenuTap {
   CloseAndSend
 }
 
-data class MenuRow(val id: String, val caption: String)
+/** [date] is a second, quieter line. Only conversation rows have one. */
+data class MenuRow(val id: String, val caption: String, val date: String = "")
 
 data class MenuSectionModel(
   val kind: MenuSectionKind,
@@ -326,7 +327,7 @@ private fun keptSection(ui: MonitorUi, slot: HostSlot): MenuSectionModel {
     )
     MenuSectionKind.Conversation -> MenuSectionModel(
       slot.kind, slot.command, slot.label,
-      ui.conversationChoices.map { MenuRow(it.id, it.title) },
+      ui.conversationChoices.map { MenuRow(it.id, it.title, it.date) },
       conversationSelectedId(ui.conversationChoices, ui.conversationCurrent),
       historyEnabled, historyNote
     )
@@ -546,7 +547,7 @@ private fun MenuFlyout(
       } else {
         section.rows.forEach { row ->
           val current = row.id == menuCheckedId(section.currentId)
-          MenuRowLine(row.caption, current, section.enabled) {
+          MenuRowLine(row.caption, row.date, current, section.enabled) {
             val tap = menuTap(row.id, section.currentId, section.enabled) ?: return@MenuRowLine
             onDismissFlyout()
             onClose()
@@ -593,7 +594,7 @@ private class MenuFlyoutPositionProvider(
 }
 
 @Composable
-private fun MenuRowLine(caption: String, current: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun MenuRowLine(caption: String, date: String, current: Boolean, enabled: Boolean, onClick: () -> Unit) {
   val color = when {
     current -> MaterialTheme.colorScheme.primary
     enabled -> MaterialTheme.colorScheme.onSurface
@@ -608,6 +609,11 @@ private fun MenuRowLine(caption: String, current: Boolean, enabled: Boolean, onC
       .padding(horizontal = 16.dp),
     contentAlignment = Alignment.CenterStart
   ) {
-    Text(caption, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column {
+      if (date.isNotEmpty()) {
+        Text(date, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+      }
+      Text(caption, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
   }
 }

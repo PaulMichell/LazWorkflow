@@ -3,8 +3,8 @@ package computing.michell.monitor.data
 /* Local Room database for the monitor phone (c) 2026 Michell Computing.
 
    One file, monitor.db. Version 4 keeps the cache and outbox while adding
-   the downloaded body revision. Android uses the framework driver. Tests
-   pass a JVM SQLite driver. */
+   the downloaded body revision. Version 5 adds the plan the desktop last had
+   open. Android uses the framework driver. Tests pass a JVM SQLite driver. */
 
 import android.content.Context
 import androidx.room3.AutoMigration
@@ -26,8 +26,8 @@ import kotlinx.coroutines.Dispatchers
     PlanCacheRow::class,
     OutboxRow::class
   ],
-  version = 4,
-  autoMigrations = [AutoMigration(from = 3, to = 4)],
+  version = 5,
+  autoMigrations = [AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
   exportSchema = true
 )
 abstract class MonitorDatabase : RoomDatabase() {
