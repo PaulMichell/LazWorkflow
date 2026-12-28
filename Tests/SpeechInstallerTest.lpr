@@ -5,7 +5,8 @@ Program SpeechInstallerTest;
   Uses small archives that it makes itself, and no network. With LAZ_TEST_SPEECH_DOWNLOAD=1 it also installs the real libraries and
   the smallest models from their publishers into a scratch folder, which needs a network and about 350 MB of disk. With
   LAZ_TEST_SPEECH_DOWNLOAD=all it installs every file, which needs about 3 GB. Any other value installs the files whose title holds it,
-  such as whisper. }
+  such as whisper. The option --download does the same as 1, and a folder after it is used instead and kept, so that
+  SpeechEngineVoskTest and SpeechCaptureTest can use the files. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -176,8 +177,13 @@ Begin
         { A symbolic link, whose content is where it leads. }
         If Items[Index * 2] = LinkName Then
           Begin
+            { The zip writer always names the system that it runs on, and the attributes must suit that. }
+            {$IFDEF WINDOWS}
+            Entry.Attributes := faSymLink;
+            {$ELSE}
             Entry.OS := OS_UNIX;
             Entry.Attributes := UNIX_LINK Or UNIX_RUSR Or UNIX_WUSR;
+            {$ENDIF}
           End;
       End;
     Archive.SaveToStream(Output);
@@ -210,6 +216,7 @@ Begin
   Result.Size := Length(LibraryArchive);
   Result.SHA256 := HashOf(LibraryArchive);
   Result.KeepPath := 'vosk-test/libvosk.so';
+  Result.Companions := ['vosk-test/helper.so'];
 End;
 
 Function ModelRow: TSpeechDownload;
@@ -398,6 +405,9 @@ Begin
   Check('an unsupported platform is refused', (Not FindSpeechDownloads('Plan9', 'mips', Found, Reason)) And (Found = Nil));
   Check('and is named in the reason', (Pos('not available', Reason) > 0) And (Pos('Plan9', Reason) > 0) And (Pos('mips', Reason) > 0));
   Check('another processor is refused', Not FindSpeechDownloads('Linux', 'aarch64', Found, Reason));
+  Check('64-bit Windows has Vosk with its runtime files, PortAudio and a model', FindSpeechDownloads('Win64', 'x86_64', Found, Reason) And
+    (Length(Found) = 3) And (Found[0].Kind = sptLibrary) And (Length(Found[0].Companions) = 3) And (Found[1].Kind = sptCapture) And
+    (Found[2].Kind = sptModel));
 End;
 
 Procedure TestRedirects;
@@ -433,6 +443,7 @@ Begin
   End;
   Before := Snapshot(SpeechFolder);
   Check('the library is in the speech folder', Pos('libvosk.so=library' + LineEnding, Before) > 0);
+  Check('its companion is beside it', Pos('helper.so=helper' + LineEnding, Before) = 1);
   Check('nothing else is', (Pos('vosk_api.h', Before) = 0) And (Pos('.installing', Before) = 0) And (Pos('.zip', Before) = 0));
   Check('Vosk finds the model', FindVoskModel('', SpeechFolder, FoundFolder, Reason) And
     (FoundFolder = SpeechFolder + PathDelim + 'model-test'));
@@ -488,6 +499,12 @@ Var
   Swapped: TSpeechDownload;
   Got: TRunResult;
 Begin
+  ResetFolder;
+  MakeFile(SpeechFolder + PathDelim + 'helper.so', 'mine');
+  Got := RunRows(BothRows);
+  Check('a companion in the way stops it before any download', (Got.Outcome = sioFailed) And (FetchCount = 0) And
+    (Pos('Remove or rename it', Got.Reason) > 0) And (Snapshot(SpeechFolder) = 'helper.so=mine' + LineEnding));
+
   { The model moves first, then the library cannot, because it appeared during the last download. }
   ResetFolder;
   Rows := BothRows;
@@ -527,6 +544,8 @@ Begin
   Check('no entry escaped', Not (FileExists(Scratch + 'escaped.txt') Or FileExists('/escaped.txt')));
   LibraryArchive := MakeArchive(['vosk-test/other.txt', 'x']);
   CheckFailure('an archive without the library', ffNone, '', BothRows, 'expected files');
+  LibraryArchive := MakeArchive(['vosk-test/libvosk.so', 'library']);
+  CheckFailure('an archive without a companion', ffNone, '', BothRows, 'expected files');
   LibraryArchive := TEncoding.UTF8.GetBytes('this is not an archive');
   CheckFailure('a file that is not an archive', ffNone, '', BothRows, 'could not be unpacked');
   LibraryArchive := SavedArchive;
@@ -714,6 +733,10 @@ Var
 Begin
   ResetFolder;
   Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
+  If Wanted = '' Then
+    Wanted := '1';
+  If ParamStr(2) <> '' Then
+    SpeechFolder := ExpandFileName(ParamStr(2));
   SpeechDownloadRoutine := @DownloadSpeechFile;
   SpeechRetryDelayMs := 3000;
   Recorder := TRecorder.Create;
@@ -757,7 +780,7 @@ Begin
   Scratch := IncludeTrailingPathDelimiter(GetTempDir) + 'laz-speech-installer-' + GUIDToString(Guid) + PathDelim;
   ForceDirectories(Scratch);
   SpeechFolder := Scratch + 'speech';
-  LibraryArchive := MakeArchive(['vosk-test/vosk_api.h', 'header', 'vosk-test/libvosk.so', 'library']);
+  LibraryArchive := MakeArchive(['vosk-test/vosk_api.h', 'header', 'vosk-test/libvosk.so', 'library', 'vosk-test/helper.so', 'helper']);
   Items := Nil;
   SetLength(Items, Length(ModelFiles) * 2);
   For Index := 0 To High(ModelFiles) Do
@@ -778,7 +801,7 @@ Begin
     TestPacked;
     TestPlainFiles;
     TestFreeWhileRunning;
-    If GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') <> '' Then
+    If (GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') <> '') Or (ParamStr(1) = '--download') Then
       TestRealDownload;
   Finally
     RemoveFolder(ExcludeTrailingPathDelimiter(Scratch));

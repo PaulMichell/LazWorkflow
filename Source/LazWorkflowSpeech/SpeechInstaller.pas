@@ -47,8 +47,8 @@ Type
     Procedure ReportReceived(ReceivedBytes, ExpectedBytes: Int64);
     Procedure UnpackProgress(Sender: TObject; Const Percent: Double);
     Function DownloadPath(Index: Integer): String;
-    Function StagedPath(Index: Integer): String;
-    Function InstalledPath(Index: Integer): String;
+    Function StagedPath(Const InstalledName: String): String;
+    Function InstalledPath(Const InstalledName: String): String;
     Function IsFirstOfPart(Index: Integer): Boolean;
     Procedure Receive(Const WebAddress: String; Target: TStream);
     Procedure Fetch(Index: Integer);
@@ -78,7 +78,7 @@ Type
 
 /// Where a redirect leads, with a relative address completed. False when that is not an HTTPS address.
 Function ResolveSpeechRedirect(Const SourceAddress, Location: String; Out Resolved: String): Boolean;
-/// Fetches over HTTPS. The certificate is not checked, so the caller must check what was received.
+/// Fetches over HTTPS. Only Windows checks the certificate, so the caller must check what was received.
 Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
 
 Var
@@ -88,8 +88,14 @@ Var
 
 Implementation
 
+{ Windows has HTTPS of its own, so that a user there need not install OpenSSL. }
 Uses
-  Masks, fphttpclient, opensslsockets, openssl, URIParser, fpsha256, fphashutils, zipper, zstream, libtar, SafeFileAccess;
+  {$IFDEF WINDOWS}
+  WinInet,
+  {$ELSE}
+  fphttpclient, opensslsockets, openssl,
+  {$ENDIF}
+  Masks, URIParser, fpsha256, fphashutils, zipper, zstream, libtar, SafeFileAccess;
 
 Const
   ConnectTimeoutMs = 15000;
@@ -97,6 +103,11 @@ Const
   CopyBlockSize = 65536;
   MaxAttempts = 4;
   RetryPollMs = 50;
+  RedirectRefused = 'The download was stopped, because the server sent it on to an address that is not HTTPS.';
+
+  { A virus scanner may still be reading a new file. Windows then refuses to move it, or the folder that it is in. }
+  MoveAttempts = {$IFDEF WINDOWS}20{$ELSE}1{$ENDIF};
+  MoveRetryMs = 250;
 
 Type
   TReceivedEvent = Procedure(ReceivedBytes, ExpectedBytes: Int64) Of Object;
@@ -113,16 +124,26 @@ Type
     Function Write(Const Buffer; Count: LongInt): LongInt; Override;
   End;
 
-  TSpeechHttpClient = Class(TFPHTTPClient)
-  Private
-    Procedure CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
-  End;
+{ Every file or folder that a row puts in the speech folder: the part itself, then its companions. }
+Function InstalledNames(Const Download: TSpeechDownload): TStringArray;
+Var
+  Index: Integer;
+Begin
+  Result := Nil;
+  SetLength(Result, Length(Download.Companions) + 1);
+  Result[0] := InstalledSpeechName(Download);
+  For Index := 0 To High(Download.Companions) Do
+    Result[Index + 1] := ExtractFileName(SetDirSeparators(Download.Companions[Index]));
+End;
 
 { Whether a file of an archive belongs to the part. }
 Function KeepsEntry(Const Download: TSpeechDownload; Const EntryName: String): Boolean;
 Var
-  KeptName, Mask: String;
+  KeptName, Mask, Companion: String;
 Begin
+  For Companion In Download.Companions Do
+    If EntryName = Companion Then
+      Exit(True);
   Result := EntryName = Download.KeepPath;
   If Result Or Not Download.KeepPath.EndsWith('/') Or Not EntryName.StartsWith(Download.KeepPath) Then
     Exit;
@@ -150,12 +171,119 @@ Begin
   Result := IsHttpsAddress(Resolved);
 End;
 
+{$IFDEF WINDOWS}
+{ Call it at once, before anything else changes the last error. }
+Procedure RaiseNetworkError;
+Var
+  Code: LongInt;
+  Explanation: String;
+Begin
+  Code := GetLastOSError;
+  Case Code Of
+    ERROR_INTERNET_TIMEOUT: Explanation := 'the server did not answer in time';
+    ERROR_INTERNET_NAME_NOT_RESOLVED, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_DISCONNECTED:
+      Explanation := 'there is no connection to the server';
+    ERROR_INTERNET_CONNECTION_ABORTED, ERROR_INTERNET_CONNECTION_RESET: Explanation := 'the connection was lost';
+    ERROR_INTERNET_SEC_CERT_DATE_INVALID, ERROR_INTERNET_SEC_CERT_CN_INVALID, ERROR_INTERNET_INVALID_CA:
+      Explanation := 'Windows does not accept the server''s certificate';
+  Else
+    Explanation := 'the network reported an error';
+  End;
+  Raise Exception.Create(Explanation + ' (Windows error ' + IntToStr(Code) + ').');
+End;
+
+Function ResponseHeader(Request: HINTERNET; Which: LongWord): String;
+Var
+  Buffer: Array[0..4095] Of AnsiChar;
+  Size, Index: LongWord;
+Begin
+  Result := '';
+  Buffer[0] := #0;
+  Size := SizeOf(Buffer);
+  Index := 0;
+  If HttpQueryInfoA(Request, Which, @Buffer[0], Size, Index) Then
+    SetString(Result, PAnsiChar(@Buffer[0]), Size);
+End;
+
+Procedure ReceiveBody(Request: HINTERNET; Target: TStream);
+Var
+  Buffer: Array[0..16383] Of Byte;
+  Count: LongWord;
+Begin
+  Repeat
+    Count := 0;
+    If Not InternetReadFile(Request, @Buffer[0], SizeOf(Buffer), Count) Then
+      RaiseNetworkError;
+    If Count > 0 Then
+      Target.WriteBuffer(Buffer[0], Count);
+  Until Count = 0;
+End;
+
+Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
+Const
+  AgentName = 'Mozilla/5.0 (compatible; WinINet)';
+  MaximumRedirects = 10;
+Var
+  Session, Request: HINTERNET;
+  Address, NextAddress: String;
+  Redirects, Status: Integer;
+  Setting: LongWord;
+Begin
+  If Not IsHttpsAddress(WebAddress) Then
+    Raise ESpeechInstall.Create('Only HTTPS addresses can be downloaded.');
+  Address := WebAddress;
+  Session := InternetOpenA(AgentName, INTERNET_OPEN_TYPE_PRECONFIG, Nil, Nil, 0);
+  If Not Assigned(Session) Then
+    RaiseNetworkError;
+  Try
+    Setting := ConnectTimeoutMs;
+    InternetSetOptionA(Session, INTERNET_OPTION_CONNECT_TIMEOUT, @Setting, SizeOf(Setting));
+    Setting := ReadTimeoutMs;
+    InternetSetOptionA(Session, INTERNET_OPTION_RECEIVE_TIMEOUT, @Setting, SizeOf(Setting));
+    { Redirects are followed here, so that each one is checked. }
+    For Redirects := 0 To MaximumRedirects Do
+      Begin
+        Request := InternetOpenUrlA(Session, PAnsiChar(Address), Nil, 0, INTERNET_FLAG_SECURE Or INTERNET_FLAG_RELOAD Or
+          INTERNET_FLAG_NO_CACHE_WRITE Or INTERNET_FLAG_NO_COOKIES Or INTERNET_FLAG_NO_UI Or INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
+        If Not Assigned(Request) Then
+          RaiseNetworkError;
+        Try
+          Status := StrToIntDef(ResponseHeader(Request, HTTP_QUERY_STATUS_CODE), 0);
+          Case Status Of
+            200:
+              Begin
+                ReceiveBody(Request, Target);
+                Exit;
+              End;
+            301, 302, 303, 307, 308:
+              If Not ResolveSpeechRedirect(Address, ResponseHeader(Request, HTTP_QUERY_LOCATION), NextAddress) Then
+                Raise ESpeechInstall.Create(RedirectRefused);
+          Else
+            Raise Exception.Create('the server answered with status ' + IntToStr(Status) + '.');
+          End;
+        Finally
+          InternetCloseHandle(Request);
+        End;
+        Address := NextAddress;
+      End;
+    Raise Exception.Create('the server redirected it too many times.');
+  Finally
+    InternetCloseHandle(Session);
+  End;
+End;
+{$ELSE}
+Type
+  TSpeechHttpClient = Class(TFPHTTPClient)
+  Private
+    Procedure CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
+  End;
+
 Procedure TSpeechHttpClient.CheckRedirect(Sender: TObject; Const SourceAddress: String; Var Destination: String);
 Var
   Resolved: String;
 Begin
   If Not ResolveSpeechRedirect(SourceAddress, Destination, Resolved) Then
-    Raise ESpeechInstall.Create('The download was stopped, because the server sent it on to an address that is not HTTPS.');
+    Raise ESpeechInstall.Create(RedirectRefused);
   Destination := Resolved;
 End;
 
@@ -188,6 +316,7 @@ Begin
     Client.Free;
   End;
 End;
+{$ENDIF}
 
 Procedure TDownloadFile.Restart;
 Begin
@@ -279,6 +408,20 @@ Begin
   RemoveDir(Folder);
 End;
 
+Function MoveEntry(Const Source, Target: String): Boolean;
+Var
+  Attempt: Integer;
+Begin
+  Result := RenameFile(Source, Target);
+  For Attempt := 2 To MoveAttempts Do
+    Begin
+      If Result Or PathEntryExists(Target) Then
+        Exit;
+      Sleep(MoveRetryMs);
+      Result := RenameFile(Source, Target);
+    End;
+End;
+
 Constructor TSpeechInstaller.Create(Const SpeechFolder: String; Const NewDownloads: TSpeechDownloadArray);
 Begin
   InitCriticalSection(StatusLock);
@@ -362,14 +505,14 @@ Begin
 End;
 
 { Where a part is put together. All rows of one part give the same path. }
-Function TSpeechInstaller.StagedPath(Index: Integer): String;
+Function TSpeechInstaller.StagedPath(Const InstalledName: String): String;
 Begin
-  Result := TemporaryFolder + 'parts' + PathDelim + InstalledSpeechName(Downloads[Index]);
+  Result := TemporaryFolder + 'parts' + PathDelim + InstalledName;
 End;
 
-Function TSpeechInstaller.InstalledPath(Index: Integer): String;
+Function TSpeechInstaller.InstalledPath(Const InstalledName: String): String;
 Begin
-  Result := Folder + InstalledSpeechName(Downloads[Index]);
+  Result := Folder + InstalledName;
 End;
 
 Function TSpeechInstaller.IsFirstOfPart(Index: Integer): Boolean;
@@ -378,7 +521,7 @@ Var
 Begin
   Result := True;
   For Earlier := 0 To Index - 1 Do
-    If InstalledPath(Earlier) = InstalledPath(Index) Then
+    If InstalledSpeechName(Downloads[Earlier]) = InstalledSpeechName(Downloads[Index]) Then
       Exit(False);
 End;
 
@@ -456,11 +599,20 @@ End;
 { Unpacks one download and puts it where its part is put together. }
 Procedure TSpeechInstaller.Unpack(Index: Integer);
 Var
-  OutputFolder, Unpacked, Staged: String;
+  OutputFolder, Unpacked, Staged, Companion: String;
+
+  Procedure Stage(Const Source, Target: String);
+  Begin
+    If Not PathEntryExists(Source) Then
+      Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
+    If Not ForceDirectories(ExtractFileDir(Target)) Or Not MoveEntry(Source, Target) Then
+      Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
+  End;
+
 Begin
   OutputFolder := TemporaryFolder + IntToStr(Index);
   Unpacked := OutputFolder + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
-  Staged := StagedPath(Index);
+  Staged := StagedPath(InstalledSpeechName(Downloads[Index]));
   If Not ForceDirectories(OutputFolder) Then
     Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
   Case Downloads[Index].Packing Of
@@ -471,8 +623,9 @@ Begin
     If Downloads[Index].KeepPath <> '' Then
       Staged := Staged + PathDelim + Downloads[Index].KeepPath;
   End;
-  If Not ForceDirectories(ExtractFileDir(Staged)) Or Not RenameFile(Unpacked, Staged) Then
-    Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
+  Stage(Unpacked, Staged);
+  For Companion In Downloads[Index].Companions Do
+    Stage(OutputFolder + PathDelim + SetDirSeparators(Companion), StagedPath(ExtractFileName(SetDirSeparators(Companion))));
 End;
 
 Procedure TSpeechInstaller.Expand(Const PackedName, TarName: String);
@@ -610,6 +763,7 @@ Begin
         If KeepsEntry(Downloads[Index], Entry.ArchiveFileName) Then
           Names.Add(Entry.ArchiveFileName);
       End;
+    { No names would mean every file. }
     If Names.Count = 0 Then
       Raise ESpeechInstall.Create('The archive of ' + CurrentTitle + ' does not have the expected files.');
     Archive.UnZipFiles(Names);
@@ -628,34 +782,39 @@ End;
 
 Procedure TSpeechInstaller.MoveIntoPlace;
 Var
-  Index, HandledCount: Integer;
+  Moved: TStringList; { the installed names, in the order of moving }
+  Index: Integer;
+  InstalledName: String;
 Begin
-  HandledCount := 0;
+  Moved := TStringList.Create;
   Try
-    For Index := 0 To High(Downloads) Do
-      Begin
+    Try
+      For Index := 0 To High(Downloads) Do
         If IsFirstOfPart(Index) Then
-          Begin
-            { Someone may have installed it by hand meanwhile. A rename would replace a file. }
-            If PathEntryExists(InstalledPath(Index)) Then
-              Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
-            If Not RenameFile(StagedPath(Index), InstalledPath(Index)) Then
-              Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(Index) + '.');
-          End;
-        Inc(HandledCount);
-      End;
-  Except
-    { The parts moved so far go back, to be deleted with the temporary folder. }
-    For Index := HandledCount - 1 DownTo 0 Do
-      If IsFirstOfPart(Index) Then
-        RenameFile(InstalledPath(Index), StagedPath(Index));
-    Raise;
+          For InstalledName In InstalledNames(Downloads[Index]) Do
+            Begin
+              { Someone may have installed it by hand meanwhile. A rename would replace a file. }
+              If PathEntryExists(InstalledPath(InstalledName)) Then
+                Raise ESpeechInstall.Create(Downloads[Index].Title + ' was not installed, because the speech folder has changed. Try again.');
+              If Not MoveEntry(StagedPath(InstalledName), InstalledPath(InstalledName)) Then
+                Raise ESpeechInstall.Create(Downloads[Index].Title + ' could not be moved to ' + InstalledPath(InstalledName) + '.');
+              Moved.Add(InstalledName);
+            End;
+    Except
+      { What was moved so far goes back, to be deleted with the temporary folder. }
+      For Index := Moved.Count - 1 DownTo 0 Do
+        MoveEntry(InstalledPath(Moved[Index]), StagedPath(Moved[Index]));
+      Raise;
+    End;
+  Finally
+    Moved.Free;
   End;
 End;
 
 Procedure TSpeechInstaller.Install;
 Var
   Index: Integer;
+  InstalledName: String;
   MadeFolder: Boolean;
   Guid: TGuid;
 Begin
@@ -666,8 +825,10 @@ Begin
   If Length(Downloads) = 0 Then
     Exit;
   For Index := 0 To High(Downloads) Do
-    If PathEntryExists(InstalledPath(Index)) Then
-      Raise ESpeechInstall.Create(InstalledPath(Index) + ' is there, but it is not complete. Remove or rename it, then try again.');
+    For InstalledName In InstalledNames(Downloads[Index]) Do
+      If PathEntryExists(InstalledPath(InstalledName)) Then
+        Raise ESpeechInstall.Create(InstalledPath(InstalledName) + ' is already there, but ' + Downloads[Index].Title +
+          ' is not complete. Remove or rename it, then try again.');
   CreateGUID(Guid);
   TemporaryFolder := Folder + '.installing-' + GUIDToString(Guid) + PathDelim;
   MadeFolder := Not DirectoryExists(Folder);

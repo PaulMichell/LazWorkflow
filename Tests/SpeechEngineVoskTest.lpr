@@ -1,7 +1,8 @@
 Program SpeechEngineVoskTest;
 
 { Vosk engine checks with a fake library, then with the installed one if there is one. Opens no microphone.
-  LAZ_TEST_SPEECH_FOLDER names the folder with the library and model. The default is .lazarus/speech in the home folder.
+  The first argument or LAZ_TEST_SPEECH_FOLDER names the folder with the library and model. The default is .lazarus/speech in the
+  home folder.
   (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -570,6 +571,67 @@ Begin
       End;
 End;
 
+Procedure CopyFolder(Const Source, Target: String);
+Var
+  Search: TSearchRec;
+  Input, Output: TFileStream;
+Begin
+  ForceDirectories(Target);
+  If FindFirst(Source + PathDelim + AllFilesMask, faAnyFile, Search) <> 0 Then
+    Exit;
+  Repeat
+    If (Search.Name = '.') Or (Search.Name = '..') Then
+      Continue;
+    If (Search.Attr And faDirectory) <> 0 Then
+      CopyFolder(Source + PathDelim + Search.Name, Target + PathDelim + Search.Name)
+    Else
+      Begin
+        Input := TFileStream.Create(Source + PathDelim + Search.Name, fmOpenRead Or fmShareDenyWrite);
+        Output := TFileStream.Create(Target + PathDelim + Search.Name, fmCreate);
+        Try
+          Output.CopyFrom(Input, 0);
+        Finally
+          Output.Free;
+          Input.Free;
+        End;
+      End;
+  Until FindNext(Search) <> 0;
+  FindClose(Search);
+End;
+
+{ Vosk takes a path as bytes, and on Windows not every letter has one. }
+Procedure TestModelPaths(Options: TSpeechEngineOptions; Const RealModel: String);
+Const
+  AccentedName = 'my mod'#$C3#$A8'le';
+  ForeignName = #$D0#$BC#$D0#$BE#$D0#$B4#$D0#$B5#$D0#$BB#$D1#$8C' '#$E6#$A8#$A1; { Russian and Chinese }
+
+  Function LoadsFrom(Const FolderName: String; Out Reason: String): Boolean;
+  Var
+    Engine: TSpeechEngineVosk;
+  Begin
+    Options.ModelFolder := Scratch + FolderName;
+    CopyFolder(RealModel, Options.ModelFolder);
+    Engine := TSpeechEngineVosk.Create(Options);
+    Try
+      Result := Engine.Load;
+      Reason := Engine.LastError;
+    Finally
+      Engine.Free;
+    End;
+    RemoveFolder(Options.ModelFolder + PathDelim);
+  End;
+
+Var
+  Reason: String;
+Begin
+  Check('a model loads from a path with a space and an accent', LoadsFrom(AccentedName, Reason));
+  If Reason <> '' Then
+    WriteLn('     got ', Reason);
+  Check('one with foreign letters loads, or the reason says why', LoadsFrom(ForeignName, Reason) Or
+    (Pos('because of the letters in that path', Reason) > 0));
+  WriteLn('     foreign letters: ', BoolToStr(Reason = '', 'loaded', Reason));
+End;
+
 Procedure TestInstalledVosk;
 Var
   Wave: TBytes;
@@ -587,7 +649,9 @@ Begin
     (PLongWord(@Wave[24])^ = FixtureRate) And (PWord(@Wave[34])^ = 16) And (Copy(PAnsiChar(@Wave[36]), 1, 4) = 'data'));
 
   Options := EmptySpeechEngineOptions;
-  Options.SpeechFolder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
+  Options.SpeechFolder := ParamStr(1);
+  If Options.SpeechFolder = '' Then
+    Options.SpeechFolder := GetEnvironmentVariable('LAZ_TEST_SPEECH_FOLDER');
   If Options.SpeechFolder = '' Then
     Options.SpeechFolder := GetUserDir + SetDirSeparators('.lazarus/speech');
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
@@ -605,6 +669,7 @@ Begin
 
   WriteLn('     using ', Loaded.FileName, ' and ', Found);
   Check('the installed Vosk is available', TSpeechEngineVosk.CheckAvailable(Options, Reason));
+  TestModelPaths(Options, Found);
   Recorder := TRecorder.Create;
   Engine := TSpeechEngineVosk.Create(Options);
   Try
@@ -634,6 +699,11 @@ Begin
 End;
 
 Begin
+  {$IFDEF WINDOWS}
+  { As in the IDE, where the LCL does this. }
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  {$ENDIF}
   Failures := 0;
   Scratch := IncludeTrailingPathDelimiter(GetTempFileName(GetTempDir, 'vosk'));
   ForceDirectories(Scratch);

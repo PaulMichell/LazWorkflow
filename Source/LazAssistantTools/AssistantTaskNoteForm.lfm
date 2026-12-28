@@ -17,25 +17,26 @@ object AssistantTaskNoteForm: TAssistantTaskNoteForm
   OnKeyDown = FormKeyDown
   OnShow = FormShow
   object NoteMemo: TMemo
-    Left = 0
-    Height = 324
-    Top = 0
-    Width = 520
+    Left = 8
+    Height = 300
+    Top = 8
+    Width = 504
     Align = alClient
     BorderSpacing.Left = 8
     BorderSpacing.Top = 8
     BorderSpacing.Right = 8
-    BorderSpacing.Bottom = 4
+    BorderSpacing.Bottom = 0
     ScrollBars = ssAutoVertical
     TabOrder = 0
     WantReturns = True
   end
   object ButtonPanel: TButtonPanel
-    Left = 0
+    Left = 8
     Height = 36
-    Top = 324
-    Width = 520
+    Top = 316
+    Width = 504
     Align = alBottom
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

@@ -33,10 +33,11 @@ object GitIgnoreForm: TGitIgnoreForm
     TabOrder = 0
   end
   object ButtonPanel: TButtonPanel
-    Left = 6
+    Left = 8
     Height = 37
-    Top = 377
-    Width = 548
+    Top = 375
+    Width = 544
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

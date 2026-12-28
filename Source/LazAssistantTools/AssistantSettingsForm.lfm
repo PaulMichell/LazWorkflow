@@ -2395,11 +2395,12 @@ object AssistantSettingsForm: TAssistantSettingsForm
     end
   end
   object ButtonPanel: TButtonPanel
-    Left = 6
+    Left = 8
     Height = 34
-    Top = 820
-    Width = 968
+    Top = 818
+    Width = 964
     Align = alBottom
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

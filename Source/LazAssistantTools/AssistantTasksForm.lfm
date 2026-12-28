@@ -23,7 +23,9 @@ object AssistantTasksForm: TAssistantTasksForm
     Width = 780
     Align = alBottom
     BevelOuter = bvNone
+    ChildSizing.EnlargeVertical = crsHomogenousChildResize
     ChildSizing.LeftRightSpacing = 8
+    ChildSizing.ShrinkVertical = crsHomogenousChildResize
     ChildSizing.TopBottomSpacing = 8
     ChildSizing.HorizontalSpacing = 4
     ChildSizing.Layout = cclLeftToRightThenTopToBottom
@@ -116,12 +118,12 @@ object AssistantTasksForm: TAssistantTasksForm
     TabOrder = 0
     object ListPanel: TPanel
       Left = 8
-      Height = 460
+      Height = 468
       Top = 8
       Width = 240
       Anchors = [akTop, akLeft, akBottom]
       BevelOuter = bvNone
-      ClientHeight = 460
+      ClientHeight = 468
       ClientWidth = 240
       TabOrder = 0
       object ShowHiddenCheck: TCheckBox
@@ -135,7 +137,7 @@ object AssistantTasksForm: TAssistantTasksForm
       end
       object TaskList: TListBox
         Left = 0
-        Height = 432
+        Height = 440
         Top = 28
         Width = 240
         Anchors = [akTop, akLeft, akRight, akBottom]
@@ -147,49 +149,51 @@ object AssistantTasksForm: TAssistantTasksForm
       end
     end
     object MoveStrip: TPanel
-      Left = 252
-      Height = 460
-      Top = 8
-      Width = 76
+      Left = 248
+      Height = 440
+      Top = 36
+      Width = 88
       Anchors = [akTop, akLeft, akBottom]
       BevelOuter = bvNone
-      ChildSizing.LeftRightSpacing = 4
-      ChildSizing.TopBottomSpacing = 4
+      ChildSizing.EnlargeHorizontal = crsHomogenousChildResize
+      ChildSizing.LeftRightSpacing = 8
       ChildSizing.VerticalSpacing = 4
       ChildSizing.Layout = cclTopToBottomThenLeftToRight
-      ChildSizing.ControlsPerLine = 1
-      ClientHeight = 460
-      ClientWidth = 76
+      ChildSizing.ControlsPerLine = 2
+      ClientHeight = 440
+      ClientWidth = 88
       TabOrder = 1
       object UpButton: TButton
-        Left = 4
+        Left = 8
         Height = 28
-        Top = 4
-        Width = 64
+        Top = 0
+        Width = 72
         Action = MoveUpAction
         Align = alNone
         AutoSize = True
+        Constraints.MinHeight = 28
         TabOrder = 0
       end
       object DownButton: TButton
-        Left = 4
+        Left = 8
         Height = 28
-        Top = 36
-        Width = 64
+        Top = 32
+        Width = 72
         Action = MoveDownAction
         Align = alNone
         AutoSize = True
+        Constraints.MinHeight = 28
         TabOrder = 1
       end
     end
     object PreviewPanel: TPanel
       Left = 336
-      Height = 460
+      Height = 468
       Top = 8
       Width = 436
       Anchors = [akTop, akLeft, akRight, akBottom]
       BevelOuter = bvNone
-      ClientHeight = 460
+      ClientHeight = 468
       ClientWidth = 436
       TabOrder = 2
       object TitleValue: TLabel
@@ -231,11 +235,11 @@ object AssistantTasksForm: TAssistantTasksForm
         Top = 108
         Width = 436
         Anchors = [akTop, akLeft, akRight]
-        Caption = 'Prompt'
+        Caption = 'Prompt:'
       end
       object PromptMemo: TMemo
         Left = 0
-        Height = 344
+        Height = 338
         Top = 130
         Width = 436
         Anchors = [akTop, akLeft, akRight, akBottom]

@@ -1,44 +1,44 @@
 object GitCloneForm: TGitCloneForm
   Left = 300
-  Height = 180
+  Height = 164
   Top = 200
   Width = 560
   BorderStyle = bsDialog
   Caption = 'Clone Repository'
-  ClientHeight = 180
+  ClientHeight = 164
   ClientWidth = 560
   OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
   Position = poScreenCenter
   LCLVersion = '3.0'
   object UrlLabel: TLabel
-    Left = 16
+    Left = 8
     Height = 17
-    Top = 16
+    Top = 8
     Width = 78
     Caption = 'Remote URL:'
     ParentColor = False
   end
   object UrlEdit: TEdit
-    Left = 16
+    Left = 8
     Height = 28
-    Top = 36
-    Width = 520
+    Top = 28
+    Width = 544
     TabOrder = 0
   end
   object FolderLabel: TLabel
-    Left = 16
+    Left = 8
     Height = 17
-    Top = 76
+    Top = 68
     Width = 82
     Caption = 'Target folder:'
     ParentColor = False
   end
   object FolderEdit: TDirectoryEdit
-    Left = 16
+    Left = 8
     Height = 28
-    Top = 96
-    Width = 520
+    Top = 88
+    Width = 544
     ShowHidden = False
     ButtonWidth = 23
     DialogTitle = 'Select target folder for the clone'
@@ -47,10 +47,11 @@ object GitCloneForm: TGitCloneForm
     TabOrder = 1
   end
   object ButtonPanel: TButtonPanel
-    Left = 6
+    Left = 8
     Height = 34
-    Top = 140
-    Width = 548
+    Top = 122
+    Width = 544
+    BorderSpacing.Around = 8
     OKButton.Name = 'OKButton'
     OKButton.DefaultCaption = True
     HelpButton.Name = 'HelpButton'

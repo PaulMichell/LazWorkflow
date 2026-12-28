@@ -9,43 +9,52 @@ object GitDiffView: TGitDiffView
   DesignLeft = 300
   DesignTop = 200
   object TitleLabel: TLabel
-    Left = 6
+    Left = 4
     Height = 17
     Top = 4
-    Width = 628
+    Width = 632
     Align = alTop
-    BorderSpacing.Left = 6
+    BorderSpacing.Left = 4
+    BorderSpacing.Right = 4
     BorderSpacing.Top = 4
-    BorderSpacing.Bottom = 2
+    BorderSpacing.Bottom = 0
     Caption = 'Diff'
     ParentColor = False
   end
   object ToolBar: TPanel
     Left = 0
-    Height = 32
-    Top = 23
+    Height = 36
+    Top = 21
     Width = 640
     Align = alTop
     BevelOuter = bvNone
-    ClientHeight = 32
+    ChildSizing.ControlsPerLine = 2
+    ChildSizing.EnlargeVertical = crsHomogenousChildResize
+    ChildSizing.HorizontalSpacing = 4
+    ChildSizing.Layout = cclLeftToRightThenTopToBottom
+    ChildSizing.LeftRightSpacing = 4
+    ChildSizing.ShrinkVertical = crsHomogenousChildResize
+    ChildSizing.TopBottomSpacing = 4
+    ChildSizing.VerticalSpacing = 4
+    ClientHeight = 36
     ClientWidth = 640
     TabOrder = 0
     object StageSelectionButton: TButton
-      Left = 6
-      Height = 26
-      Top = 2
+      Left = 4
+      Height = 28
+      Top = 4
       Width = 130
-      Caption = 'Stage selection'
+      Caption = 'Stage Selection'
       Enabled = False
       OnClick = StageSelectionButtonClick
       TabOrder = 0
     end
     object UnstageSelectionButton: TButton
-      Left = 142
-      Height = 26
-      Top = 2
+      Left = 138
+      Height = 28
+      Top = 4
       Width = 140
-      Caption = 'Unstage selection'
+      Caption = 'Unstage Selection'
       Enabled = False
       OnClick = UnstageSelectionButtonClick
       TabOrder = 1
@@ -53,8 +62,8 @@ object GitDiffView: TGitDiffView
   end
   object TreePanel: TPanel
     Left = 0
-    Height = 265
-    Top = 55
+    Height = 263
+    Top = 57
     Width = 220
     Align = alLeft
     BevelOuter = bvNone
@@ -91,16 +100,16 @@ object GitDiffView: TGitDiffView
   end
   object Splitter: TSplitter
     Left = 220
-    Height = 265
-    Top = 55
+    Height = 263
+    Top = 57
     Width = 5
     Align = alLeft
     ResizeAnchor = akLeft
   end
   object EditPanel: TPanel
     Left = 225
-    Height = 265
-    Top = 55
+    Height = 263
+    Top = 57
     Width = 415
     Align = alClient
     BevelOuter = bvNone

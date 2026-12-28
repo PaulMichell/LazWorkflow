@@ -10,10 +10,10 @@ Unit SpeechDownloads;
 Interface
 
 Uses
-  SpeechEngine;
+  SysUtils, SpeechEngine;
 
 Type
-  TSpeechPartKind = (sptLibrary, sptModel);
+  TSpeechPartKind = (sptLibrary, sptCapture, sptModel); { sptCapture is PortAudio, which every engine but the native ones needs }
   TSpeechPacking = (sapZip, sapTarGz, sapFile); { sapFile is one plain file }
 
   { One file on a server. Rows with the same installed name are one part, which is installed as a whole. }
@@ -36,6 +36,8 @@ Type
     { Which files of that folder to keep, as masks separated by spaces. Empty keeps them all. The first one is a plain name, and
       the part counts as installed when that file is there. }
     KeepNames: String;
+    { More files in the archive, which the part needs beside it in the speech folder. }
+    Companions: TStringArray;
   End;
   TSpeechDownloadArray = Array Of TSpeechDownload;
 
@@ -53,7 +55,7 @@ Function MissingSpeechDownloads(Const SpeechFolder: String; Const Downloads: TSp
 Implementation
 
 Uses
-  SysUtils, SafeFileAccess, SpeechEngineVosk;
+  SafeFileAccess, SpeechEngineVosk;
 
 Const
   WhisperModels = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/';
@@ -67,117 +69,139 @@ Const
   { Every file was downloaded and tried on 24 to 26 December 2026. PyPI, GitHub and Hugging Face publish the SHA-256 values of their
     files. For Vosk and each tokens.txt nobody does, so we computed them. Those show that a user gets the same file as we did, not
     that the publisher vouches for it. The models are fixed to one commit. The first model of each kind is the one suggested. }
-  DownloadTable: Array[0..20] Of TSpeechDownload = (
+  DownloadTable: Array[0..23] Of TSpeechDownload = (
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
       Title: 'Vosk 0.3.45'; Choice: ''; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
       Size: 7185065; SHA256: 'bbdc8ed85c43979f6443142889770ea95cbfbc56cffb5c5dcd73afa875c5fbb2';
-      KeepPath: 'vosk-linux-x86_64-0.3.45/libvosk.so'; KeepNames: ''),
+      KeepPath: 'vosk-linux-x86_64-0.3.45/libvosk.so'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptModel; Packing: sapZip;
       Title: 'Vosk small US English model'; Choice: 'Small US English'; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
       Size: 41205931; SHA256: '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498';
-      KeepPath: 'vosk-model-small-en-us-0.15/'; KeepNames: ''),
+      KeepPath: 'vosk-model-small-en-us-0.15/'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptModel; Packing: sapZip;
       Title: 'Vosk larger US English model'; Choice: 'Larger US English, more accurate'; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip';
       Size: 130557655; SHA256: 'd9838b4aaa82a75c4a17f5aca300eaca129aaab2a7cbf951bafbb500eb9c4334';
-      KeepPath: 'vosk-model-en-us-0.22-lgraph/'; KeepNames: ''),
+      KeepPath: 'vosk-model-en-us-0.22-lgraph/'; KeepNames: ''; Companions: Nil),
 
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptLibrary; Packing: sapZip;
       Title: 'sherpa-onnx 2.0.4'; Choice: ''; Licence: 'Apache 2.0, with ONNX Runtime: MIT'; InstallName: 'sherpa-onnx';
       WebAddress: 'https://files.pythonhosted.org/packages/eb/49/72fc824414b42d3f0729f9b6ed7f43c1c506b085b0f927f6217ebcbe6c02/' +
         'sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl';
       Size: 11797675; SHA256: '085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698';
-      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.so libonnxruntime.so'),
+      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.so libonnxruntime.so'; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet Ultra model'; Choice: 'Parakeet Ultra, 25 languages, recommended'; Licence: 'CC BY 4.0'; InstallName: ParakeetUltraName;
       WebAddress: ParakeetUltra + 'encoder.int8.onnx';
       Size: 653312951; SHA256: '11c856ea0e80397aeff33bdb14ff80e7adf67d331da1797626a9c57b16aa1250';
-      KeepPath: 'encoder.int8.onnx'; KeepNames: ''),
+      KeepPath: 'encoder.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet Ultra model'; Choice: 'Parakeet Ultra, 25 languages, recommended'; Licence: 'CC BY 4.0'; InstallName: ParakeetUltraName;
       WebAddress: ParakeetUltra + 'decoder.int8.onnx';
       Size: 11845274; SHA256: '1fab98fe6c12aded87d2da66272cc9e148d0a0044ce3850a12fe56302ec4a922';
-      KeepPath: 'decoder.int8.onnx'; KeepNames: ''),
+      KeepPath: 'decoder.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet Ultra model'; Choice: 'Parakeet Ultra, 25 languages, recommended'; Licence: 'CC BY 4.0'; InstallName: ParakeetUltraName;
       WebAddress: ParakeetUltra + 'joiner.int8.onnx';
       Size: 6355277; SHA256: '8a71aaccfdba3d451775507a889afd2257d2e754463fd81095a8c8f290f924c2';
-      KeepPath: 'joiner.int8.onnx'; KeepNames: ''),
+      KeepPath: 'joiner.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet Ultra model'; Choice: 'Parakeet Ultra, 25 languages, recommended'; Licence: 'CC BY 4.0'; InstallName: ParakeetUltraName;
       WebAddress: ParakeetUltra + 'tokens.txt';
       Size: 93939; SHA256: 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d';
-      KeepPath: 'tokens.txt'; KeepNames: ''),
+      KeepPath: 'tokens.txt'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet v2 model'; Choice: 'Parakeet v2, English only'; Licence: 'CC BY 4.0'; InstallName: ParakeetEnglishName;
       WebAddress: ParakeetEnglish + 'encoder.int8.onnx';
       Size: 652282309; SHA256: '928beda4b0aeebed5f577a60d7047a798228073fc3d32782ed3e7526f5760353';
-      KeepPath: 'encoder.int8.onnx'; KeepNames: ''),
+      KeepPath: 'encoder.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet v2 model'; Choice: 'Parakeet v2, English only'; Licence: 'CC BY 4.0'; InstallName: ParakeetEnglishName;
       WebAddress: ParakeetEnglish + 'decoder.int8.onnx';
       Size: 7257753; SHA256: '4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41';
-      KeepPath: 'decoder.int8.onnx'; KeepNames: ''),
+      KeepPath: 'decoder.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet v2 model'; Choice: 'Parakeet v2, English only'; Licence: 'CC BY 4.0'; InstallName: ParakeetEnglishName;
       WebAddress: ParakeetEnglish + 'joiner.int8.onnx';
       Size: 1739080; SHA256: '77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428';
-      KeepPath: 'joiner.int8.onnx'; KeepNames: ''),
+      KeepPath: 'joiner.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Parakeet v2 model'; Choice: 'Parakeet v2, English only'; Licence: 'CC BY 4.0'; InstallName: ParakeetEnglishName;
       WebAddress: ParakeetEnglish + 'tokens.txt';
       Size: 9384; SHA256: 'ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d';
-      KeepPath: 'tokens.txt'; KeepNames: ''),
+      KeepPath: 'tokens.txt'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Moonshine base model'; Choice: 'Moonshine base, English only, smaller'; Licence: 'MIT'; InstallName: MoonshineName;
       WebAddress: Moonshine + 'preprocess.onnx';
       Size: 14077290; SHA256: 'ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2';
-      KeepPath: 'preprocess.onnx'; KeepNames: ''),
+      KeepPath: 'preprocess.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Moonshine base model'; Choice: 'Moonshine base, English only, smaller'; Licence: 'MIT'; InstallName: MoonshineName;
       WebAddress: Moonshine + 'encode.int8.onnx';
       Size: 50311494; SHA256: '7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2';
-      KeepPath: 'encode.int8.onnx'; KeepNames: ''),
+      KeepPath: 'encode.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Moonshine base model'; Choice: 'Moonshine base, English only, smaller'; Licence: 'MIT'; InstallName: MoonshineName;
       WebAddress: Moonshine + 'uncached_decode.int8.onnx';
       Size: 122120451; SHA256: 'c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987';
-      KeepPath: 'uncached_decode.int8.onnx'; KeepNames: ''),
+      KeepPath: 'uncached_decode.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Moonshine base model'; Choice: 'Moonshine base, English only, smaller'; Licence: 'MIT'; InstallName: MoonshineName;
       WebAddress: Moonshine + 'cached_decode.int8.onnx';
       Size: 99983837; SHA256: '2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03';
-      KeepPath: 'cached_decode.int8.onnx'; KeepNames: ''),
+      KeepPath: 'cached_decode.int8.onnx'; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptModel; Packing: sapFile;
       Title: 'Moonshine base model'; Choice: 'Moonshine base, English only, smaller'; Licence: 'MIT'; InstallName: MoonshineName;
       WebAddress: Moonshine + 'tokens.txt';
       Size: 436688; SHA256: '1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea';
-      KeepPath: 'tokens.txt'; KeepNames: ''),
+      KeepPath: 'tokens.txt'; KeepNames: ''; Companions: Nil),
 
     { The release b5907 holds the binaries of version 1.9.6. }
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoWhisper; Kind: sptLibrary; Packing: sapTarGz;
       Title: 'whisper.cpp 1.9.6'; Choice: ''; Licence: 'MIT'; InstallName: 'whisper.cpp';
       WebAddress: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz';
       Size: 10413708; SHA256: 'a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd';
-      KeepPath: 'whisper-bin-ubuntu-x64/'; KeepNames: 'libwhisper.so.1 libggml.so.1 libggml-base.so.1 libggml-cpu-*.so LICENSE'),
+      KeepPath: 'whisper-bin-ubuntu-x64/'; KeepNames: 'libwhisper.so.1 libggml.so.1 libggml-base.so.1 libggml-cpu-*.so LICENSE';
+      Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoWhisper; Kind: sptModel; Packing: sapFile;
       Title: 'Whisper small English model'; Choice: 'Small English, recommended'; Licence: 'MIT'; InstallName: 'ggml-small.en-q5_1.bin';
       WebAddress: WhisperModels + 'ggml-small.en-q5_1.bin';
       Size: 190098681; SHA256: 'bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30';
-      KeepPath: ''; KeepNames: ''),
+      KeepPath: ''; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoWhisper; Kind: sptModel; Packing: sapFile;
       Title: 'Whisper base English model'; Choice: 'Base English, the fastest'; Licence: 'MIT'; InstallName: 'ggml-base.en-q5_1.bin';
       WebAddress: WhisperModels + 'ggml-base.en-q5_1.bin';
       Size: 59721011; SHA256: '4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f';
-      KeepPath: ''; KeepNames: ''),
+      KeepPath: ''; KeepNames: ''; Companions: Nil),
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoWhisper; Kind: sptModel; Packing: sapFile;
       Title: 'Whisper large turbo model'; Choice: 'Large turbo, 99 languages, slow'; Licence: 'MIT';
       InstallName: 'ggml-large-v3-turbo-q5_0.bin';
       WebAddress: WhisperModels + 'ggml-large-v3-turbo-q5_0.bin';
       Size: 574041195; SHA256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2';
-      KeepPath: ''; KeepNames: ''));
+      KeepPath: ''; KeepNames: ''; Companions: Nil),
+
+    { A Python package is a zip archive, and only the DLLs are kept. The sounddevice project builds this PortAudio without ASIO, and it
+      needs no other files. }
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
+      Title: 'Vosk 0.3.45'; Choice: ''; Licence: 'Apache 2.0, with GCC runtime libraries (GPL with the runtime exception)'; InstallName: '';
+      WebAddress: 'https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/' +
+        'vosk-0.3.45-py3-none-win_amd64.whl';
+      Size: 13997596; SHA256: '6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac';
+      KeepPath: 'vosk/libvosk.dll'; KeepNames: '';
+      Companions: ('vosk/libgcc_s_seh-1.dll', 'vosk/libstdc++-6.dll', 'vosk/libwinpthread-1.dll')),
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptCapture; Packing: sapZip;
+      Title: 'PortAudio 19.7.0'; Choice: ''; Licence: 'MIT'; InstallName: '';
+      WebAddress: 'https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/' +
+        'sounddevice-0.5.6-py3-none-win_amd64.whl';
+      Size: 1009630; SHA256: '7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4';
+      KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio64bit.dll'; KeepNames: ''; Companions: Nil),
+    (TargetSystem: 'Win64'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptModel; Packing: sapZip;
+      Title: 'Vosk small US English model'; Choice: 'Small US English'; Licence: 'Apache 2.0'; InstallName: '';
+      WebAddress: 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip';
+      Size: 41205931; SHA256: '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498';
+      KeepPath: 'vosk-model-small-en-us-0.15/'; KeepNames: ''; Companions: Nil));
 
 Function FindSpeechDownloads(Const TargetSystem, TargetProcessor: String; Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
 Var

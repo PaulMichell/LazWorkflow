@@ -1,6 +1,8 @@
 Unit SpeechSettingsFrame;
 
-{ Speech input settings frame (c) 2026 Michell Computing. }
+{ Speech input settings frame (c) 2026 Michell Computing.
+
+  Size note, 28 December 2026: just over the 1000 line preference. The fields, the check and the installation share one state. }
 
 {$IFDEF FPC}
   {$MODE ObjFPC}
@@ -79,7 +81,7 @@ Type
     Cancelling: Boolean;
     Downloads: TSpeechDownloadArray; { all that this platform has }
     NoDownloadsReason: String;
-    LibraryFound, CorrectorLibraryFound: Boolean; { by the last check, in any place }
+    LibraryFound, CorrectorLibraryFound, CaptureFound: Boolean; { by the last check, in any place }
     Procedure FillEngines;
     Procedure FillCorrectors;
     Procedure FillModels(Combo: TComboBox; Names: TStringList; Corrector: TSpeechCorrectorKind; Const SelectedName: String);
@@ -128,7 +130,7 @@ Implementation
 {$R *.lfm}
 
 Uses
-  Math, Dialogs, Clipbrd, SpeechEngineVosk, SpeechCorrection, SpeechDictation;
+  Math, Dialogs, Clipbrd, SpeechEngineVosk, SpeechCorrection, SpeechDictation, SpeechMemoController;
 
 Const
   { The combo item for a saved engine that this platform does not have. }
@@ -136,7 +138,8 @@ Const
 
   InstallCaption = 'Install…';
   DebianCaptureCommand = 'sudo apt install libportaudio2';
-  CaptureAdvice = 'PortAudio is missing. It records from the microphone, and the button above cannot install it. ';
+  CaptureAdvice = 'PortAudio is missing. It records from the microphone. ';
+  ManualCaptureAdvice = 'The button above cannot install it. ';
   VoskNote = 'With Vosk, the model decides the language, not the setting above. Vosk has no British English model. Its usual English ' +
     'models are for US English, so spellings may be American.';
   SherpaNote = 'sherpa-onnx finds the language by itself, so the setting above is not used. Parakeet Ultra knows 25 languages; the other ' +
@@ -153,7 +156,7 @@ Type
     Reason: String;
     LibraryFound: Boolean; { for Vosk only }
     HasCorrector, CorrectorLibraryFound: Boolean;
-    CaptureMissing: Boolean;
+    CaptureMissing, CaptureFound: Boolean; { an unusable library is neither }
     OnDone: TNotifyEvent; { read and cleared on the main thread only }
     Procedure Deliver;
     Function CheckFiles(EngineClass: TSpeechEngineClass): Boolean;
@@ -242,6 +245,7 @@ Begin
       { Loading PortAudio opens no device. }
       CaptureLibrary := SpeechLibraryRoutine(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder);
       CaptureMissing := CaptureLibrary.State = slsMissing;
+      CaptureFound := CaptureLibrary.State = slsLoaded;
     End;
   If LoadsModel Then
     Passed := LoadModels
@@ -268,6 +272,27 @@ Begin
       End;
   End;
   Queue(@Deliver);
+End;
+
+Function HasCapturePart(Const Parts: TSpeechDownloadArray): Boolean;
+Var
+  Part: TSpeechDownload;
+Begin
+  Result := False;
+  For Part In Parts Do
+    If Part.Kind = sptCapture Then
+      Result := True;
+End;
+
+{ Windows has the library of Vosk only. }
+Function HasLibraryPart(Const Parts: TSpeechDownloadArray; Corrector: TSpeechCorrectorKind): Boolean;
+Var
+  Part: TSpeechDownload;
+Begin
+  Result := False;
+  For Part In Parts Do
+    If (Part.Kind = sptLibrary) And (Part.Corrector = Corrector) Then
+      Result := True;
 End;
 
 Procedure FreeRetiredThreads(WaitForAll: Boolean);
@@ -405,11 +430,15 @@ Begin
   Checking := False;
   LibraryFound := Finished.LibraryFound;
   CorrectorLibraryFound := Finished.CorrectorLibraryFound;
+  CaptureFound := Finished.CaptureFound;
   TestAction.Enabled := True;
   EngineName := SpeechEngineDisplayName(Finished.Kind);
   If Finished.HasCorrector Then
     EngineName := EngineName + ' and ' + SpeechCorrectorDisplayName(Finished.Options.Corrector);
-  If Not Finished.Passed Then
+  { The button's hint has this reason too, but not every system shows the hint of a disabled button. }
+  If Not Finished.Passed And (Finished.Kind In [spkVosk, spkSherpa]) And (Length(Downloads) = 0) Then
+    StatusLabel.Caption := Trim(Finished.Reason + ' ' + NoDownloadsReason)
+  Else If Not Finished.Passed Then
     StatusLabel.Caption := Finished.Reason
   Else If Finished.LoadsModel Then
     StatusLabel.Caption := EngineName + ' loaded correctly.'
@@ -418,6 +447,8 @@ Begin
   Else
     StatusLabel.Caption := EngineName + ' was found. Choose Test to check that it loads.';
   ShowCaptureAdvice(Finished.CaptureMissing);
+  { Files may have been installed or removed by hand since the last check. }
+  RefreshDictationAvailability;
   UpdateInstall;
 End;
 
@@ -434,11 +465,15 @@ Procedure TSpeechSettingsFrame.ShowCaptureAdvice(CaptureMissing: Boolean);
 Var
   HasCommand: Boolean;
 Begin
+  { Nothing to explain when the Install button brings it. }
+  CaptureMissing := CaptureMissing And Not HasCapturePart(OfferedDownloads);
   HasCommand := CaptureMissing And IsDebianSystem;
   If HasCommand Then
-    CaptureAdviceLabel.Caption := CaptureAdvice + 'Run this command in a terminal, then choose Test:'
+    CaptureAdviceLabel.Caption := CaptureAdvice + ManualCaptureAdvice + 'Run this command in a terminal, then choose Test:'
+  Else If HasCapturePart(Downloads) Then
+    CaptureAdviceLabel.Caption := CaptureAdvice + 'Clear the PortAudio library field above, and the Install button can add it.'
   Else
-    CaptureAdviceLabel.Caption := CaptureAdvice + 'Install it with your system''s package manager, then choose Test.';
+    CaptureAdviceLabel.Caption := CaptureAdvice + ManualCaptureAdvice + 'Install it with your system''s package manager, then choose Test.';
   CaptureCommandEdit.Text := DebianCaptureCommand;
   CaptureAdviceLabel.Visible := CaptureMissing;
   CaptureCommandEdit.Visible := HasCommand;
@@ -697,7 +732,7 @@ Begin
   EngineLibraryLabel.Enabled := TakesSound;
   EngineLibraryEdit.Enabled := TakesSound And CanChoose;
   CaptureLibraryLabel.Enabled := TakesSound;
-  CaptureLibraryEdit.Enabled := TakesSound;
+  CaptureLibraryEdit.Enabled := TakesSound And CanChoose;
   ModelFolderLabel.Enabled := TakesSound;
   ModelFolderEdit.Enabled := TakesSound And CanChoose;
   ModelNoteLabel.Enabled := TakesSound;
@@ -715,7 +750,9 @@ Begin
     Exit;
   For Download In MissingSpeechDownloads(DefaultSpeechFolder, Downloads) Do
     Begin
-      If (Download.Corrector = ShownEngine) And (Download.Kind = sptLibrary) Then
+      If Download.Kind = sptCapture Then
+        IsWanted := Not CaptureFound And (Trim(CaptureLibraryEdit.Text) = '')
+      Else If (Download.Corrector = ShownEngine) And (Download.Kind = sptLibrary) Then
         IsWanted := Not LibraryFound And (Trim(EngineLibraryEdit.Text) = '')
       Else If Download.Corrector = ShownEngine Then
         IsWanted := (Trim(ModelFolderEdit.Text) = '') And (InstalledSpeechName(Download) = SelectedModel(ModelCombo, ModelNames))
@@ -743,6 +780,8 @@ Begin
     Result := NoDownloadsReason
   Else If Checking Then
     Result := 'Wait until the check has finished.'
+  Else If (Length(OfferedDownloads) = 0) And Not (HasLibraryPart(Downloads, ShownEngine) And HasLibraryPart(Downloads, ShownCorrector)) Then
+    Result := 'Nothing to install. Some of what you chose has no automatic installation on this platform.'
   Else If Length(OfferedDownloads) = 0 Then
     Result := 'Nothing to install. The chosen libraries and models are already there, or you have chosen their paths above.';
 End;
@@ -855,7 +894,12 @@ Begin
   ShowFields;
   UpdateFields;
   Case Finished.Outcome Of
-    sioInstalled: StartCheck(True);
+    sioInstalled:
+      Begin
+        StartCheck(True);
+        { Now, because the page may be closed before the model has loaded. }
+        RefreshDictationAvailability;
+      End;
     sioCancelled: StatusLabel.Caption := 'The installation was cancelled. Nothing was changed.';
   Else
     StatusLabel.Caption := Finished.Reason;
@@ -928,6 +972,7 @@ End;
 Function TSpeechSettingsFrame.SaveToConfig(Out ErrorText: String): Boolean;
 Begin
   Result := WriteSpeechSettings(SettingsFromControls, ErrorText);
+  RefreshDictationAvailability;
 End;
 
 Procedure TSpeechSettingsFrame.EngineComboChange(Sender: TObject);

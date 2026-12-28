@@ -30,6 +30,8 @@ Type
 
 /// The engine reports this as partial text.
 Procedure SayPartial(Const SpokenText: String);
+/// Why the engine cannot be used. Empty, the default, makes it available again.
+Procedure SetFakeUnavailable(Const Reason: String);
 /// The worker has posted this as a final when the call returns, but the main thread has not received it.
 Procedure SayUndeliveredFinal(Const SpokenText: String);
 
@@ -39,6 +41,7 @@ Var
   SpokenLock: TRTLCriticalSection;
   { Guarded by SpokenLock. One text at a time is enough. }
   SpokenText: String;
+  UnavailableText: String;
   SpokenWaiting, SpokenIsFinal: Boolean;
 
 Procedure Say(Const NewText: String; IsFinal: Boolean);
@@ -89,6 +92,13 @@ Begin
   Sleep(20);
 End;
 
+Procedure SetFakeUnavailable(Const Reason: String);
+Begin
+  EnterCriticalSection(SpokenLock);
+  UnavailableText := Reason;
+  LeaveCriticalSection(SpokenLock);
+End;
+
 {$PUSH}{$HINTS OFF}
 Procedure TFakeSpeechEngine.StartSession(SampleRate: Integer);
 Begin
@@ -100,7 +110,11 @@ End;
 
 Class Function TFakeSpeechEngine.CheckAvailable(Const EngineOptions: TSpeechEngineOptions; Out Reason: String): Boolean;
 Begin
-  Reason := '';
+  EnterCriticalSection(SpokenLock);
+  Reason := UnavailableText;
+  LeaveCriticalSection(SpokenLock);
+  If Reason <> '' Then
+    Exit(False);
   Result := True;
 End;
 {$POP}

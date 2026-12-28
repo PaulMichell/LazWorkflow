@@ -28,6 +28,8 @@ Type
     Function FindLibrary: TSpeechLibrary; Override;
   Public
     Function Binds(Out Reason: String): Boolean;
+    /// For the real library, once it is bound. Opens no device.
+    Function ListsDevices: Boolean;
   End;
 
   { Reports how much audio it was sent. }
@@ -237,6 +239,19 @@ Begin
   Result := LoadSpeechLibraryFrom(slkPortAudio, CaptureFiles);
 End;
 
+Function TFileCapture.ListsDevices: Boolean;
+Var
+  Code: cint;
+Begin
+  Code := Functions.Initialize();
+  Result := Code = 0;
+  If Not Result Then
+    Exit;
+  Result := Functions.GetDeviceCount() >= 0;
+  WriteLn('     ', Functions.GetDeviceCount(), ' devices; default input: ', Functions.GetDefaultInputDevice());
+  Functions.Terminate();
+End;
+
 Function TFileCapture.Binds(Out Reason: String): Boolean;
 Begin
   Result := BindFunctions(Reason);
@@ -373,7 +388,7 @@ Begin
   End;
 
   { Loads the real library, but starts nothing in it. }
-  Loaded := LoadSpeechLibrary(slkPortAudio, '', '');
+  Loaded := LoadSpeechLibrary(slkPortAudio, '', ParamStr(1));
   If Loaded.State = slsMissing Then
     WriteLn('skip the installed PortAudio: it is not installed')
   Else
@@ -382,6 +397,8 @@ Begin
       Capture := TFileCapture.Create(EmptySpeechEngineOptions);
       Try
         Check('the installed PortAudio has every function', Capture.Binds(Reason));
+        If ParamStr(1) <> '' Then
+          Check('it starts and lists the sound devices', (Reason = '') And Capture.ListsDevices);
         If Reason <> '' Then
           WriteLn('     got ', Reason);
       Finally

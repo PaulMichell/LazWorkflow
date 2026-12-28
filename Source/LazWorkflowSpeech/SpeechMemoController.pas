@@ -28,6 +28,7 @@ Type
     CorrectionMs: Integer; { how much longer the last words may take with sherpa-onnx or a second pass }
     ShownListening: Boolean;
     ShownStatus: String;
+    ShownUnavailable: String;
     Procedure StartDictation;
     Procedure OpenSpan;
     Procedure ApplyStep(Const Step: TDictationStep);
@@ -45,6 +46,7 @@ Type
     Function GetListening: Boolean; Override;
     Function GetMemo: TSpellMemo; Override;
     Function GetStatusText: String; Override;
+    Function GetUnavailableReason: String; Override;
     Procedure SetMemo(NewMemo: TSpellMemo); Override;
     Procedure Notification(AComponent: TComponent; Operation: TOperation); Override;
   Public
@@ -54,10 +56,14 @@ Type
     Procedure StopAndKeep; Override;
   End;
 
+/// Checks on a worker whether the saved engine, its files and the audio library are there, then tells every controller. Loads no model
+/// and opens no microphone. Call it when the saved settings or the installed files may have changed.
+Procedure RefreshDictationAvailability;
+
 Implementation
 
 Uses
-  SysUtils, LazUTF8, SpeechEngine, SpeechCorrection, SpeechSession, SpeechConfig, WorkflowLog;
+  SysUtils, Math, LazUTF8, SpeechEngine, SpeechLibrary, SpeechCorrection, SpeechSession, SpeechConfig, WorkflowLog;
 
 Const
   DeadlineIntervalMs = 200;
@@ -69,6 +75,130 @@ Var
   { Each dictation numbers its own sessions from one, so two controllers would clash in the shared session. }
   LastEngineSession: Integer = 0;
 
+Type
+  { Looks for what the saved settings need. Loading a library runs its code, so this is not done on the main thread. }
+  TAvailabilityCheck = Class(TThread)
+  Private
+    Kind: TSpeechEngineKind;
+    Options: TSpeechEngineOptions;
+    Reason: String;
+    Procedure FindReason;
+    Procedure Deliver;
+  Protected
+    Procedure Execute; Override;
+  Public
+    Constructor Create(NewKind: TSpeechEngineKind; Const NewOptions: TSpeechEngineOptions);
+  End;
+
+Var
+  { Main thread only. One result serves every controller, because they share the settings. }
+  Controllers: TFPList = Nil;
+  LastCheck: TAvailabilityCheck = Nil;
+  RetiredCheck: TAvailabilityCheck = Nil; { may still be calling Deliver, so it is freed when the check after it has begun }
+  CheckRunning: Boolean = False;
+  CheckAgain: Boolean = False; { something changed while a check ran, so its result is not used }
+  SharedUnavailableReason: String = '';
+
+Constructor TAvailabilityCheck.Create(NewKind: TSpeechEngineKind; Const NewOptions: TSpeechEngineOptions);
+Begin
+  Kind := NewKind;
+  Options := NewOptions;
+  FreeOnTerminate := False;
+  Inherited Create(False);
+End;
+
+Procedure TAvailabilityCheck.FindReason;
+Var
+  EngineClass: TSpeechEngineClass;
+  CorrectorClass: TSpeechCorrectorClass;
+Begin
+  EngineClass := FindSpeechEngine(Kind, Reason);
+  If Not Assigned(EngineClass) Then
+    Exit;
+  If Not EngineClass.CheckAvailable(Options, Reason) Then
+    Begin
+      If Reason = '' Then
+        Reason := SpeechEngineDisplayName(Kind) + ' cannot be used.';
+      Exit;
+    End;
+  Reason := '';
+  If EngineClass.CapturesOwnAudio Then
+    Exit;
+  { As in CreateCorrectedEngine: dictation does not start when a chosen second pass cannot be loaded. }
+  If (Options.Corrector <> scoNone) And (Kind <> spkSherpa) Then
+    Begin
+      CorrectorClass := FindSpeechCorrector(Options.Corrector, Reason);
+      If Not Assigned(CorrectorClass) Or Not CorrectorClass.CheckAvailable(Options, Reason) Then
+        Exit;
+    End;
+  Reason := LoadSpeechLibrary(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder).Reason;
+End;
+
+Procedure TAvailabilityCheck.Execute;
+Begin
+  { C and C++ libraries do not expect the traps that Free Pascal enables. This is per thread. }
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  Try
+    FindReason;
+  Except
+    On Error: Exception Do
+      Reason := Error.Message;
+  End;
+  Queue(@Deliver);
+End;
+
+Procedure SetUnavailableReason(Const NewReason: String);
+Var
+  Index: Integer;
+Begin
+  SharedUnavailableReason := NewReason;
+  If Assigned(Controllers) Then
+    For Index := Controllers.Count - 1 DownTo 0 Do
+      TSpeechMemoController(Controllers[Index]).ReportState;
+End;
+
+Procedure TAvailabilityCheck.Deliver;
+Begin
+  CheckRunning := False;
+  If CheckAgain Then
+    RefreshDictationAvailability
+  Else
+    SetUnavailableReason(Reason);
+End;
+
+Procedure RefreshDictationAvailability;
+Var
+  Kind: TSpeechEngineKind;
+  Options: TSpeechEngineOptions;
+  Reason: String;
+Begin
+  { Without a controller nobody needs the result, and the next one asks for it. }
+  If Not Assigned(Controllers) Or (Controllers.Count = 0) Then
+    Exit;
+  CheckAgain := CheckRunning;
+  If CheckRunning Then
+    Exit;
+  If Not ResolveSpeechSettings(ReadSpeechSettings, Kind, Options, Reason) Then
+    Begin
+      SetUnavailableReason(Reason);
+      Exit;
+    End;
+  FreeAndNil(RetiredCheck);
+  RetiredCheck := LastCheck;
+  CheckRunning := True;
+  LastCheck := TAvailabilityCheck.Create(Kind, Options);
+End;
+
+{ The check is waited for. It takes no longer than loading the libraries. }
+Procedure ReleaseCheck(Var Check: TAvailabilityCheck);
+Begin
+  If Not Assigned(Check) Then
+    Exit;
+  Check.WaitFor;
+  TThread.RemoveQueuedEvents(Check);
+  FreeAndNil(Check);
+End;
+
 Constructor TSpeechMemoController.Create(TheOwner: TComponent);
 Begin
   Inherited Create(TheOwner);
@@ -77,11 +207,18 @@ Begin
   DeadlineTimer.Enabled := False;
   DeadlineTimer.Interval := DeadlineIntervalMs;
   DeadlineTimer.OnTimer := @DeadlineTimerTimer;
+  If Not Assigned(Controllers) Then
+    Controllers := TFPList.Create;
+  Controllers.Add(Self);
+  RefreshDictationAvailability;
+  ShownUnavailable := UnavailableReason;
 End;
 
 Destructor TSpeechMemoController.Destroy;
 Begin
   OnStateChanged := Nil;
+  If Assigned(Controllers) Then
+    Controllers.Remove(Self);
   If Assigned(Dictation) Then
     Memo := Nil;
   FreeAndNil(DeadlineTimer);
@@ -102,6 +239,11 @@ End;
 Function TSpeechMemoController.GetStatusText: String;
 Begin
   Result := Dictation.StatusText;
+End;
+
+Function TSpeechMemoController.GetUnavailableReason: String;
+Begin
+  Result := SharedUnavailableReason;
 End;
 
 Procedure TSpeechMemoController.SetMemo(NewMemo: TSpellMemo);
@@ -246,10 +388,11 @@ End;
 
 Procedure TSpeechMemoController.ReportState;
 Begin
-  If (ShownListening = Listening) And (ShownStatus = StatusText) Then
+  If (ShownListening = Listening) And (ShownStatus = StatusText) And (ShownUnavailable = UnavailableReason) Then
     Exit;
   ShownListening := Listening;
   ShownStatus := StatusText;
+  ShownUnavailable := UnavailableReason;
   If Assigned(OnStateChanged) Then
     OnStateChanged(Self);
 End;
@@ -296,6 +439,8 @@ Procedure TSpeechMemoController.SpeechFailure(Sender: TObject; ResultSession: In
 Begin
   If ResultSession = EngineSession Then
     ApplyStep(Dictation.Failed(Dictation.Session, ResultText));
+  { The files may have gone since the last check. A failure for another reason leaves the command enabled for another try. }
+  RefreshDictationAvailability;
 End;
 
 Initialization
@@ -304,6 +449,10 @@ RegisterMemoDictation(TSpeechMemoController);
 
 Finalization
 
+{ The list goes first: waiting can run a queued Deliver, which must then reach nobody. }
+FreeAndNil(Controllers);
+ReleaseCheck(LastCheck);
+ReleaseCheck(RetiredCheck);
 FreeAndNil(SharedSpeech);
 
 End.

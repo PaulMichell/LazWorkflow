@@ -14,42 +14,65 @@ object AssistantMonitorForm: TAssistantMonitorForm
   OnCreate = FormCreate
   OnShow = FormShow
   object BindGroup: TGroupBox
-    Left = 0
-    Height = 105
-    Top = 0
-    Width = 720
+    Left = 8
+    Height = 96
+    Top = 8
+    Width = 704
     Align = alTop
+    AutoSize = True
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    BorderSpacing.Top = 8
     Caption = 'Listener'
+    ChildSizing.HorizontalSpacing = 8
+    ChildSizing.LeftRightSpacing = 8
+    ChildSizing.TopBottomSpacing = 8
+    ChildSizing.VerticalSpacing = 6
     ClientHeight = 78
-    ClientWidth = 716
+    ClientWidth = 700
     TabOrder = 0
     object AddressLabel: TLabel
-      Left = 15
+      AnchorSideLeft.Control = BindGroup
+      AnchorSideTop.Control = AddressEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 8
       Height = 18
       Top = 10
       Width = 78
-      Caption = 'Endpoint'
+      Caption = 'Endpoint:'
     end
     object AddressEdit: TComboBox
-      Left = 112
+      AnchorSideLeft.Control = AddressLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = BindGroup
+      Left = 80
       Height = 32
-      Top = 4
+      Top = 8
       Width = 280
       ItemHeight = 0
       Style = csDropDown
       TabOrder = 0
     end
     object PortLabel: TLabel
-      Left = 408
+      AnchorSideLeft.Control = AddressEdit
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = AddressEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 376
       Height = 18
-      Top = 8
+      Top = 15
       Width = 26
-      Caption = 'Port'
+      BorderSpacing.Left = 16
+      Caption = 'Port:'
     end
     object PortEdit: TSpinEdit
-      Left = 444
+      AnchorSideLeft.Control = PortLabel
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = AddressEdit
+      AnchorSideTop.Side = asrCenter
+      Left = 414
       Height = 32
-      Top = 4
+      Top = 8
       Width = 88
       MaxValue = 65535
       MinValue = 1
@@ -57,29 +80,40 @@ object AssistantMonitorForm: TAssistantMonitorForm
       Value = 56122
     end
     object BindAllCheck: TCheckBox
-      Left = 12
+      AnchorSideLeft.Control = BindGroup
+      AnchorSideTop.Control = AddressEdit
+      AnchorSideTop.Side = asrBottom
+      Left = 8
       Height = 22
-      Top = 44
+      Top = 46
       Width = 185
       Caption = 'Bind all interfaces (0.0.0.0)'
       TabOrder = 2
       OnClick = BindAllCheckClick
     end
     object RemoteApprovalCheck: TCheckBox
-      Left = 215
+      AnchorSideLeft.Control = BindAllCheck
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = BindAllCheck
+      Left = 209
       Height = 22
-      Top = 45
+      Top = 46
       Width = 128
+      BorderSpacing.Left = 16
       Caption = 'Remote approval'
       TabOrder = 3
       OnClick = RemoteApprovalCheckClick
     end
     object RequirePairCodeCheck: TCheckBox
-      Left = 360
+      AnchorSideLeft.Control = RemoteApprovalCheck
+      AnchorSideLeft.Side = asrBottom
+      AnchorSideTop.Control = BindAllCheck
+      Left = 353
       Height = 22
       Hint = 'When off, any phone that reaches the endpoint can pair without a code.'
-      Top = 45
+      Top = 46
       Width = 160
+      BorderSpacing.Left = 16
       Caption = 'Require pairing code'
       Checked = False
       ParentShowHint = False
@@ -92,11 +126,13 @@ object AssistantMonitorForm: TAssistantMonitorForm
   object ButtonStrip: TPanel
     Left = 0
     Height = 44
-    Top = 105
+    Top = 104
     Width = 720
     Align = alTop
     BevelOuter = bvNone
+    ChildSizing.EnlargeVertical = crsHomogenousChildResize
     ChildSizing.LeftRightSpacing = 8
+    ChildSizing.ShrinkVertical = crsHomogenousChildResize
     ChildSizing.TopBottomSpacing = 8
     ChildSizing.HorizontalSpacing = 4
     ChildSizing.Layout = cclLeftToRightThenTopToBottom
@@ -140,42 +176,45 @@ object AssistantMonitorForm: TAssistantMonitorForm
       Cancel = True
       Caption = 'Close'
       ModalResult = 2
-      TabOrder = 5
+      TabOrder = 3
     end
   end
   object EndpointLabel: TLabel
-    Left = 12
+    Left = 8
     Height = 48
-    Top = 149
-    Width = 696
+    Top = 182
+    Width = 704
     Align = alTop
-    BorderSpacing.Left = 12
-    BorderSpacing.Right = 12
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    BorderSpacing.Top = 6
     Caption = 'Choose an endpoint, then Enable.'
     WordWrap = True
   end
   object FingerprintLabel: TLabel
-    Left = 12
+    Left = 8
     Height = 36
-    Top = 197
-    Width = 696
+    Top = 352
+    Width = 704
     Align = alTop
-    BorderSpacing.Left = 12
-    BorderSpacing.Right = 12
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    BorderSpacing.Top = 6
     Caption = 'Fingerprint'
     WordWrap = True
   end
   object StatusMemo: TMemo
     Left = 8
     Height = 110
-    Top = 185
+    Top = 236
     Width = 704
     Align = alTop
     BorderSpacing.Left = 8
     BorderSpacing.Right = 8
+    BorderSpacing.Top = 6
     ReadOnly = True
     ScrollBars = ssVertical
-    TabOrder = 2
+    TabOrder = 3
   end
   object StatusTimer: TTimer
     OnTimer = StatusTimerTimer
@@ -201,34 +240,38 @@ object AssistantMonitorForm: TAssistantMonitorForm
     end
   end
   object PairCodeEdit: TEdit
+    Height = 28
+    Width = 704
     Align = alTop
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
     ReadOnly = True
     Text = 'Enable the listener, then generate a pairing code.'
-    TabOrder = 4
-    Top = 149
-    Left = 40
+    TabOrder = 2
+    Top = 148
+    Left = 8
   end
   object FeedbackLabel: TLabel
-    Left = 12
+    Left = 8
     Height = 24
-    Top = 370
-    Width = 696
+    Top = 394
+    Width = 704
     Align = alTop
-    BorderSpacing.Left = 12
-    BorderSpacing.Right = 12
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
     BorderSpacing.Top = 6
     Caption = ''
     WordWrap = True
   end
   object LinkLabel: TLabel
-    Left = 12
+    Left = 8
     Height = 36
-    Top = 400
-    Width = 696
+    Top = 424
+    Width = 704
     Align = alTop
-    BorderSpacing.Left = 12
-    BorderSpacing.Right = 12
-    BorderSpacing.Top = 8
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    BorderSpacing.Top = 6
     Caption = 'Client  none connected'
     WordWrap = True
   end

@@ -147,6 +147,39 @@ Begin
   End;
 End;
 
+{ Speech is installed, but its engine does not work. }
+Procedure TestUnavailable;
+Const
+  MissingReason = 'The fake library is missing.';
+Var
+  Prompt: TProjectAssistantForm;
+  Commit: TManageRepositoryForm;
+Begin
+  SetFakeUnavailable(MissingReason);
+  Prompt := TProjectAssistantForm.Create(Nil);
+  Commit := TManageRepositoryForm.Create(Nil);
+  Try
+    Prompt.SetBounds(0, 0, 1278, 661);
+    Prompt.Show;
+    Commit.SetBounds(0, 0, 1190, 660);
+    Commit.Show;
+    PumpFor(300);
+    Check('the prompt command is shown but disabled', Prompt.DictateButton.Visible And Not Prompt.DictateButton.Enabled);
+    Check('and says why', Prompt.DictationStatusLabel.Visible And (Pos(MissingReason, Prompt.DictationStatusLabel.Hint) = 1));
+    Check('the commit command is disabled too', Commit.DictateAction.Visible And Not Commit.DictateAction.Enabled);
+    Capture(Prompt, 'unavailable');
+    SetFakeUnavailable('');
+    RefreshDictationAvailability;
+    PumpFor(300);
+    Check('both are enabled once the engine works', Prompt.DictateButton.Enabled And Commit.DictateAction.Enabled And
+      Not Prompt.DictationStatusLabel.Visible);
+  Finally
+    SetFakeUnavailable('');
+    Commit.Free;
+    Prompt.Free;
+  End;
+End;
+
 Procedure TestCommitMessage(Const Root: String);
 Var
   Form: TManageRepositoryForm;
@@ -233,6 +266,7 @@ Begin
     Git(Root, ['add', '--', 'staged.txt']);
     Try
       TestPrompt;
+      TestUnavailable;
       TestCommitMessage(Root);
     Finally
       SetWorkflowSettingsDirectory('');
