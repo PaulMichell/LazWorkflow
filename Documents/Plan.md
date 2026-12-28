@@ -572,3 +572,28 @@ Requested by the user on 27 December 2026, because both Vosk models are for US E
 - Let the Speech page choose, install and test it.
 
 Done when the speech tests and `--package-check` pass with the real library and all three models. Speech in another language is tried in 9.3, because there is no recording of one to test with.
+
+### 9.5 Install the other recognisers and models on Windows
+Status: complete
+
+Requested by the user on 28 December 2026. Before this, Windows could install only Vosk, its small model and PortAudio.
+
+- Add the Win64 builds of the same versions to `SpeechDownloads`: sherpa-onnx 2.0.4 from the authors' package on PyPI, and whisper.cpp 1.9.6 from its release `b5907`. Both publishers give SHA-256 values, and they match.
+- Keep one row for each model file, without a platform, because the files are the same everywhere. A platform without a library is still refused.
+- `whisper.dll` does not export the ggml functions, and Windows does not search the libraries that it needs. Find them in `ggml.dll` and `ggml-base.dll` beside it.
+- whisper.cpp for Windows needs the Microsoft Visual C++ runtime with OpenMP. The installer cannot add it, so a failed load suggests it, and the README names it.
+
+Results on Windows 11, committed in `ba5f9ebf`: every file was installed from its real address. `SpeechInstallerTest`, `SpeechCorrectionTest`, `SpeechEngineSherpaTest` and `SpeechEngineVoskTest` passed with the real libraries, all six models of the second pass and the larger Vosk model. Moonshine and Whisper base English also loaded from a folder with accented and Russian letters. For the 3.5 second fixture, recognition took:
+
+| Model | Load | Recognise |
+|---|---|---|
+| Moonshine base | 0.7 s | 0.09 s |
+| Parakeet Ultra | 1.1 s | 0.13 s |
+| Parakeet v2 | 1.2 s | 0.16 s |
+| Whisper base English | 0.08 s | 0.11 s |
+| Whisper small English | 0.16 s | 0.34 s |
+| Whisper large turbo | 0.39 s | 1.8 s |
+
+Not tested: the Install button and dictation in the Windows IDE, a computer without the Visual C++ runtime, and the changed code on Linux.
+
+Done when every Windows download has been installed once from its real address, and the speech tests pass with the real files.
