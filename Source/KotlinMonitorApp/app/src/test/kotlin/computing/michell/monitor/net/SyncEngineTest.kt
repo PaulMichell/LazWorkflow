@@ -202,6 +202,68 @@ class SyncEngineTest {
     }
   }
 
+  /** The desktop's address changed, or its project was copied. The turns are its own, whichever address cached them first. */
+  @Test
+  fun aChatCachedUnderAnotherAddressIsShownWhenTheDesktopSwitchesToIt() {
+    val first = scriptHost()
+    val second = scriptHost()
+    second.conversationId = "c2"
+    second.turns.clear()
+    second.turns += HostTurn("b0", 0, "b0", "B prompt", "bi0", "B answer", 1, "done")
+    second.turnCount = 1
+    withEngine(first, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse =
+        (if (request.path.orEmpty().startsWith("/v4/conversations/c2/")) second else first).serve(request)
+    }) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      dao.replaceHost(host("old-address"))
+      dao.replaceConversation(conversation("c2", updatedAt = 1, title = "B").copy(host = "old-address"))
+      dao.replaceTurn(turn("b0", index = 0, prompt = "B prompt", conversationId = "c2", host = "old-address").copy(etag = "b0"))
+      dao.replaceItem(item("bi0", ordinal = 0, title = "B answer", turnId = "b0"))
+      fixture.onPulse(first.pulse(rev = 1))
+      assertTrue(fixture.awaitIdle())
+      val pulse = second.pulse(rev = 2)
+      fixture.onPulse(pulse)
+      assertTrue(fixture.awaitIdle())
+      val shown = projectMonitor(dao, pulse, LinkState.Connected(0), 0, true, assistantEndpoint = "desk")
+      assertEquals(listOf("b0"), shown.turns.map { it.id })
+      assertEquals("B answer", shown.turns.single().blocks.single { it.kind == "answer" }.body)
+    }
+  }
+
+  /** The phone keeps the last answer it streamed until Room has it. That answer belongs to its own chat only. */
+  @Test
+  fun aSwitchAfterALiveAnswerShowsOnlyTheNewChat() {
+    val first = scriptHost()
+    first.turns.clear()
+    first.turnCount = 0
+    first.live = LiveView("a0", 0, 1, "ai0", "answer", "running", 1, 8)
+    val second = scriptHost()
+    second.conversationId = "c2"
+    withEngine(first, dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.path.orEmpty().startsWith("/v4/conversations/c2/")) return second.serve(request)
+        return if (request.path.orEmpty().startsWith("/v4/turns/")) MockResponse().setResponseCode(503) else first.serve(request)
+      }
+    }) { fixture, _ ->
+      val dao = fixture.database.monitor()
+      val tail = LiveTail()
+      val streamed = first.pulse(
+        rev = 1, items = """[{"id":"ai0","kind":"answer","state":"running","revision":1,"bytes":8,"start":0,"text":"A answer","gap":true,"more":false}]"""
+      )
+      fixture.onPulse(streamed, tail.apply(streamed))
+      assertTrue(fixture.awaitIdle())
+      val pulse = second.pulse(rev = 2)
+      val held = tail.apply(pulse)
+      fixture.onPulse(pulse, held)
+      assertTrue(fixture.awaitIdle())
+      assertEquals(listOf("t0", "t1"), dao.turnsForAssistant("desk", "c2").map { it.id })
+      assertEquals("c1", dao.turn("a0")?.conversationId)
+      val shown = projectMonitor(dao, pulse, LinkState.Connected(0), 0, true, assistantEndpoint = "desk", tail = held)
+      assertEquals(listOf("t0", "t1"), shown.turns.map { it.id })
+    }
+  }
+
   /** An earlier app stored the listed etag. Its chats must not stay empty after the update. */
   @Test
   fun aChatLeftEmptyByAStoredListEtagIsReadInFull() {

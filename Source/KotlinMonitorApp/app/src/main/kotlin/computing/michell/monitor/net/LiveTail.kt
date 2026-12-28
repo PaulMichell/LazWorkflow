@@ -68,6 +68,7 @@ private class HeldText(val body: String, val bytes: Int, val check: String) {
 class LiveTail {
   private val gate = Any()
   private var epoch = ""
+  private var conversationId = ""
   private var turnId = ""
   private var turnIndex = 0
   private var runningId = ""
@@ -82,6 +83,7 @@ class LiveTail {
 
   private fun clearUnlocked() {
     epoch = ""
+    conversationId = ""
     turnId = ""
     turnIndex = 0
     runningId = ""
@@ -155,6 +157,18 @@ class LiveTail {
       closedBlocks = emptyList()
     }
     if (nextEpoch.isNotEmpty()) epoch = nextEpoch
+    // The desktop opened another chat. The text held here belongs to the one it left.
+    if (pulse.conversationId.isNotEmpty()) {
+      if (conversationId.isNotEmpty() && conversationId != pulse.conversationId) {
+        blocks.clear()
+        fetching.clear()
+        turnId = ""
+        runningId = ""
+        closedTurnId = ""
+        closedBlocks = emptyList()
+      }
+      conversationId = pulse.conversationId
+    }
     val closedId = pulse.closedTurn
     if (!pulse.hasLive) {
       frozen = turnId.isNotEmpty() && !freshEpoch

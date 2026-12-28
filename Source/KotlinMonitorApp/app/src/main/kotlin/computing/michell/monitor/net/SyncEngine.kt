@@ -167,6 +167,8 @@ class SyncEngine(
   /** The last pulse tail and its turn. The pulse lane writes them; a stored read compares with them. */
   private var heldTail = LiveTailSnapshot.Empty
   private var heldTurnId = ""
+  /** The chat [heldTail] was streamed in. Owned by the pulse lane. */
+  private var heldConversationId = ""
   /** The live body waiting for the persist job. The pulse lane puts it; the catalogue lane takes it. */
   private var queuedFlush: BodyFlush? = null
   /** A flush asked for while the last one runs. `finish` queues it again, so the newest body is never dropped. */
@@ -906,7 +908,8 @@ class SyncEngine(
     }
     val flush = when {
       turnClosed && priorTail.blocks.any { it.body.isNotEmpty() } ->
-        BodyFlush(priorTail, pulse.epoch, pulse.conversationId, priorTurnId, priorTail.turnIndex)
+        // The turn may have closed by a switch of chat, and this pulse then names the next one.
+        BodyFlush(priorTail, pulse.epoch, heldConversationId.ifEmpty { pulse.conversationId }, priorTurnId, priorTail.turnIndex)
       (itemClosed || (grew && clock() - lastBodyWriteAt >= BodyPersistMs)) && tail.blocks.any { it.body.isNotEmpty() } ->
         BodyFlush(tail, pulse.epoch, pulse.conversationId, tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }, tail.turnIndex)
       else -> null
@@ -915,6 +918,7 @@ class SyncEngine(
     lock.withLock {
       heldTail = tail
       heldTurnId = tail.turnId.ifEmpty { pulse.liveTurnId.orEmpty() }
+      heldConversationId = pulse.conversationId
       if (queued) queuedFlush = flush
     }
     if (flush == null || !queued) return
@@ -987,8 +991,7 @@ class SyncEngine(
   private fun applyOutline(job: FetchJob, body: String) {
     val parsed = parseTurn(body) ?: return
     if (parsed.id.isNotEmpty() && parsed.id != job.turnId) return
-    val owner = dao.turn(job.turnId)?.host
-    if (owner != null && owner != endpoint) return
+    ownTurn(job.turnId)
     if (storedLineReady(job.turnId, job.conversationId)) return
     ensureConversation(job.conversationId)
     saveTurn(TurnRow(
@@ -1029,8 +1032,7 @@ class SyncEngine(
       return onIncident("stored ${job.turnId.takeLast(8)}: turned away (live=${parsed.live}, etag=${parsed.etag.isNotEmpty()}, " +
         "id=${turnId.takeLast(8)})")
     }
-    val existing = dao.turn(turnId)
-    if (existing != null && existing.host != endpoint) return onIncident("stored ${turnId.takeLast(8)}: another host's turn")
+    val existing = ownTurn(turnId)
     if (existing != null && existing.conversationId == job.conversationId &&
       existing.etag == parsed.etag && existing.outcome != LiveTurnOutcome) {
       finishStoredTurn(turnId, job.conversationId)
@@ -1123,8 +1125,7 @@ class SyncEngine(
     if (page.id.isNotEmpty() && page.id != conversationId) return
     ensureConversation(conversationId)
     page.turns.forEachIndexed { offset, parsed ->
-      val existing = dao.turn(parsed.id)
-      if (existing != null && existing.host != endpoint) return@forEachIndexed
+      val existing = ownTurn(parsed.id)
       val index = page.from + offset
       if (existing != null && existing.conversationId == conversationId && existing.etag.isNotEmpty() && existing.etag == parsed.etag) {
         // The same text in the wrong place, from a host that sent the in-flight marker. Move it; keep its items.
@@ -1341,8 +1342,18 @@ class SyncEngine(
     }
   }
 
+  /** The cached turn, if this endpoint holds it. A turn id is unique, so one cached under another endpoint came from the
+      same desktop at an old address, or from a copy of its project. The connected desktop is serving it, so the old copy
+      goes. Keeping it instead left the chat empty here, since a turn has one row. The other endpoint reads it again. */
+  private fun ownTurn(turnId: String): TurnRow? {
+    val existing = dao.turn(turnId) ?: return null
+    if (existing.host == endpoint) return existing
+    dao.deleteTurn(turnId)
+    return null
+  }
+
   private fun ensureTurn(turnId: String, conversationId: String, index: Int, outcome: String) {
-    if (turnId.isEmpty() || dao.turn(turnId) != null) return
+    if (turnId.isEmpty() || ownTurn(turnId) != null) return
     dao.replaceTurn(TurnRow(turnId, conversationId, placedIndex(index, conversationId, outcome), "", "", "", 0L, outcome, 0,
       "", "", endpoint))
   }
