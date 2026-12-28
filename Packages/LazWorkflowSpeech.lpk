@@ -44,6 +44,10 @@
         <Filename Value="../Source/LazWorkflowSpeech/SpeechInstaller.pas"/>
         <UnitName Value="SpeechInstaller"/>
       </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechDownloads.pas"/>
+        <UnitName Value="SpeechDownloads"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>

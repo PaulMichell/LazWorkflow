@@ -42,6 +42,22 @@
         <Filename Value="../Source/SpeechInput/SpeechEngineVosk.pas"/>
         <UnitName Value="SpeechEngineVosk"/>
       </Item>
+      <Item>
+        <Filename Value="../Source/SpeechInput/SpeechCorrection.pas"/>
+        <UnitName Value="SpeechCorrection"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/SpeechInput/SpeechCorrectorWhisper.pas"/>
+        <UnitName Value="SpeechCorrectorWhisper"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/SpeechInput/SpeechCorrectorSherpa.pas"/>
+        <UnitName Value="SpeechCorrectorSherpa"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/SpeechInput/SpeechEngineSherpa.pas"/>
+        <UnitName Value="SpeechEngineSherpa"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>
