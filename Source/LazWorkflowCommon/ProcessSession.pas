@@ -80,6 +80,14 @@ Function WritePipeNoBlock(Handle: THandle; Const Buf; Count: Integer; Var Slot: 
   Out Closed, Again: Boolean; Out ErrorText: String): Boolean;
 Function SpawnDetached(Const Executable: String; Const Args: Array Of String; Out ErrorText: String): Boolean;
 
+/// Folders searched for a program after PATH. A macOS program started from Finder has a PATH without the compiler or
+/// Homebrew. Folders that do not exist are left out. Empty, the default, changes nothing. Any thread may read them.
+Procedure SetProgramFolders(Const Folders: Array Of String);
+/// ProgramName in the first of those folders that has it, or an empty string.
+Function FindInProgramFolders(Const ProgramName: String): String;
+/// Adds those folders to the end of PATH for Process and the programs it starts. Call before Execute.
+Procedure AddProgramFoldersToPath(Process: TProcess);
+
 Implementation
 
 {$IFDEF WINDOWS}
@@ -871,9 +879,98 @@ Begin
 End;
 {$ENDIF}
 
-{$IFDEF UNIX}
+Type
+  TProgramFolderList = Array Of String;
+
+Var
+  { The IDE thread sets the list; a worker can read it while it starts a process. }
+  ProgramFoldersLock: System.TRTLCriticalSection;
+  ProgramFolders: TProgramFolderList;
+
+Function ProgramFolderList: TProgramFolderList;
+Begin
+  Result := Nil;
+  System.EnterCriticalSection(ProgramFoldersLock);
+  Try
+    Result := Copy(ProgramFolders);
+  Finally
+    System.LeaveCriticalSection(ProgramFoldersLock);
+  End;
+End;
+
+Procedure SetProgramFolders(Const Folders: Array Of String);
+Var
+  Found: TProgramFolderList;
+  I: Integer;
+Begin
+  Found := Nil;
+  For I := 0 To High(Folders) Do
+    If (Folders[I] <> '') And (Pos(PathSeparator, Folders[I]) = 0) And SysUtils.DirectoryExists(Folders[I]) Then
+      Begin
+        SetLength(Found, Length(Found) + 1);
+        Found[High(Found)] := ExcludeTrailingPathDelimiter(Folders[I]);
+      End;
+  System.EnterCriticalSection(ProgramFoldersLock);
+  Try
+    ProgramFolders := Found;
+  Finally
+    System.LeaveCriticalSection(ProgramFoldersLock);
+  End;
+End;
+
+Function FindInProgramFolders(Const ProgramName: String): String;
+Var
+  Folders: TProgramFolderList;
+  Candidate: String;
+  I: Integer;
+Begin
+  Result := '';
+  If ProgramName = '' Then
+    Exit;
+  Folders := ProgramFolderList;
+  For I := 0 To High(Folders) Do
+    Begin
+      Candidate := IncludeTrailingPathDelimiter(Folders[I]) + ProgramName;
+      If SysUtils.FileExists(Candidate) And Not SysUtils.DirectoryExists(Candidate) Then
+        Exit(Candidate);
+    End;
+End;
+
+Procedure AddProgramFoldersToPath(Process: TProcess);
+Var
+  Folders: TProgramFolderList;
+  PathText: String;
+  I: Integer;
+Begin
+  If Not Assigned(Process) Then
+    Exit;
+  Folders := ProgramFolderList;
+  If Length(Folders) = 0 Then
+    Exit;
+  { An empty Environment means the child inherits ours. Once it has one entry it has to have them all. }
+  If Process.Environment.Count = 0 Then
+    For I := 1 To SysUtils.GetEnvironmentVariableCount Do
+      Process.Environment.Add(SysUtils.GetEnvironmentString(I));
+  PathText := Process.Environment.Values['PATH'];
+  For I := 0 To High(Folders) Do
+    If Pos(PathSeparator + Folders[I] + PathSeparator, PathSeparator + PathText + PathSeparator) = 0 Then
+      Begin
+        If PathText <> '' Then
+          PathText := PathText + PathSeparator;
+        PathText := PathText + Folders[I];
+      End;
+  Process.Environment.Values['PATH'] := PathText;
+End;
+
+Initialization
+
+System.InitCriticalSection(ProgramFoldersLock);
+
 Finalization
+
+{$IFDEF UNIX}
 FreeAndNil(SessionStarter);
 {$ENDIF}
+System.DoneCriticalSection(ProgramFoldersLock);
 
 End.

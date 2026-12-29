@@ -410,10 +410,7 @@ Begin
   LastPublish := 0;
   Try
     Try
-      { Windows runs it too: TerminateSession ends the whole tree there, and arguments are quoted for its runtime. }
-      {$IF NOT DEFINED(LINUX) AND NOT DEFINED(WINDOWS)}
-      Raise Exception.Create('Asynchronous build pilot currently supports Linux and Windows only.');
-      {$ENDIF}
+      { Linux, macOS and Windows. ProcessSession ends the process group on Unix and the whole tree on Windows. }
       Value.Manifest := '[';
       For I := 0 To High(FInputs) Do
         Begin
@@ -435,6 +432,8 @@ Begin
       { A quote or trailing backslash in an argument must reach the program unchanged on Windows. }
       If Not AssignProcessArguments(P, FArguments, StartError) Then
         Raise Exception.Create(StartError);
+      { instantfpc and lazbuild look for the compiler on PATH themselves. }
+      AddProgramFoldersToPath(P);
       If Not StartInOwnSession(P) Then
         Raise Exception.Create('Unable to start the build in its own session.');
       PreferBackgroundPriority(P);

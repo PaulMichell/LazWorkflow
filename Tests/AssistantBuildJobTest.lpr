@@ -1,7 +1,7 @@
 Program AssistantBuildJobTest;
 {$mode objfpc}{$H+}
 Uses {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF} Classes, SysUtils, fpjson, jsonparser, AssistantBuildDiagnostics,
-  AssistantBuildJob, AssistantProtocol, AssistantAcceptance;
+  AssistantBuildJob, AssistantProtocol, AssistantAcceptance, ProcessSession;
 Procedure Check(Const Name: String; OK: Boolean);
 Begin If Not OK Then Begin WriteLn('FAIL ', Name); Halt(1); End; WriteLn('ok ', Name); End;
 Procedure WriteFile(Const Path, Text: String);
@@ -25,6 +25,7 @@ Begin
       If ParamStr(1) = '--build-mode=live' Then Begin WriteLn('unit.pas(7,2) Warning: still running'); Flush(Output); Sleep(700); End;
       If ParamStr(1) = '--build-mode=flood' Then For I := 1 To 18000 Do WriteLn(StringOfChar('x', 80));
       If ParamStr(1) = '--build-mode=hang' Then Sleep(10000);
+      If ParamStr(1) = '--build-mode=path' Then WriteLn('PATH=' + GetEnvironmentVariable('PATH') + PathSeparator);
       If ParamStr(1) = '--build-mode=bad' Then
         Begin WriteLn('unit.pas(3,1) Error: test diagnostic'); Halt(1); End;
       WriteLn('build fixture completed'); Halt(0);
@@ -125,6 +126,15 @@ Begin
         And (Pos('outside', Note) > 0) And (Pos('not a regular file', Note) = 0));
       Check('a folder with no package is a clear error', Not ResolveFolderPackages(EmptyDir, '', Packages, Note)
         And (Pos('No Lazarus package', Note) > 0) And (Pos('not a regular file', Note) = 0));
+      Check('no program folders by default', FindInProgramFolders('A.lpk') = '');
+      SetProgramFolders(['', IncludeTrailingPathDelimiter(Folder) + 'missing', Folder]);
+      Check('a program folder is searched', FindInProgramFolders('A.lpk') = IncludeTrailingPathDelimiter(Folder) + 'A.lpk');
+      Check('a program that is not there is not found', FindInProgramFolders('Z.lpk') = '');
+      Job := StartAssistantBuild(ParamStr(0), Path, 'path', Inputs); WaitDone;
+      Check('the child gets the program folder after the inherited PATH',
+        Pos('PATH=' + GetEnvironmentVariable('PATH') + PathSeparator + Folder + PathSeparator, Value.OutputText) > 0);
+      SetProgramFolders([]);
+      Check('the program folders can be cleared', FindInProgramFolders('A.lpk') = '');
     Finally
       Packages.Free;
       DeleteFile(IncludeTrailingPathDelimiter(Folder) + 'A.lpk');

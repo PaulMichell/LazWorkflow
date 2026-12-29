@@ -272,10 +272,31 @@ Begin
   GProjectStructureDirty := False;
 End;
 
+{$IFDEF DARWIN}
+{ An IDE started from Finder has only the system folders on PATH, so fpc, instantfpc and lazbuild are not found. The
+  IDE knows where its own compiler and Lazarus are. Runs at the start of each turn, on the IDE thread. }
+Procedure RefreshProgramFolders;
+Var
+  CompilerFolder, LazarusFolder: String;
+Begin
+  CompilerFolder := '';
+  LazarusFolder := '';
+  If Assigned(IDEEnvironmentOptions) Then
+    Begin
+      CompilerFolder := ExtractFilePath(IDEEnvironmentOptions.GetParsedCompilerFilename);
+      LazarusFolder := IDEEnvironmentOptions.GetParsedLazarusDirectory;
+    End;
+  SetProgramFolders([CompilerFolder, LazarusFolder, '/usr/local/bin', '/opt/homebrew/bin']);
+End;
+{$ENDIF}
+
 Procedure AssistantBeginQuietIdeSession;
 Begin
   If Not Assigned(LazarusIDE) Then
     Exit;
+  {$IFDEF DARWIN}
+  RefreshProgramFolders;
+  {$ENDIF}
   If GQuietIdeDepth = 0 Then
     Begin
       GSavedCheckFilesOnDisk := LazarusIDE.CheckFilesOnDiskEnabled;
@@ -2130,6 +2151,7 @@ Begin
     For I := 0 To High(Args) Do
       Proc.Parameters.Add(Args[I]);
     PreferBackgroundPriority(Proc);
+    AddProgramFoldersToPath(Proc);
     Try
       Proc.Execute;
       { EOF on stdin. jq, cat, and anything else that reads a filter from the
@@ -4692,6 +4714,8 @@ Begin
     Else
       Begin
         Resolved := FindDefaultExecutablePath(ProgramName);
+        If Resolved = '' Then
+          Resolved := FindInProgramFolders(ProgramName);
         If Resolved = '' Then
           Begin
             ErrorText := 'Program not found on PATH: ' + ProgramName;
