@@ -492,7 +492,9 @@ Found on 29 December 2026 on an Intel Mac:
 - The installer uses macOS networking (`SpeechTransferMacOS`), not OpenSSL.
 - sherpa-onnx 2.0.4 is installed from the PyPI package `sherpa-onnx-core`, with one file for Intel (macOS 10.15) and one for Apple silicon (11.0). It finds the ONNX Runtime beside it, and both need only libraries of macOS. The Apple silicon files have valid signatures.
 - On Intel, the library, Moonshine base and Parakeet Ultra were installed from their real addresses. `SpeechEngineSherpaTest` and `SpeechCorrectionTest` recognised the fixture with both models: Moonshine in 0.1 seconds and Parakeet Ultra in 0.2. Parakeet v2 was not tried on macOS.
-- whisper.cpp is not offered on macOS yet. Its models are left out as well.
+- whisper.cpp 1.9.6 is installed from the Apple framework in its release `b5907`, one file for both processors, and needs macOS 13.3. Only the library is taken out, as `libwhisper.1.dylib`. It calls itself `1.9.6-dev`; its `whisper.h` has the same records, so that name is accepted on macOS.
+- macOS chooses the Metal language by the SDK version in the main program. Free Pascal writes 10.8 on Intel, so whisper.cpp cannot compile its Metal code and no model loaded. The corrector uses the processor on Intel, and elsewhere tries again without the graphics card when a model does not load.
+- On Intel, the library and all three models were installed from their real addresses, and `SpeechCorrectionTest` recognised the fixture: base in 0.4 seconds, small in 1.1, large turbo in 3.7. Apple silicon was not tried.
 
 - Check that the published Vosk library contains the processor type of the IDE, Apple silicon or Intel. An Apple silicon IDE cannot load an Intel-only library. If no suitable build exists, record that and consider building it or using 8.3.
 - Find a PortAudio library for the same processor type and record its source.
