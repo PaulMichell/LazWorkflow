@@ -78,7 +78,7 @@ Type
 
 /// Where a redirect leads, with a relative address completed. False when that is not an HTTPS address.
 Function ResolveSpeechRedirect(Const SourceAddress, Location: String; Out Resolved: String): Boolean;
-/// Fetches over HTTPS. Only Windows checks the certificate, so the caller must check what was received.
+/// Fetches over HTTPS. Only Windows and macOS check the certificate, so the caller must check what was received.
 Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
 
 Var
@@ -88,10 +88,12 @@ Var
 
 Implementation
 
-{ Windows has HTTPS of its own, so that a user there need not install OpenSSL. }
+{ Windows and macOS have HTTPS of their own, so that a user there need not install OpenSSL. }
 Uses
-  {$IFDEF WINDOWS}
+  {$IF DEFINED(WINDOWS)}
   WinInet,
+  {$ELSEIF DEFINED(DARWIN)}
+  SpeechTransferMacOS,
   {$ELSE}
   fphttpclient, opensslsockets, openssl,
   {$ENDIF}
@@ -270,6 +272,33 @@ Begin
   Finally
     InternetCloseHandle(Session);
   End;
+End;
+{$ELSEIF DEFINED(DARWIN)}
+Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
+Const
+  MaximumRedirects = 10;
+Var
+  Address, NextAddress, Location: String;
+  Redirects, Status: Integer;
+Begin
+  If Not IsHttpsAddress(WebAddress) Then
+    Raise ESpeechInstall.Create('Only HTTPS addresses can be downloaded.');
+  Address := WebAddress;
+  { Redirects are followed here, so that each one is checked. }
+  For Redirects := 0 To MaximumRedirects Do
+    Begin
+      Status := FetchMacAddress(Address, Target, ReadTimeoutMs, Location);
+      Case Status Of
+        200: Exit;
+        301, 302, 303, 307, 308:
+          If Not ResolveSpeechRedirect(Address, Location, NextAddress) Then
+            Raise ESpeechInstall.Create(RedirectRefused);
+      Else
+        Raise Exception.Create('the server answered with status ' + IntToStr(Status) + '.');
+      End;
+      Address := NextAddress;
+    End;
+  Raise Exception.Create('the server redirected it too many times.');
 End;
 {$ELSE}
 Type

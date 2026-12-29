@@ -12,13 +12,14 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, ctypes, SpeechEngine, SpeechLibrary, SpeechCapture, SpeechSession;
+  Classes, SysUtils, ctypes, SpeechEngine, SpeechLibrary, SpeechPermission, SpeechCapture, SpeechSession;
 
 Type
   { The real capture code on the fake functions below. }
   TFakeCapture = Class(TSpeechCapture)
   Protected
     Function BindFunctions(Out Reason: String): Boolean; Override;
+    Function Permission: TMicrophonePermission; Override;
     Function CurrentTime: QWord; Override;
   End;
 
@@ -62,6 +63,7 @@ Type
 
   { What the fake device does, then what was done to it. Set between sessions, while no worker uses it. }
   TFakeDevice = Record
+    Permission: TMicrophonePermission;
     InitializeResult, DeviceCount, DefaultDevice, RefusalCode, StartResult: cint;
     RefuseSampleRate, RefuseOwnRate: Boolean;
     FramesLeft, AvailableLimit, AvailableError: clong;
@@ -226,6 +228,11 @@ Begin
   Functions.GetStreamReadAvailable := @FakeReadAvailable;
   Functions.ReadStream := @FakeReadStream;
   Result := True;
+End;
+
+Function TFakeCapture.Permission: TMicrophonePermission;
+Begin
+  Result := Fake.Permission;
 End;
 
 Function TFakeCapture.CurrentTime: QWord;
@@ -415,6 +422,12 @@ Begin
   Fake.InitializeResult := -9999;
   Reason := OpenFailure('audio system', '');
   CheckReason('audio system: gives the system''s own reason', Reason, ['could not be started', 'ALSA says no']);
+
+  ResetFake;
+  Fake.Permission := mpDenied;
+  { Fails if the audio system is started at all. }
+  Fake.InitializeResult := -9999;
+  CheckReason('denied: reason', OpenFailure('denied', ''), ['The microphone could not be used.', 'System Settings']);
 
   ResetFake;
   Fake.DefaultDevice := -1;

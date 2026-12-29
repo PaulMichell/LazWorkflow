@@ -406,6 +406,27 @@ Begin
   Check('every row is complete', Sound);
 End;
 
+{ macOS has Vosk only so far. }
+Procedure CheckMac(Const TargetProcessor: String);
+Var
+  Found: TSpeechDownloadArray;
+  Row: TSpeechDownload;
+  Reason, Names: String;
+  OnlyVosk: Boolean;
+Begin
+  Check('macOS on ' + TargetProcessor + ' has downloads', FindSpeechDownloads('Darwin', TargetProcessor, Found, Reason) And (Reason = ''));
+  OnlyVosk := True;
+  Names := '|';
+  For Row In Found Do
+    Begin
+      OnlyVosk := OnlyVosk And (Row.Corrector = scoNone);
+      Names := Names + InstalledSpeechName(Row) + '|';
+    End;
+  Check('no model is offered without its library', OnlyVosk);
+  Check('Vosk, PortAudio and two models, by the names that are looked for', (Length(Found) = 4) And (Pos('|libvosk.dylib|', Names) > 0) And
+    (Pos('|libportaudio.dylib|', Names) > 0));
+End;
+
 Procedure TestTable;
 Var
   Found: TSpeechDownloadArray;
@@ -426,6 +447,8 @@ Begin
         Inc(CaptureCount);
     End;
   Check('64-bit Windows also has PortAudio and the runtime files of Vosk', (CaptureCount = 1) And (CompanionCount = 3));
+  CheckMac('x86_64');
+  CheckMac('aarch64');
   Check('an unsupported platform is refused', (Not FindSpeechDownloads('Plan9', 'mips', Found, Reason)) And (Found = Nil));
   Check('and is named in the reason', (Pos('not available', Reason) > 0) And (Pos('Plan9', Reason) > 0) And (Pos('mips', Reason) > 0));
   Check('another processor is refused', Not FindSpeechDownloads('Linux', 'aarch64', Found, Reason));

@@ -63,7 +63,8 @@ Procedure RefreshDictationAvailability;
 Implementation
 
 Uses
-  SysUtils, Math, LazUTF8, SpeechEngine, SpeechLibrary, SpeechCorrection, SpeechSession, SpeechConfig, WorkflowLog;
+  SysUtils, Math, LazUTF8, SpeechEngine, SpeechLibrary, SpeechPermission, SpeechCorrection, SpeechSession, SpeechConfig,
+  WorkflowLog;
 
 Const
   DeadlineIntervalMs = 200;
@@ -132,6 +133,8 @@ Begin
         Exit;
     End;
   Reason := LoadSpeechLibrary(slkPortAudio, Options.CaptureLibrary, Options.SpeechFolder).Reason;
+  If Reason = '' Then
+    Reason := MicrophoneRefusal(MicrophonePermission);
 End;
 
 Procedure TAvailabilityCheck.Execute;

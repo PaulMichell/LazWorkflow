@@ -65,11 +65,15 @@ Const
   ParakeetEnglish = 'https://huggingface.co/csukuangfj/' + ParakeetEnglishName + '/resolve/c71fb9dd741f3f98f5149db796c59affd29341f3/';
   MoonshineName = 'sherpa-onnx-moonshine-base-en-int8';
   Moonshine = 'https://huggingface.co/csukuangfj/' + MoonshineName + '/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/';
+  MacVosk = 'https://files.pythonhosted.org/packages/44/19/5e8299237bc2005c3d155d3b48adba6fd6484465ad5c970302fc1d37947d/' +
+    'vosk-0.3.44-py3-none-macosx_10_6_universal2.whl';
+  MacPortAudio = 'https://files.pythonhosted.org/packages/b6/84/85e719d49cf98b2f406d9ac9c338892286c4448eb42ef0b2625ccf159616/' +
+    'sounddevice-0.5.6-py3-none-macosx_10_6_x86_64.macosx_10_6_universal2.whl';
 
-  { Every file was downloaded and tried on 24 to 28 December 2026. PyPI, GitHub and Hugging Face publish the SHA-256 values of their
+  { Every file was downloaded and tried on 24 to 29 December 2026. PyPI, GitHub and Hugging Face publish the SHA-256 values of their
     files. For Vosk and each tokens.txt nobody does, so we computed them. Those show that a user gets the same file as we did, not
     that the publisher vouches for it. The models are fixed to one commit. The first model of each kind is the one suggested. }
-  DownloadTable: Array[0..24] Of TSpeechDownload = (
+  DownloadTable: Array[0..28] Of TSpeechDownload = (
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
       Title: 'Vosk 0.3.45'; Choice: ''; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
@@ -209,7 +213,38 @@ Const
       Title: 'whisper.cpp 1.9.6'; Choice: ''; Licence: 'MIT'; InstallName: 'whisper.cpp';
       WebAddress: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip';
       Size: 9168428; SHA256: 'ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b';
-      KeepPath: 'Release/'; KeepNames: 'whisper.dll ggml.dll ggml-base.dll ggml-cpu-*.dll'; Companions: Nil));
+      KeepPath: 'Release/'; KeepNames: 'whisper.dll ggml.dll ggml-base.dll ggml-cpu-*.dll'; Companions: Nil),
+
+    { Both libraries hold the code for Intel and for Apple silicon, and need only what macOS has. They were tried on Intel. The publisher
+      misspells the name of the Vosk library, and has no later version for macOS. }
+    (TargetSystem: 'Darwin'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
+      Title: 'Vosk 0.3.44'; Choice: ''; Licence: 'Apache 2.0'; InstallName: 'libvosk.dylib'; WebAddress: MacVosk;
+      Size: 4710953; SHA256: '029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801';
+      KeepPath: 'vosk/libvosk.dyld'; KeepNames: ''; Companions: Nil),
+    (TargetSystem: 'Darwin'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptCapture; Packing: sapZip;
+      Title: 'PortAudio 19.7.0'; Choice: ''; Licence: 'MIT'; InstallName: ''; WebAddress: MacPortAudio;
+      Size: 1009647; SHA256: 'e3aef00ad8b1d1740eb66d9a7671eab88a4d2b8fa4ab33498d742e63b65c309c';
+      KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio.dylib'; KeepNames: ''; Companions: Nil),
+    (TargetSystem: 'Darwin'; TargetProcessor: 'aarch64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
+      Title: 'Vosk 0.3.44'; Choice: ''; Licence: 'Apache 2.0'; InstallName: 'libvosk.dylib'; WebAddress: MacVosk;
+      Size: 4710953; SHA256: '029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801';
+      KeepPath: 'vosk/libvosk.dyld'; KeepNames: ''; Companions: Nil),
+    (TargetSystem: 'Darwin'; TargetProcessor: 'aarch64'; Corrector: scoNone; Kind: sptCapture; Packing: sapZip;
+      Title: 'PortAudio 19.7.0'; Choice: ''; Licence: 'MIT'; InstallName: ''; WebAddress: MacPortAudio;
+      Size: 1009647; SHA256: 'e3aef00ad8b1d1740eb66d9a7671eab88a4d2b8fa4ab33498d742e63b65c309c';
+      KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio.dylib'; KeepNames: ''; Companions: Nil));
+
+{ Whether a platform can be given the library that a part belongs to. Without that a model is of no use. }
+Function HasLibraryFor(Corrector: TSpeechCorrectorKind; Const TargetSystem, TargetProcessor: String): Boolean;
+Var
+  Row: TSpeechDownload;
+Begin
+  Result := False;
+  For Row In DownloadTable Do
+    If (Row.Kind = sptLibrary) And (Row.Corrector = Corrector) And SameText(Row.TargetSystem, TargetSystem) And
+      SameText(Row.TargetProcessor, TargetProcessor) Then
+      Exit(True);
+End;
 
 Function FindSpeechDownloads(Const TargetSystem, TargetProcessor: String; Out Found: TSpeechDownloadArray; Out Reason: String): Boolean;
 Var
@@ -222,7 +257,7 @@ Begin
   For Row In DownloadTable Do
     Begin
       IsForPlatform := SameText(Row.TargetSystem, TargetSystem) And SameText(Row.TargetProcessor, TargetProcessor);
-      If Not IsForPlatform And (Row.TargetSystem <> '') Then
+      If Not IsForPlatform And ((Row.TargetSystem <> '') Or Not HasLibraryFor(Row.Corrector, TargetSystem, TargetProcessor)) Then
         Continue;
       SetLength(Found, Length(Found) + 1);
       Found[High(Found)] := Row;
