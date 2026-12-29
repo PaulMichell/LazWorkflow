@@ -448,9 +448,11 @@ Progress, 25 December 2026, on Windows 11 with the user's approval for the downl
 Done when the Win64 packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the Windows IDE.
 
 ### 7.2 Add macOS microphone permission
-Status: blocked
+Status: not started
 
-User action: after 6.9, on a Mac, confirm who will maintain the Lazarus application bundle's `Info.plist`, then set this to `not started`.
+Decided by the user on 29 December 2026: a build step maintains the Lazarus application bundle's `Info.plist`. It is not edited by hand.
+
+- Write the build step. It adds `NSMicrophoneUsageDescription` when it is missing, keeps every other key, and changes nothing when run again. Check whether the bundle must be signed again afterwards.
 
 - Microphone access needs `NSMicrophoneUsageDescription` in the bundle of the running program, which is Lazarus. macOS can terminate a program that asks without it. Vosk does not need the speech recognition key.
 - Complete `SpeechPermission.pas`: before PortAudio opens a device, read the key from the main bundle. If it is missing, report dictation as unavailable and do not open the microphone.
