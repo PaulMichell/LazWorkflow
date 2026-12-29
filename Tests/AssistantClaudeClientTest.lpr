@@ -791,7 +791,8 @@ End;
 
 Procedure TestClaudeDesktopDetect;
 Var
-  Temporary, Root, DirectRoot, PartialRoot, NativeRoot, BinaryName, Winner, Newer, Direct, Only, Found: String;
+  Temporary, Root, DirectRoot, PartialRoot, NativeRoot, MacRoot, BinaryName, Winner, Newer, Direct, Only, Found,
+  Bundle: String;
   Moved: Boolean;
 
   Function Join(Const Parts: Array Of String): String;
@@ -935,6 +936,27 @@ Begin
     RemoveTree(Root);
     RemoveTree(DirectRoot);
     RemoveTree(PartialRoot);
+  End;
+  { The macOS desktop app stores the program inside the build, not beside .verified. }
+  MacRoot := Temporary + 'ClaudeDetectMacBundle';
+  RemoveTree(MacRoot);
+  Try
+    Plant(Join([MacRoot, 'Claude', 'claude-code', '2.1.9', 'old', BinaryName]), True);
+    Bundle := Join([MacRoot, 'Claude', 'claude-code', '2.1.358', 'build', 'claude.app', 'Contents', 'MacOS', 'claude']);
+    Plant(Bundle, False);
+    Check('an unverified macOS bundle does not hide a finished older build',
+      FindClaudeInDesktopData(MacRoot) = Join([MacRoot, 'Claude', 'claude-code', '2.1.9', 'old', BinaryName]));
+    MarkVerified(Join([MacRoot, 'Claude', 'claude-code', '2.1.358', 'build', 'marker']));
+    Check('a finished macOS desktop bundle replaces the older build', FindClaudeInDesktopData(MacRoot) = Bundle);
+    Check('a macOS desktop bundle reports its version', ClaudeVersionOfExecutable(Bundle) = '2.1.358');
+    Found := ResolveClaudeRuntime(Join([MacRoot, 'Claude', 'claude-code', '2.1.200', 'gone', BinaryName]), Moved);
+    Check('a removed desktop copy is replaced by the macOS bundle', Moved And (Found = Bundle));
+    {$IFNDEF WINDOWS}
+    Check('a macOS desktop bundle names its profile', ClaudeDesktopProfileOf(Bundle) = Join([MacRoot, 'Claude']));
+    Check('a macOS desktop bundle is a managed install', ClaudeInstallIsManaged(Bundle));
+    {$ENDIF}
+  Finally
+    RemoveTree(MacRoot);
   End;
   NativeRoot := Temporary + 'ClaudeNativeVersions';
   RemoveTree(NativeRoot);

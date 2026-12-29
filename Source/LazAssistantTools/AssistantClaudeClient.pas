@@ -169,7 +169,8 @@ Function LocateClaudeExecutable(Out Version: String): String;
 /// <version>/<build>/claude. Empty when none is there.
 Function FindClaudeInNativeVersions(Const VersionsDir: String): String;
 /// Newest Claude Code binary under a desktop data directory, or empty. The app stores it at
-/// <profile>/claude-code/<version>/<build>/claude, which is not on PATH.
+/// <profile>/claude-code/<version>/<build>/claude, or, on macOS, in that build's claude.app bundle.
+/// Neither path is on PATH.
 Function FindClaudeInDesktopData(Const DataRoot: String): String;
 /// The desktop-app profile that holds RuntimePath (the folder above claude-code), or empty when the path is not a
 /// copy kept by the desktop app.
@@ -345,19 +346,15 @@ Begin
   Result := 0;
 End;
 
-{ A newer download that has not been marked finished must not hide the last finished build. }
+{ A download that has not been marked finished must not hide the last finished build, whatever order the
+  directories are visited. Among builds with the same mark, the newer version wins. }
 Function ClaudeDesktopHitIsBetter(Const Version: String; Verified: Boolean; Const Best: TClaudeDesktopHit): Boolean;
-Var
-  Compared: Integer;
 Begin
   If Best.Path = '' Then
     Exit(True);
-  Compared := CompareClaudeVersions(Version, Best.Version);
-  If Compared > 0 Then
-    Exit(Verified Or (Not Best.Verified));
-  If Compared < 0 Then
-    Exit(False);
-  Result := Verified And (Not Best.Verified);
+  If Verified <> Best.Verified Then
+    Exit(Verified);
+  Result := CompareClaudeVersions(Version, Best.Version) > 0;
 End;
 
 Procedure NoteClaudeDesktopHit(Const Version, Path: String; Verified: Boolean; Var Best: TClaudeDesktopHit);
@@ -371,12 +368,21 @@ End;
 
 Procedure ScanClaudeBuildDirectory(Const Version, BuildDir: String; Var Best: TClaudeDesktopHit);
 Var
-  Candidate: String;
+  Verified: Boolean;
+
+  Procedure NoteIfExecutable(Const Path: String);
+  Begin
+    If FileIsExecutable(Path) Then
+      NoteClaudeDesktopHit(Version, Path, Verified, Best);
+  End;
+
 Begin
-  Candidate := IncludeTrailingPathDelimiter(BuildDir) + ClaudeProgramFileName;
-  If Not FileIsExecutable(Candidate) Then
-    Exit;
-  NoteClaudeDesktopHit(Version, Candidate, FileExistsUTF8(IncludeTrailingPathDelimiter(BuildDir) + '.verified'), Best);
+  { The desktop app marks the build directory, not the file inside a macOS bundle. }
+  Verified := FileExistsUTF8(IncludeTrailingPathDelimiter(BuildDir) + '.verified');
+  NoteIfExecutable(IncludeTrailingPathDelimiter(BuildDir) + ClaudeProgramFileName);
+  { macOS: <build>/claude.app/Contents/MacOS/claude. Other hosts have no such bundle. }
+  NoteIfExecutable(IncludeTrailingPathDelimiter(BuildDir) + 'claude.app' + PathDelim + 'Contents' + PathDelim +
+    'MacOS' + PathDelim + 'claude');
 End;
 
 Procedure ScanClaudeVersionDirectory(Const VersionDir: String; Var Best: TClaudeDesktopHit);
@@ -828,7 +834,8 @@ Begin
   Result := '';
   If CompareFilenames(ExtractFileName(RuntimePath), ClaudeProgramFileName) <> 0 Then
     Exit;
-  { <profile>/claude-code/<version>[/<build>]/claude. The last marker wins: a profile path may itself contain one. }
+  { <profile>/claude-code/<version>[/<build>]/claude, including a macOS claude.app bundle under that build.
+    The last marker wins: a profile path may itself contain one. }
   Marker := PathDelim + ClaudeDesktopCodeDirectory + PathDelim;
   At := 0;
   While Pos(LowerCase(Marker), LowerCase(Copy(RuntimePath, At + 1, MaxInt))) > 0 Do
