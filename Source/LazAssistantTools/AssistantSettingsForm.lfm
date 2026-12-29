@@ -2212,10 +2212,13 @@ object AssistantSettingsForm: TAssistantSettingsForm
                 AnchorSideLeft.Side = asrBottom
                 AnchorSideTop.Control = ClaudeModelCombo
                 AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = ClaudeModelGroup
+                AnchorSideRight.Side = asrBottom
                 Left = 164
                 Height = 33
                 Top = 46
-                Width = 180
+                Width = 544
+                Anchors = [akTop, akLeft, akRight]
                 ItemHeight = 0
                 Style = csDropDownList
                 TabOrder = 2
