@@ -490,7 +490,9 @@ Found on 29 December 2026 on an Intel Mac:
 - `SpeechDownloads` has both for Intel and Apple silicon. Real downloads were installed in a scratch folder, and Vosk recognised the test recording on Intel. Apple silicon has not been tried.
 - Files from the installer have no quarantine mark, so macOS did not block them. The README says what to do with files from a browser.
 - The installer uses macOS networking (`SpeechTransferMacOS`), not OpenSSL.
-- sherpa-onnx and whisper.cpp are not offered on macOS yet. Their models are left out as well.
+- sherpa-onnx 2.0.4 is installed from the PyPI package `sherpa-onnx-core`, with one file for Intel (macOS 10.15) and one for Apple silicon (11.0). It finds the ONNX Runtime beside it, and both need only libraries of macOS. The Apple silicon files have valid signatures.
+- On Intel, the library, Moonshine base and Parakeet Ultra were installed from their real addresses. `SpeechEngineSherpaTest` and `SpeechCorrectionTest` recognised the fixture with both models: Moonshine in 0.1 seconds and Parakeet Ultra in 0.2. Parakeet v2 was not tried on macOS.
+- whisper.cpp is not offered on macOS yet. Its models are left out as well.
 
 - Check that the published Vosk library contains the processor type of the IDE, Apple silicon or Intel. An Apple silicon IDE cannot load an Intel-only library. If no suitable build exists, record that and consider building it or using 8.3.
 - Find a PortAudio library for the same processor type and record its source.
