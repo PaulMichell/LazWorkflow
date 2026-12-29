@@ -58,6 +58,10 @@
         <Filename Value="../Source/SpeechInput/SpeechEngineSherpa.pas"/>
         <UnitName Value="SpeechEngineSherpa"/>
       </Item>
+      <Item>
+        <Filename Value="../Source/SpeechInput/SpeechPermission.pas"/>
+        <UnitName Value="SpeechPermission"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>
