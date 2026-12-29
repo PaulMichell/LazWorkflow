@@ -15,7 +15,7 @@ This plan needs no image files, and none were generated.
 - Writing each partial result through `SelText` adds an undo entry every time. The history holds 200 entries, so one long dictation would push out the user's own edits. The memo needs a provisional text span (2.1).
 - `SpellSession` does not self-register its engines. It uses a `Case` and one `{$IFDEF DARWIN}`. Speech engines do self-register, but the default engine is explicitly Vosk and never depends on the uses clause.
 - A design-time package compiles all of its units on every platform. Platform code is therefore guarded inside each engine unit, as in `SpellEngineMacOS.pas`. Forms contain no platform conditionals.
-- The host executable is the Lazarus IDE. "Next to the executable" is the wrong place for a model, and this project does not own the IDE's `Info.plist`.
+- The host executable is the Lazarus IDE. "Next to the executable" is the wrong place for a model, and the IDE's `Info.plist` belongs to the Lazarus sources. A build step keeps the microphone text in it (7.2).
 - SAPI and the shared capture unit cannot both own the microphone. Each engine declares whether it captures its own audio.
 
 ### Engine choice
@@ -76,6 +76,8 @@ The locations are those after section 6. Until 6.4, `SpeechConfig`, `SpeechSetti
 | `SpeechEngineSherpa` | `Source/SpeechInput` | sherpa-onnx as the engine itself, for other languages (9.4) |
 | `SpeechDownloads` | `Source/LazWorkflowSpeech` | Table of the libraries and models that can be installed (9.2) |
 | `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs the chosen parts when the user asks (6.7, 9.2) |
+| `SpeechTransferMacOS` | `Source/LazWorkflowSpeech` | HTTPS through macOS for the installer (7.3) |
+| `MicrophoneUsage` | `Source/LazWorkflowSpeech` | Adds the microphone text to the Lazarus bundle when the IDE is built (7.2) |
 | `RegLazWorkflowSpeech` | `Source/LazWorkflowSpeech` | Designer registration for the optional package |
 
 All code follows `Documents/free-pascal-engineer.md`. Each item ends with a commit that compiles by itself.
@@ -448,9 +450,19 @@ Progress, 25 December 2026, on Windows 11 with the user's approval for the downl
 Done when the Win64 packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the Windows IDE.
 
 ### 7.2 Add macOS microphone permission
-Status: not started
+Status: in progress
 
 Decided by the user on 29 December 2026: a build step maintains the Lazarus application bundle's `Info.plist`. It is not edited by hand.
+
+Written on 29 December 2026 on an Intel Mac:
+
+- `RegLazWorkflowSpeech` registers a handler that Lazarus calls before it builds itself. `MicrophoneUsage` then adds the key to `lazarus.app` and changes nothing else. An "execute before" command in the package was not used: it would run on every platform, and not when the package is up to date.
+- The handler is in the running IDE, so the first build after installing the package does not have it. A second build adds the key.
+- `lazarus.app` and its program have no signature here, so nothing has to be signed again. A signed bundle is refused and left as it was.
+- `SpeechPermission` reads the key and the permission. `SpeechCapture` asks it at every start, and the *Dictate* buttons give its reason.
+- `SpeechPermissionTest` covers the reasons and the build step. The step was also run on a copy of the real `Info.plist`, which `plutil` then accepted. The state of a program without a bundle was undecided, and it was not asked.
+
+Still to do in the IDE, by the user: missing key, undecided, allowed and denied, and whether macOS asks again after a rebuild. If no sound arrives while macOS is asking, the first dictation can end with the message about no sound for 3 seconds. Check that too.
 
 - Write the build step. It adds `NSMicrophoneUsageDescription` when it is missing, keeps every other key, and changes nothing when run again. Check whether the bundle must be signed again afterwards.
 
@@ -465,7 +477,20 @@ Done when missing key, undecided, allowed and denied each behave as described wi
 ### 7.3 Run Vosk on macOS
 Status: blocked
 
-User action: set this to `not started` on the Mac after 7.2 is complete.
+Blocked by the checks in the IDE that 7.2 still needs. User action: when those are done, dictate in the macOS IDE as in 5.2.
+
+Found on 29 December 2026 on an Intel Mac:
+
+| Part | Source | Details |
+|------|--------|---------|
+| Vosk 0.3.44 | PyPI package `vosk` | Newest for macOS. The file is misnamed `libvosk.dyld`, so it is installed as `libvosk.dylib`. Intel (macOS 10.9) and Apple silicon (11.0) in one file. |
+| PortAudio 19.7.0 | PyPI package `sounddevice` 0.5.6 | `libportaudio.dylib`, for the same processors and versions. |
+
+- Both need only libraries of macOS. The Apple silicon parts have an ad hoc signature.
+- `SpeechDownloads` has both for Intel and Apple silicon. Real downloads were installed in a scratch folder, and Vosk recognised the test recording on Intel. Apple silicon has not been tried.
+- Files from the installer have no quarantine mark, so macOS did not block them. The README says what to do with files from a browser.
+- The installer uses macOS networking (`SpeechTransferMacOS`), not OpenSSL.
+- sherpa-onnx and whisper.cpp are not offered on macOS yet. Their models are left out as well.
 
 - Check that the published Vosk library contains the processor type of the IDE, Apple silicon or Intel. An Apple silicon IDE cannot load an Intel-only library. If no suitable build exists, record that and consider building it or using 8.3.
 - Find a PortAudio library for the same processor type and record its source.
