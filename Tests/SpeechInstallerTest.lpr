@@ -406,25 +406,33 @@ Begin
   Check('every row is complete', Sound);
 End;
 
-{ macOS has Vosk only so far. }
+{ macOS has no whisper.cpp yet. }
 Procedure CheckMac(Const TargetProcessor: String);
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
   Reason, Names: String;
-  OnlyVosk: Boolean;
+  HasWhisper: Boolean;
+  SherpaModels: Integer;
 Begin
   Check('macOS on ' + TargetProcessor + ' has downloads', FindSpeechDownloads('Darwin', TargetProcessor, Found, Reason) And (Reason = ''));
-  OnlyVosk := True;
+  HasWhisper := False;
+  SherpaModels := 0;
   Names := '|';
   For Row In Found Do
     Begin
-      OnlyVosk := OnlyVosk And (Row.Corrector = scoNone);
+      HasWhisper := HasWhisper Or (Row.Corrector = scoWhisper);
+      If (Row.Corrector = scoSherpa) And (Row.Kind = sptModel) And (Pos('|' + InstalledSpeechName(Row) + '|', Names) = 0) Then
+        Inc(SherpaModels);
       Names := Names + InstalledSpeechName(Row) + '|';
+      If (Row.Corrector = scoSherpa) And (Row.Kind = sptLibrary) Then
+        Check('sherpa-onnx keeps the file that is looked for, and the ONNX Runtime beside it', (InstalledSpeechName(Row) = 'sherpa-onnx') And
+          (Row.KeepNames = 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'));
     End;
-  Check('no model is offered without its library', OnlyVosk);
-  Check('Vosk, PortAudio and two models, by the names that are looked for', (Length(Found) = 4) And (Pos('|libvosk.dylib|', Names) > 0) And
+  Check('no model is offered without its library', Not HasWhisper);
+  Check('Vosk and PortAudio, by the names that are looked for', (Pos('|libvosk.dylib|', Names) > 0) And
     (Pos('|libportaudio.dylib|', Names) > 0));
+  Check('sherpa-onnx with its three models', (Pos('|sherpa-onnx|', Names) > 0) And (SherpaModels = 3));
 End;
 
 Procedure TestTable;

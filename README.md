@@ -145,7 +145,7 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 3. Open the Speech page of the assistant settings, choose an engine, a model and, if you want one, a second pass. The usual engine
    is [Vosk](https://alphacephei.com/vosk/). Then choose *Install…*. It shows what it will download and asks first. Then it
    installs the parts you chose and tests them. You do not need to restart the IDE. The button works on Linux and Windows with a
-   64-bit Intel or AMD processor, and on macOS for Vosk only.
+   64-bit Intel or AMD processor, and on macOS for Vosk and sherpa-onnx. It does not install whisper.cpp on macOS.
 4. On macOS, choose *Tools → Build Lazarus* once more after the speech packages are installed, and start Lazarus again. See
    [The microphone on macOS](#the-microphone-on-macos).
 
@@ -209,7 +209,7 @@ The *Dictate* buttons are disabled while the chosen engine, its model or PortAud
 button to see the reason. The check is repeated when you use the Speech page.
 
 Speech is recognised on your computer. Sound is never saved or sent anywhere. Dictation has been
-tried in the IDE on Linux only so far. On Windows and on an Intel Mac, the installer and the speech engine have been tested
+tried in the IDE on Linux only so far. On Windows and on an Intel Mac, the installer and the speech engines have been tested
 outside the IDE. Apple silicon has not been tried.
 
 If you installed `SpeechInput` before `LazWorkflowSpeech` existed, delete the `Lib` folder in this repository before you

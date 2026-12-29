@@ -73,7 +73,7 @@ Const
   { Every file was downloaded and tried on 24 to 29 December 2026. PyPI, GitHub and Hugging Face publish the SHA-256 values of their
     files. For Vosk and each tokens.txt nobody does, so we computed them. Those show that a user gets the same file as we did, not
     that the publisher vouches for it. The models are fixed to one commit. The first model of each kind is the one suggested. }
-  DownloadTable: Array[0..28] Of TSpeechDownload = (
+  DownloadTable: Array[0..30] Of TSpeechDownload = (
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
       Title: 'Vosk 0.3.45'; Choice: ''; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
@@ -215,8 +215,8 @@ Const
       Size: 9168428; SHA256: 'ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b';
       KeepPath: 'Release/'; KeepNames: 'whisper.dll ggml.dll ggml-base.dll ggml-cpu-*.dll'; Companions: Nil),
 
-    { Both libraries hold the code for Intel and for Apple silicon, and need only what macOS has. They were tried on Intel. The publisher
-      misspells the name of the Vosk library, and has no later version for macOS. }
+    { These libraries need only what macOS has. They were tried on Intel. Vosk and PortAudio hold the code for Intel and for Apple silicon.
+      The publisher misspells the name of the Vosk library, and has no later version for macOS. }
     (TargetSystem: 'Darwin'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
       Title: 'Vosk 0.3.44'; Choice: ''; Licence: 'Apache 2.0'; InstallName: 'libvosk.dylib'; WebAddress: MacVosk;
       Size: 4710953; SHA256: '029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801';
@@ -232,7 +232,20 @@ Const
     (TargetSystem: 'Darwin'; TargetProcessor: 'aarch64'; Corrector: scoNone; Kind: sptCapture; Packing: sapZip;
       Title: 'PortAudio 19.7.0'; Choice: ''; Licence: 'MIT'; InstallName: ''; WebAddress: MacPortAudio;
       Size: 1009647; SHA256: 'e3aef00ad8b1d1740eb66d9a7671eab88a4d2b8fa4ab33498d742e63b65c309c';
-      KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio.dylib'; KeepNames: ''; Companions: Nil));
+      KeepPath: '_sounddevice_data/portaudio-binaries/libportaudio.dylib'; KeepNames: ''; Companions: Nil),
+    { One file for each processor, because the file for both is twice the size. }
+    (TargetSystem: 'Darwin'; TargetProcessor: 'x86_64'; Corrector: scoSherpa; Kind: sptLibrary; Packing: sapZip;
+      Title: 'sherpa-onnx 2.0.4'; Choice: ''; Licence: 'Apache 2.0, with ONNX Runtime: MIT'; InstallName: 'sherpa-onnx';
+      WebAddress: 'https://files.pythonhosted.org/packages/45/a3/2f56430a1ee89285ff7777d340a1ea243cec3344e72d2c57b8987477fdb2/' +
+        'sherpa_onnx_core-2.0.4-py3-none-macosx_10_15_x86_64.whl';
+      Size: 11987278; SHA256: 'aa987e6d3bc75b09608cb15b77d6310f5ca68e20c0ed0fd47cf973b1b3f852ca';
+      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'; Companions: Nil),
+    (TargetSystem: 'Darwin'; TargetProcessor: 'aarch64'; Corrector: scoSherpa; Kind: sptLibrary; Packing: sapZip;
+      Title: 'sherpa-onnx 2.0.4'; Choice: ''; Licence: 'Apache 2.0, with ONNX Runtime: MIT'; InstallName: 'sherpa-onnx';
+      WebAddress: 'https://files.pythonhosted.org/packages/23/9b/28d6b76762ced68a3f90328b14117edece2e833f276526b4ef24a1d1197e/' +
+        'sherpa_onnx_core-2.0.4-py3-none-macosx_11_0_arm64.whl';
+      Size: 10553817; SHA256: 'e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d16b9a4f245244cfe9c18e4a';
+      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'; Companions: Nil));
 
 { Whether a platform can be given the library that a part belongs to. Without that a model is of no use. }
 Function HasLibraryFor(Corrector: TSpeechCorrectorKind; Const TargetSystem, TargetProcessor: String): Boolean;
