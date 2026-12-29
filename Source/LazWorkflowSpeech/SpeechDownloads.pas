@@ -34,7 +34,7 @@ Type
       empty when the file itself is the part. }
     KeepPath: String;
     { Which files of that folder to keep, as masks separated by spaces. Empty keeps them all. The first one is a plain name, and
-      the part counts as installed when that file is there. }
+      the part counts as installed when that file is there. When KeepPath is one file, this is its new name in the folder InstallName. }
     KeepNames: String;
     { More files in the archive, which the part needs beside it in the speech folder. }
     Companions: TStringArray;
@@ -69,11 +69,13 @@ Const
     'vosk-0.3.44-py3-none-macosx_10_6_universal2.whl';
   MacPortAudio = 'https://files.pythonhosted.org/packages/b6/84/85e719d49cf98b2f406d9ac9c338892286c4448eb42ef0b2625ccf159616/' +
     'sounddevice-0.5.6-py3-none-macosx_10_6_x86_64.macosx_10_6_universal2.whl';
+  MacWhisper = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-b5907-xcframework.zip';
+  MacWhisperPath = 'build-apple/whisper.xcframework/macos-arm64_x86_64/whisper.framework/Versions/A/whisper';
 
   { Every file was downloaded and tried on 24 to 29 December 2026. PyPI, GitHub and Hugging Face publish the SHA-256 values of their
     files. For Vosk and each tokens.txt nobody does, so we computed them. Those show that a user gets the same file as we did, not
     that the publisher vouches for it. The models are fixed to one commit. The first model of each kind is the one suggested. }
-  DownloadTable: Array[0..30] Of TSpeechDownload = (
+  DownloadTable: Array[0..32] Of TSpeechDownload = (
     (TargetSystem: 'Linux'; TargetProcessor: 'x86_64'; Corrector: scoNone; Kind: sptLibrary; Packing: sapZip;
       Title: 'Vosk 0.3.45'; Choice: ''; Licence: 'Apache 2.0'; InstallName: '';
       WebAddress: 'https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip';
@@ -245,7 +247,16 @@ Const
       WebAddress: 'https://files.pythonhosted.org/packages/23/9b/28d6b76762ced68a3f90328b14117edece2e833f276526b4ef24a1d1197e/' +
         'sherpa_onnx_core-2.0.4-py3-none-macosx_11_0_arm64.whl';
       Size: 10553817; SHA256: 'e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d16b9a4f245244cfe9c18e4a';
-      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'; Companions: Nil));
+      KeepPath: 'sherpa_onnx/lib/'; KeepNames: 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'; Companions: Nil),
+    { The archive has a library for each kind of Apple device. The one for macOS serves both processors and needs macOS 13.3. }
+    (TargetSystem: 'Darwin'; TargetProcessor: 'x86_64'; Corrector: scoWhisper; Kind: sptLibrary; Packing: sapZip;
+      Title: 'whisper.cpp 1.9.6'; Choice: ''; Licence: 'MIT'; InstallName: 'whisper.cpp'; WebAddress: MacWhisper;
+      Size: 67242929; SHA256: '2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c';
+      KeepPath: MacWhisperPath; KeepNames: 'libwhisper.1.dylib'; Companions: Nil),
+    (TargetSystem: 'Darwin'; TargetProcessor: 'aarch64'; Corrector: scoWhisper; Kind: sptLibrary; Packing: sapZip;
+      Title: 'whisper.cpp 1.9.6'; Choice: ''; Licence: 'MIT'; InstallName: 'whisper.cpp'; WebAddress: MacWhisper;
+      Size: 67242929; SHA256: '2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c';
+      KeepPath: MacWhisperPath; KeepNames: 'libwhisper.1.dylib'; Companions: Nil));
 
 { Whether a platform can be given the library that a part belongs to. Without that a model is of no use. }
 Function HasLibraryFor(Corrector: TSpeechCorrectorKind; Const TargetSystem, TargetProcessor: String): Boolean;

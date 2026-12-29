@@ -117,6 +117,8 @@ Type
 Const
   { The records above belong to this version. Another one may read other fields from them and crash. }
   WhisperVersion = '1.9.6';
+  { The library for macOS in the same release calls itself this. Its header has the same records. }
+  MacWhisperVersion = WhisperVersion + '-dev';
 
 /// Drops what Whisper writes for sounds that are not speech, such as [BLANK_AUDIO] or (music).
 Function StripSoundNotes(Const Recognised: String): String;
@@ -293,6 +295,9 @@ Begin
     End;
   FoundVersion := Functions.GetVersion();
   Result := FoundVersion = WhisperVersion;
+  {$IFDEF DARWIN}
+  Result := Result Or (FoundVersion = MacWhisperVersion);
+  {$ENDIF}
   If Result Then
     LoadBackends(Loaded.FileName)
   Else
@@ -316,7 +321,17 @@ Begin
       Params := Functions.DefaultContextParams();
       If Assigned(Params) Then
         Try
+          { macOS compiles whisper.cpp's code for the graphics card by the rules of the SDK named in this program. Free Pascal names an
+            old one on Intel, and then it does not compile. So the processor is used there, and wherever the graphics card fails. }
+          {$IF DEFINED(DARWIN) AND DEFINED(CPUX86_64)}
+          Params^.UseGpu := False;
+          {$ENDIF}
           Context := Functions.NewContext(PAnsiChar(ModelName), Params^);
+          If (Not Assigned(Context)) And Params^.UseGpu Then
+            Begin
+              Params^.UseGpu := False;
+              Context := Functions.NewContext(PAnsiChar(ModelName), Params^);
+            End;
         Finally
           Functions.FreeContextParams(Params);
         End;

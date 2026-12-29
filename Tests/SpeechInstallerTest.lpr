@@ -375,7 +375,7 @@ Begin
 End;
 
 { Everything that can be chosen on the Speech page can be installed on this system. }
-Procedure CheckPlatform(Const TargetSystem: String);
+Procedure CheckPlatform(Const TargetSystem: String; Const TargetProcessor: String = 'x86_64');
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
@@ -384,8 +384,8 @@ Var
   Corrector: TSpeechCorrectorKind;
   LibraryCount: Integer;
 Begin
-  Check(TargetSystem + ' x86-64 has downloads', FindSpeechDownloads(TargetSystem, 'x86_64', Found, Reason) And (Length(Found) > 0) And
-    (Reason = ''));
+  Check(TargetSystem + ' ' + TargetProcessor + ' has downloads', FindSpeechDownloads(TargetSystem, TargetProcessor, Found, Reason) And
+    (Length(Found) > 0) And (Reason = ''));
   For Corrector In TSpeechCorrectorKind Do
     Begin
       LibraryCount := 0;
@@ -406,33 +406,24 @@ Begin
   Check('every row is complete', Sound);
 End;
 
-{ macOS has no whisper.cpp yet. }
+{ The files have the names that SpeechLibrary looks for on macOS. }
 Procedure CheckMac(Const TargetProcessor: String);
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
   Reason, Names: String;
-  HasWhisper: Boolean;
-  SherpaModels: Integer;
 Begin
-  Check('macOS on ' + TargetProcessor + ' has downloads', FindSpeechDownloads('Darwin', TargetProcessor, Found, Reason) And (Reason = ''));
-  HasWhisper := False;
-  SherpaModels := 0;
+  CheckPlatform('Darwin', TargetProcessor);
+  FindSpeechDownloads('Darwin', TargetProcessor, Found, Reason);
   Names := '|';
   For Row In Found Do
-    Begin
-      HasWhisper := HasWhisper Or (Row.Corrector = scoWhisper);
-      If (Row.Corrector = scoSherpa) And (Row.Kind = sptModel) And (Pos('|' + InstalledSpeechName(Row) + '|', Names) = 0) Then
-        Inc(SherpaModels);
-      Names := Names + InstalledSpeechName(Row) + '|';
-      If (Row.Corrector = scoSherpa) And (Row.Kind = sptLibrary) Then
-        Check('sherpa-onnx keeps the file that is looked for, and the ONNX Runtime beside it', (InstalledSpeechName(Row) = 'sherpa-onnx') And
-          (Row.KeepNames = 'libsherpa-onnx-c-api.dylib libonnxruntime.dylib'));
-    End;
-  Check('no model is offered without its library', Not HasWhisper);
-  Check('Vosk and PortAudio, by the names that are looked for', (Pos('|libvosk.dylib|', Names) > 0) And
-    (Pos('|libportaudio.dylib|', Names) > 0));
-  Check('sherpa-onnx with its three models', (Pos('|sherpa-onnx|', Names) > 0) And (SherpaModels = 3));
+    If Row.Kind <> sptModel Then
+      Names := Names + InstalledSpeechName(Row) + ':' + Row.KeepNames + '|';
+  Check('Vosk and PortAudio, by the names that are looked for', (Pos('|libvosk.dylib:|', Names) > 0) And
+    (Pos('|libportaudio.dylib:|', Names) > 0));
+  Check('sherpa-onnx, with the ONNX Runtime beside it',
+    Pos('|sherpa-onnx:libsherpa-onnx-c-api.dylib libonnxruntime.dylib|', Names) > 0);
+  Check('whisper.cpp', Pos('|whisper.cpp:libwhisper.1.dylib|', Names) > 0);
 End;
 
 Procedure TestTable;
@@ -572,8 +563,7 @@ End;
 
 Procedure TestFailures;
 Const
-  UnsafeNames: Array[0..5] Of String = ('../escaped.txt', '/escaped.txt', 'vosk-test/../../escaped.txt', '..\escaped.txt', 'C:escaped.txt',
-    LinkName);
+  UnsafeNames: Array[0..4] Of String = ('../escaped.txt', '/escaped.txt', 'vosk-test/../../escaped.txt', '..\escaped.txt', 'C:escaped.txt');
 Var
   SavedArchive: TBytes;
   UnsafeName: String;
@@ -747,6 +737,36 @@ Begin
   Check('a model can be one file', (Got.Outcome = sioInstalled) And (Snapshot(SpeechFolder) = 'ggml-test.bin=' + FirstFileText + LineEnding));
 End;
 
+{ The archive of whisper.cpp for macOS has links beside the one file that is kept, and that file needs another name. }
+Procedure TestLinksAndNewName;
+Var
+  SavedArchive: TBytes;
+  Rows: TSpeechDownloadArray;
+  Got: TRunResult;
+Begin
+  SavedArchive := LibraryArchive;
+  LibraryArchive := MakeArchive(['vosk-test/libvosk.so', 'library', LinkName, '/etc/passwd']);
+  Rows := BothRows;
+  SetLength(Rows, 1);
+  Rows[0].Companions := Nil;
+  Rows[0].InstallName := 'named';
+  Rows[0].KeepNames := 'libnew.so';
+  ResetFolder;
+  Got := RunRows(Rows);
+  Check('one file is installed under a new name, and a link beside it is left out', (Got.Outcome = sioInstalled) And
+    (Snapshot(SpeechFolder) = 'named/' + LineEnding + 'named/libnew.so=library' + LineEnding));
+  If Got.Reason <> '' Then
+    WriteLn('     reason: ', Got.Reason);
+  Check('it is then not missing', MissingSpeechDownloads(SpeechFolder, Rows) = Nil);
+
+  Rows[0].KeepPath := LinkName;
+  CheckFailure('a link in place of the file', ffNone, '', Rows, 'unsafe entry');
+  Rows[0].KeepPath := 'vosk-test/';
+  Rows[0].KeepNames := '';
+  CheckFailure('a link in a folder that is kept', ffNone, '', Rows, 'unsafe entry');
+  LibraryArchive := SavedArchive;
+End;
+
 { What closing Settings does: cancel, then free without waiting for an event. }
 Procedure TestFreeWhileRunning;
 Var
@@ -854,6 +874,7 @@ Begin
     TestFailures;
     TestPacked;
     TestPlainFiles;
+    TestLinksAndNewName;
     TestFreeWhileRunning;
     If (GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') <> '') Or (ParamStr(1) = '--download') Then
       TestRealDownload;

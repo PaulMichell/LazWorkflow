@@ -642,6 +642,9 @@ Begin
   OutputFolder := TemporaryFolder + IntToStr(Index);
   Unpacked := OutputFolder + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
   Staged := StagedPath(InstalledSpeechName(Downloads[Index]));
+  { One file of an archive, under a new name in a folder of its own. }
+  If (Downloads[Index].KeepNames <> '') And Not Downloads[Index].KeepPath.EndsWith('/') Then
+    Staged := Staged + PathDelim + Downloads[Index].KeepNames;
   If Not ForceDirectories(OutputFolder) Then
     Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
   Case Downloads[Index].Packing Of
@@ -785,12 +788,19 @@ Begin
     For EntryIndex := 0 To Archive.Entries.Count - 1 Do
       Begin
         Entry := Archive.Entries.FullEntries[EntryIndex];
-        If Entry.IsLink Or Not IsSafeEntryName(Entry.ArchiveFileName) Then
+        If Not IsSafeEntryName(Entry.ArchiveFileName) Then
           RefuseUnsafeEntry;
         If Entry.IsDirectory Or Entry.ArchiveFileName.EndsWith('/') Then
           Continue;
         If KeepsEntry(Downloads[Index], Entry.ArchiveFileName) Then
           Names.Add(Entry.ArchiveFileName);
+      End;
+    { Only the files in Names are written, so another link does no harm. The list ignores case, as the unpacker may. }
+    For EntryIndex := 0 To Archive.Entries.Count - 1 Do
+      Begin
+        Entry := Archive.Entries.FullEntries[EntryIndex];
+        If Entry.IsLink And (Names.IndexOf(Entry.ArchiveFileName) >= 0) Then
+          RefuseUnsafeEntry;
       End;
     { No names would mean every file. }
     If Names.Count = 0 Then

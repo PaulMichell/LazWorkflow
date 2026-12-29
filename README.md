@@ -145,7 +145,7 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 3. Open the Speech page of the assistant settings, choose an engine, a model and, if you want one, a second pass. The usual engine
    is [Vosk](https://alphacephei.com/vosk/). Then choose *Install…*. It shows what it will download and asks first. Then it
    installs the parts you chose and tests them. You do not need to restart the IDE. The button works on Linux and Windows with a
-   64-bit Intel or AMD processor, and on macOS for Vosk and sherpa-onnx. It does not install whisper.cpp on macOS.
+   64-bit Intel or AMD processor, and on macOS. On macOS, whisper.cpp needs version 13.3 or later.
 4. On macOS, choose *Tools → Build Lazarus* once more after the speech packages are installed, and start Lazarus again. See
    [The microphone on macOS](#the-microphone-on-macos).
 
@@ -176,7 +176,7 @@ recogniser on the Speech page:
 Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. On Linux it needs the GNU OpenMP
 library, which most systems have; on Debian and Ubuntu it is `libgomp1`. On Windows it needs the
 [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) for x64, which many programs install. The
-other recognisers do not need it.
+other recognisers do not need it. On a Mac with an Intel processor, whisper.cpp does not use the graphics card.
 
 Only the tested library versions are accepted: sherpa-onnx 2.0.4 and whisper.cpp 1.9.6. The Speech page has fields for a library
 or a model that you keep somewhere else.
