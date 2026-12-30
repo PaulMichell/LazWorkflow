@@ -3,7 +3,8 @@ Unit SafeFileAccess;
 { Opens and publishes files without following a final symlink or replacing an existing entry.
 
   The LCL has no call for that. Unix and Darwin share the POSIX arm. Windows uses
-  CreateFile and MoveFileEx. A host that cannot meet a contract returns false and
+  the wide file calls, so a UTF-8 path is not read through the ANSI code page.
+  A host that cannot meet a contract returns false and
   the existing error text. This unit does not fall back to TFileStream. (c) 2026 Michell Computing. }
 
 {$IFDEF FPC}
@@ -69,6 +70,11 @@ Uses
 {$IFDEF WINDOWS}
 Uses
   Windows;
+
+Function WidePath(Const Path: String): UnicodeString; Inline;
+Begin
+  Result := UTF8Decode(Path);
+End;
 {$ENDIF}
 
 Const
@@ -342,7 +348,7 @@ Function WindowsEntryIsReparse(Const Path: String): Boolean;
 Var
   Attr: DWORD;
 Begin
-  Attr := GetFileAttributes(PChar(Path));
+  Attr := GetFileAttributesW(PWideChar(WidePath(Path)));
   Result := (Attr <> INVALID_FILE_ATTRIBUTES) And ((Attr And FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
 End;
 
@@ -354,7 +360,7 @@ Var
   ReadCount: DWORD;
 Begin
   Result := False;
-  Handle := Windows.CreateFile(PChar(Path), GENERIC_READ, FILE_SHARE_READ Or FILE_SHARE_WRITE Or FILE_SHARE_DELETE,
+  Handle := CreateFileW(PWideChar(WidePath(Path)), GENERIC_READ, FILE_SHARE_READ Or FILE_SHARE_WRITE Or FILE_SHARE_DELETE,
     Nil, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
   If Handle = INVALID_HANDLE_VALUE Then
     Begin
@@ -416,7 +422,7 @@ Begin
       ErrorText := ImageWriteSymlinkError;
       Exit;
     End;
-  Handle := Windows.CreateFile(PChar(Path), GENERIC_WRITE, 0, Nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+  Handle := CreateFileW(PWideChar(WidePath(Path)), GENERIC_WRITE, 0, Nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
   If Handle = INVALID_HANDLE_VALUE Then
     Begin
       If WindowsEntryIsReparse(Path) Then
@@ -642,7 +648,7 @@ Begin
   {$ELSE}
     {$IFDEF WINDOWS}
     { OPEN_EXISTING follows the final symlink, matching fpStat. }
-    Handle := Windows.CreateFile(PChar(Path), FILE_READ_ATTRIBUTES,
+    Handle := CreateFileW(PWideChar(WidePath(Path)), FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ Or FILE_SHARE_WRITE Or FILE_SHARE_DELETE, Nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     If Handle = INVALID_HANDLE_VALUE Then Exit;
     Try
@@ -673,7 +679,7 @@ Begin
   Result := fpLStat(Path, Info) = 0;
   {$ELSE}
     {$IFDEF WINDOWS}
-    Attr := GetFileAttributes(PChar(Path));
+    Attr := GetFileAttributesW(PWideChar(WidePath(Path)));
     Result := Attr <> INVALID_FILE_ATTRIBUTES;
     {$ELSE}
     Result := False;
@@ -704,7 +710,7 @@ Begin
   Result := True;
   {$ELSE}
     {$IFDEF WINDOWS}
-    Handle := Windows.CreateFile(PChar(Path), GENERIC_WRITE, 0, Nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    Handle := CreateFileW(PWideChar(WidePath(Path)), GENERIC_WRITE, 0, Nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
     If Handle = INVALID_HANDLE_VALUE Then
       Begin
         Handle := THandle(-1);
@@ -760,7 +766,8 @@ Begin
     { Concurrent Windows renames can briefly deny access while the previous target is closing. }
     For Attempt := 0 To 4 Do
       Begin
-        If MoveFileEx(PChar(SourcePath), PChar(DestinationPath), MOVEFILE_REPLACE_EXISTING Or MOVEFILE_WRITE_THROUGH) Then
+        If MoveFileExW(PWideChar(WidePath(SourcePath)), PWideChar(WidePath(DestinationPath)),
+          MOVEFILE_REPLACE_EXISTING Or MOVEFILE_WRITE_THROUGH) Then
           Exit(True);
         FailureCode := GetLastOSError;
         If (Not OwnerOnly) Or (Attempt = 4) Or (Not (FailureCode In [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION])) Then
@@ -930,7 +937,7 @@ Begin
   {$ELSE}
     {$IFDEF WINDOWS}
     If Overwrite Then
-      Result := MoveFileExW(PWideChar(UTF8Decode(SourcePath)), PWideChar(UTF8Decode(DestinationPath)), MOVEFILE_REPLACE_EXISTING)
+      Result := MoveFileExW(PWideChar(WidePath(SourcePath)), PWideChar(WidePath(DestinationPath)), MOVEFILE_REPLACE_EXISTING)
     Else
       Result := MoveFileW(PWideChar(UTF8Decode(SourcePath)), PWideChar(UTF8Decode(DestinationPath)));
     {$ELSE}
