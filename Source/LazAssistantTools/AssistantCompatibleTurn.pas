@@ -58,7 +58,7 @@ Type
   End;
 
   TCompatibleCall = Record
-    Backend, ApiBase, Model, Preset, KeySource, KeyEnv, KeyValue, WireApi: String;
+    Backend, ApiBase, Model, Preset, KeySource, KeyEnv, KeyValue, WireApi, InsecureHttpAcceptedFor: String;
     MaxOutputTokens: Integer;
   End;
 
@@ -168,6 +168,7 @@ Begin
     Call.KeyEnv := Item.KeyEnv;
     Call.KeyValue := Item.KeyValue;
     Call.WireApi := Item.WireApi;
+    Call.InsecureHttpAcceptedFor := Item.InsecureHttpAcceptedFor;
     Call.MaxOutputTokens := Item.MaxOutputTokens;
     Result := True;
   Finally
@@ -328,6 +329,7 @@ Function TCompatibleTurnThread.StreamRound(Const RequestJson: String; Out ErrorT
 Var
   Headers, Url, Detail: String;
   StatusCode: Integer;
+  AllowHttp: Boolean;
 Begin
   Result := False;
   ErrorText := '';
@@ -349,7 +351,9 @@ Begin
           ErrorText := 'Cancelled.';
           Exit;
         End;
-      Result := HttpsPostJsonStream(Url, RequestJson, Headers, @AcceptChunk, @StopRequested, Control, StatusCode, ErrorText);
+      AllowHttp := GenericEndpointHttpAllowed(Call.Backend, Call.ApiBase, Call.InsecureHttpAcceptedFor);
+      Result := HttpsPostJsonStream(Url, RequestJson, Headers, @AcceptChunk, @StopRequested, Control, StatusCode,
+        ErrorText, AllowHttp);
     Finally
       Gate.UnbindControl;
     End;
@@ -365,7 +369,7 @@ Begin
   If Not Result Then
     Begin
       If ErrorText = '' Then
-        ErrorText := 'HTTPS request failed.';
+        ErrorText := 'The request failed.';
       Exit;
     End;
   If StatusCode <> 200 Then

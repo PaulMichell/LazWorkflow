@@ -25,10 +25,11 @@ Function EnsureOpenSSLReady(Out ErrorText: String): Boolean;
 { Convenience: empty ErrorText when True. }
 Function EnsureOpenSSLReady: Boolean;
 
-{ HTTPS GET. Prefers WinINet on Windows (no OpenSSL); otherwise TFPHTTPClient.
-  ExtraHeaders is optional "Name: value" lines (with or without CRLF). }
+{ GET. Prefers WinINet on Windows (no OpenSSL); otherwise TFPHTTPClient.
+  ExtraHeaders is optional "Name: value" lines (with or without CRLF).
+  AllowHttp is for a Generic Endpoint loopback or accepted address. Other callers leave it false. }
 Function HttpsGet(Const Url: String; Out ResponseBody: String; Out StatusCode: Integer;
-  Out ErrorText: String; Const ExtraHeaders: String = ''): Boolean;
+  Out ErrorText: String; Const ExtraHeaders: String = ''; AllowHttp: Boolean = False): Boolean;
 { One HTTPS GET of raw bytes. Does not follow a redirect. MaxBytes 0 stores the whole body.
   A larger body fails and leaves Data empty. }
 Function HttpsGetBytes(Const Url: String; Out Data: TBytes; Out StatusCode: Integer;
@@ -43,7 +44,7 @@ Function HttpsPostForm(Const Url, FormBody: String; Out ResponseBody: String;
   IOTimeoutMs 0 keeps the chat default. A positive value bounds this call. }
 Function HttpsPostJson(Const Url, JsonBody, ExtraHeaders: String;
   Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String;
-  IOTimeoutMs: Integer = 0): Boolean;
+  IOTimeoutMs: Integer = 0; AllowHttp: Boolean = False): Boolean;
 
 Type
   { Streaming POST (SSE). OnChunk receives decoded UTF-8 text chunks as they arrive. }
@@ -76,14 +77,21 @@ Type
     Property ResponseRetryAfter: String Read FResponseRetryAfter Write FResponseRetryAfter;
   End;
 
-{ Streaming JSON POST. On Windows uses WinINet (no OpenSSL). Elsewhere OpenSSL/TFPHTTPClient. }
+{ Streaming JSON POST. On Windows uses WinINet (no OpenSSL). Elsewhere OpenSSL/TFPHTTPClient.
+  AllowHttp is for a Generic Endpoint loopback or accepted address. Other callers leave it false. }
 Function HttpsPostJsonStream(Const Url, JsonBody, ExtraHeaders: String;
   OnChunk: THttpsChunkEvent; ShouldStop: THttpsStopCheck; Control: THttpsStreamControl;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
 
 { User-facing hint when OpenSSL is missing (Windows). }
 Function OpenSSLMissingHint: String;
 Function UrlIsHttps(Const Url: String): Boolean;
+/// True for an http:// address. Does not accept https://.
+Function UrlIsHttp(Const Url: String): Boolean;
+/// True only for http://localhost, http://127.0.0.1 and http://[::1], compared as a whole host.
+Function HttpUrlIsLoopback(Const Url: String): Boolean;
+/// True only for the Generic Endpoint, and only for loopback or the exact accepted address.
+Function GenericEndpointHttpAllowed(Const Backend, ApiBase, AcceptedFor: String): Boolean;
 { Extract only a bounded provider error message, not a raw response/request dump. }
 Function HttpsResponseErrorMessage(Const Body: String): String;
 
@@ -332,6 +340,80 @@ Begin
   Result := SameText(Copy(Trim(Url), 1, 8), 'https://');
 End;
 
+Function UrlIsHttp(Const Url: String): Boolean;
+Begin
+  Result := SameText(Copy(Trim(Url), 1, 7), 'http://');
+End;
+
+{ Host only. A prefix test would also trust http://localhost.example.com. }
+Function UrlAuthorityHost(Const Url: String): String;
+Var
+  Rest, Authority: String;
+  Cut, At, Bracket: Integer;
+Begin
+  Result := '';
+  Rest := Trim(Url);
+  Cut := Pos('://', Rest);
+  If Cut < 1 Then
+    Exit;
+  Delete(Rest, 1, Cut + 2);
+  Cut := Length(Rest) + 1;
+  If (Pos('/', Rest) > 0) And (Pos('/', Rest) < Cut) Then
+    Cut := Pos('/', Rest);
+  If (Pos('?', Rest) > 0) And (Pos('?', Rest) < Cut) Then
+    Cut := Pos('?', Rest);
+  If (Pos('#', Rest) > 0) And (Pos('#', Rest) < Cut) Then
+    Cut := Pos('#', Rest);
+  Authority := Copy(Rest, 1, Cut - 1);
+  At := LastDelimiter('@', Authority);
+  If At > 0 Then
+    Delete(Authority, 1, At);
+  If Authority = '' Then
+    Exit;
+  If Authority[1] = '[' Then
+    Begin
+      Bracket := Pos(']', Authority);
+      If Bracket > 2 Then
+        Result := Copy(Authority, 2, Bracket - 2);
+      Exit;
+    End;
+  Cut := Pos(':', Authority);
+  If Cut > 1 Then
+    Result := Copy(Authority, 1, Cut - 1)
+  Else If Cut <> 1 Then
+    Result := Authority;
+End;
+
+Function HttpUrlIsLoopback(Const Url: String): Boolean;
+Var
+  Host: String;
+Begin
+  Result := False;
+  If Not UrlIsHttp(Url) Then
+    Exit;
+  Host := UrlAuthorityHost(Url);
+  Result := SameText(Host, 'localhost') Or (Host = '127.0.0.1') Or SameText(Host, '::1');
+End;
+
+Function GenericEndpointHttpAllowed(Const Backend, ApiBase, AcceptedFor: String): Boolean;
+Var
+  Base: String;
+Begin
+  Result := False;
+  If Backend <> 'openai-compatible' Then
+    Exit;
+  Base := Trim(ApiBase);
+  If HttpUrlIsLoopback(Base) Then
+    Exit(True);
+  { Exact address, not a prefix and not a yes/no flag. A changed URL asks again. }
+  Result := UrlIsHttp(Base) And (Base <> '') And (Base = Trim(AcceptedFor));
+End;
+
+Function SchemeAccepted(Const Url: String; AllowHttp: Boolean): Boolean;
+Begin
+  Result := UrlIsHttps(Url) Or (AllowHttp And UrlIsHttp(Url));
+End;
+
 Function OpenSSLMissingHint: String;
 Begin
   {$IFDEF WINDOWS}
@@ -384,7 +466,7 @@ End;
 
 Function HttpsViaFpHttp(Const Method, Url, ContentType, Body, ExtraHeaders: String;
   Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String;
-  IOTimeoutMs: Integer = 0): Boolean;
+  IOTimeoutMs: Integer = 0; AllowHttp: Boolean = False): Boolean;
 Var
   Client: TFPHTTPClient;
   BodyStream: TStringStream;
@@ -396,12 +478,12 @@ Begin
   ResponseBody := '';
   StatusCode := 0;
   ErrorText := '';
-  If Not UrlIsHttps(Url) Then
+  If Not SchemeAccepted(Url, AllowHttp) Then
     Begin
       ErrorText := 'HTTPS URL required.';
       Exit;
     End;
-  If SameText(Copy(Url, 1, 8), 'https://') Then
+  If UrlIsHttps(Url) Then
     If Not EnsureOpenSSLReady(SslErr) Then
       Begin
         ErrorText := SslErr;
@@ -588,13 +670,13 @@ Begin
 End;
 
 Function HttpsGet(Const Url: String; Out ResponseBody: String; Out StatusCode: Integer;
-  Out ErrorText: String; Const ExtraHeaders: String): Boolean;
+  Out ErrorText: String; Const ExtraHeaders: String; AllowHttp: Boolean = False): Boolean;
 {$IFDEF WINDOWS}
 Var
   RequestSent: Boolean;
 {$ENDIF}
 Begin
-  If Not UrlIsHttps(Url) Then
+  If Not SchemeAccepted(Url, AllowHttp) Then
     Begin
       ResponseBody := '';
       StatusCode := 0;
@@ -603,13 +685,14 @@ Begin
       Exit;
     End;
   {$IFDEF WINDOWS}
-  If TryWinINetRequest('GET', Url, '', '', ExtraHeaders, ResponseBody, StatusCode, ErrorText, RequestSent) Then
+  If TryWinINetRequest('GET', Url, '', '', ExtraHeaders, ResponseBody, StatusCode, ErrorText, RequestSent,
+    0, False, Nil, 'application/json', 0, AllowHttp) Then
     Begin
       Result := True;
       Exit;
     End;
   {$ENDIF}
-  Result := HttpsViaFpHttp('GET', Url, '', '', ExtraHeaders, ResponseBody, StatusCode, ErrorText);
+  Result := HttpsViaFpHttp('GET', Url, '', '', ExtraHeaders, ResponseBody, StatusCode, ErrorText, 0, AllowHttp);
 End;
 
 Function HttpsPostForm(Const Url, FormBody: String; Out ResponseBody: String;
@@ -647,13 +730,13 @@ End;
 
 Function HttpsPostJson(Const Url, JsonBody, ExtraHeaders: String;
   Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String;
-  IOTimeoutMs: Integer = 0): Boolean;
+  IOTimeoutMs: Integer = 0; AllowHttp: Boolean = False): Boolean;
 {$IFDEF WINDOWS}
 Var
   RequestSent: Boolean;
 {$ENDIF}
 Begin
-  If Not UrlIsHttps(Url) Then
+  If Not SchemeAccepted(Url, AllowHttp) Then
     Begin
       ResponseBody := '';
       StatusCode := 0;
@@ -663,7 +746,7 @@ Begin
     End;
   {$IFDEF WINDOWS}
   If TryWinINetRequest('POST', Url, 'application/json', JsonBody, ExtraHeaders,
-    ResponseBody, StatusCode, ErrorText, RequestSent, IOTimeoutMs) Then
+    ResponseBody, StatusCode, ErrorText, RequestSent, IOTimeoutMs, False, Nil, 'application/json', 0, AllowHttp) Then
     Begin
       Result := True;
       Exit;
@@ -675,7 +758,7 @@ Begin
     End;
   {$ENDIF}
   Result := HttpsViaFpHttp('POST', Url, 'application/json', JsonBody, ExtraHeaders,
-    ResponseBody, StatusCode, ErrorText, IOTimeoutMs);
+    ResponseBody, StatusCode, ErrorText, IOTimeoutMs, AllowHttp);
 End;
 
 Function HeaderLineValue(Headers: TStrings; Const Name: String): String;
@@ -707,7 +790,7 @@ End;
 
 Function HttpsPostJsonStream(Const Url, JsonBody, ExtraHeaders: String;
   OnChunk: THttpsChunkEvent; ShouldStop: THttpsStopCheck; Control: THttpsStreamControl;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
 Var
   Client: TFPHTTPClient;
   BodyStream: TStringStream;
@@ -717,7 +800,7 @@ Begin
   Result := False;
   StatusCode := 0;
   ErrorText := '';
-  If Not UrlIsHttps(Url) Then
+  If Not SchemeAccepted(Url, AllowHttp) Then
     Begin
       ErrorText := 'HTTPS URL required.';
       Exit;
@@ -726,11 +809,11 @@ Begin
   { Existing Windows path: WinINet so streamed chat works without OpenSSL DLLs.
     New HTTPS behaviour goes through the fpHTTP path first. }
   Result := TryWinINetPostJsonStream(Url, JsonBody, ExtraHeaders, TWinINetChunkEvent(OnChunk),
-    TWinINetStopCheck(ShouldStop), Control, StatusCode, ErrorText);
+    TWinINetStopCheck(ShouldStop), Control, StatusCode, ErrorText, AllowHttp);
   Exit;
   {$ENDIF}
 
-  If SameText(Copy(Url, 1, 8), 'https://') And (Not EnsureOpenSSLReady(SslErr)) Then
+  If UrlIsHttps(Url) And (Not EnsureOpenSSLReady(SslErr)) Then
     Begin
       ErrorText := SslErr;
       Exit;

@@ -859,6 +859,8 @@ Begin
       If Item.Backend = 'openai-compatible' Then
         Result.Add('preset', Item.Preset);
       Result.Add('api_base', Item.ApiBase);
+      If Item.InsecureHttpAcceptedFor <> '' Then
+        Result.Add('insecure_http_accepted_for', Item.InsecureHttpAcceptedFor);
       Result.Add('key_source', Item.KeySource);
       Result.Add('key_env', Item.KeyEnv);
       { Stored key stays in this assistant section. Do not log KeyValue. }
@@ -912,6 +914,8 @@ Begin
     Item.MaxOutputTokens := Obj.Get('max_output_tokens', 0);
   Item.Preset := Obj.Get('preset', Item.Preset);
   Item.ApiBase := Obj.Get('api_base', Item.ApiBase);
+  If Item.Backend = 'openai-compatible' Then
+    Item.InsecureHttpAcceptedFor := Obj.Get('insecure_http_accepted_for', '');
   Item.KeySource := Obj.Get('key_source', Item.KeySource);
   Item.KeyEnv := Obj.Get('key_env', Item.KeyEnv);
   Item.KeyValue := Obj.Get('key_value', Item.KeyValue);

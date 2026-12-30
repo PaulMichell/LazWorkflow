@@ -65,6 +65,15 @@ Begin
     Check('Claude round-trip', (Store[2].Runtime = '/bin/claude') And (Store[2].ReasoningEffort = 'high'));
     Check('compatible round-trip', (Store[3].Preset = 'custom') And (Store[3].WireApi = 'chat-completions') And
       (Store[3].KeyEnv = 'LOCAL_KEY'));
+    Store[3].ApiBase := 'http://192.168.1.9:11434/v1';
+    Store[3].InsecureHttpAcceptedFor := 'http://192.168.1.9:11434/v1';
+    Check('save accepted http address', Store.Save);
+    Store.Load;
+    Check('accepted http address round-trips', (Store.Count = 4) And
+      (Store[3].ApiBase = 'http://192.168.1.9:11434/v1') And
+      (Store[3].InsecureHttpAcceptedFor = 'http://192.168.1.9:11434/v1'));
+    Policy.LoadFromFile(WorkflowSettingsPath);
+    Check('accepted http address is stored on the connection', Pos('insecure_http_accepted_for', Policy.Text) > 0);
     Policy.Text := '{"assistant":{"active_connection":"l2","connections":[' +
       '{"id":"l2","name":"Claude config","backend":"claude","model":"haiku","thinking":"low","approval":"ask",' +
       '"config":{"runtime":"/only/config/claude","models_json":"[]"}}]}}';

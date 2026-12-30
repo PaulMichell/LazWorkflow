@@ -27,11 +27,11 @@ Procedure PreloadOpenSslLibraries;
 Function TryWinINetRequest(Const Method, Url, ContentType, Body, ExtraHeaders: String;
   Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String; Out RequestSent: Boolean;
   IOTimeoutMs: Integer = 0; NoRedirect: Boolean = False; CaptureBytes: Pointer = Nil;
-  Const AcceptValue: String = 'application/json'; MaxBytes: Integer = 0): Boolean;
+  Const AcceptValue: String = 'application/json'; MaxBytes: Integer = 0; AllowHttp: Boolean = False): Boolean;
 /// Streaming JSON POST. False on hosts without WinINet so the caller uses fpHTTP.
 Function TryWinINetPostJsonStream(Const Url, JsonBody, ExtraHeaders: String;
   OnChunk: TWinINetChunkEvent; ShouldStop: TWinINetStopCheck; Control: TObject;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
 /// Closes WinINet handles bound to Control. Safe to call twice. Does not delete anything.
 Function CloseWinINetStream(Control: TObject): Boolean;
 
@@ -155,10 +155,10 @@ Begin
 End;
 
 Function CrackUrlParts(Const Url: String; Out Host, Path: String; Out Port: INTERNET_PORT;
-  Out UseHttps: Boolean): Boolean;
+  Out UseHttps: Boolean; AllowHttp: Boolean): Boolean;
 Var
-  Rest, HostPort: String;
-  SlashPos, ColonPos, SchemeEnd: Integer;
+  Rest, HostPort, Scheme: String;
+  SlashPos, ColonPos, SchemeEnd, Bracket: Integer;
 Begin
   { Simple URL split — avoids A/W InternetCrackUrl mismatches under UNICODE. }
   Result := False;
@@ -169,8 +169,9 @@ Begin
   SchemeEnd := Pos('://', Url);
   If SchemeEnd < 1 Then
     Exit;
-  UseHttps := SameText(Copy(Url, 1, SchemeEnd - 1), 'https');
-  If Not UseHttps Then
+  Scheme := Copy(Url, 1, SchemeEnd - 1);
+  UseHttps := SameText(Scheme, 'https');
+  If Not UseHttps And Not (AllowHttp And SameText(Scheme, 'http')) Then
     Exit;
   Rest := Copy(Url, SchemeEnd + 3, MaxInt);
   SlashPos := Pos('/', Rest);
@@ -189,9 +190,23 @@ Begin
   ColonPos := Pos('@', HostPort);
   If ColonPos > 0 Then
     HostPort := Copy(HostPort, ColonPos + 1, MaxInt);
-  ColonPos := Pos(':', HostPort);
-  If ColonPos > 0 Then
+  { A colon split would treat [::1] as an empty host. InternetConnect wants the brackets. }
+  If HostPort[1] = '[' Then
     Begin
+      Bracket := Pos(']', HostPort);
+      If Bracket < 2 Then
+        Exit;
+      Host := Copy(HostPort, 1, Bracket);
+      If Bracket < Length(HostPort) Then
+        Begin
+          If HostPort[Bracket + 1] <> ':' Then
+            Exit;
+          Port := INTERNET_PORT(StrToIntDef(Copy(HostPort, Bracket + 2, MaxInt), 0));
+        End;
+    End
+  Else If Pos(':', HostPort) > 0 Then
+    Begin
+      ColonPos := Pos(':', HostPort);
       Host := Copy(HostPort, 1, ColonPos - 1);
       Port := INTERNET_PORT(StrToIntDef(Copy(HostPort, ColonPos + 1, MaxInt), 0));
     End
@@ -302,7 +317,7 @@ End;
 Function TryWinINetRequest(Const Method, Url, ContentType, Body, ExtraHeaders: String;
   Out ResponseBody: String; Out StatusCode: Integer; Out ErrorText: String; Out RequestSent: Boolean;
   IOTimeoutMs: Integer; NoRedirect: Boolean; CaptureBytes: Pointer; Const AcceptValue: String;
-  MaxBytes: Integer): Boolean;
+  MaxBytes: Integer; AllowHttp: Boolean = False): Boolean;
 {$IFDEF WINDOWS}
 Var
   Session, Connect, Request: HINTERNET;
@@ -333,7 +348,7 @@ Begin
   Bytes := TBytesPointer(CaptureBytes);
   If Assigned(Bytes) Then
     SetLength(Bytes^, 0);
-  If Not CrackUrlParts(Url, Host, Path, Port, UseHttps) Then
+  If Not CrackUrlParts(Url, Host, Path, Port, UseHttps, AllowHttp) Then
     Begin
       ErrorText := 'Invalid URL: ' + Url;
       Exit;
@@ -454,7 +469,7 @@ End;
 
 Function TryWinINetPostJsonStream(Const Url, JsonBody, ExtraHeaders: String;
   OnChunk: TWinINetChunkEvent; ShouldStop: TWinINetStopCheck; Control: TObject;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
 {$IFDEF WINDOWS}
 Var
   Session, Connect, Request: HINTERNET;
@@ -479,7 +494,7 @@ Begin
   Request := Nil;
   Registered := False;
   Utf8Carry := '';
-  If Not CrackUrlParts(Url, Host, Path, Port, UseHttps) Then
+  If Not CrackUrlParts(Url, Host, Path, Port, UseHttps, AllowHttp) Then
     Begin
       ErrorText := 'Invalid URL: ' + Url;
       Exit;

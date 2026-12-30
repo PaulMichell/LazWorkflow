@@ -327,6 +327,9 @@ Uses
   AssistantGrokSettings, AssistantClaudeSettings, AssistantCompatibleSettings, AssistantOpenRouterSettings,
   LCLIntf, LazIDEIntf, FileUtil, LazFileUtils;
 
+Function ConfirmGenericHttp(Item: TAssistantConnection): Boolean; Forward;
+Function ConfirmAllGenericHttp(Store: TAssistantConnections): Boolean; Forward;
+
 Procedure AddFallbackModels(List: TStrings);
 Begin
   If List.IndexOf(AssistantConfigDefaultModel) < 0 Then
@@ -1348,6 +1351,8 @@ Begin
       MessageDlg('Choose the runtime and sign in or refresh models first.', mtInformation, [mbOK], 0);
       Exit;
     End;
+  If Not ConfirmAllGenericHttp(Connections) Then
+    Exit;
   PreviousId := Connections.ActiveId;
   Connections.ActiveId := Connections[SelectedConnection].Id;
   If Not Connections.Save Then
@@ -1666,6 +1671,11 @@ Begin
   Item := Connections[SelectedConnection];
   If Item.Backend <> 'openai-compatible' Then
     Exit;
+  If Not ConfirmGenericHttp(Item) Then
+    Begin
+      CompatibleStatusLabel.Caption := 'This address was not accepted.';
+      Exit;
+    End;
   KeptModel := Trim(CompatibleModelCombo.Text);
   Client := TAssistantCompatibleClient.Create;
   Models := TStringList.Create;
@@ -2420,6 +2430,50 @@ Begin
   RefreshAuthStatus;
 End;
 
+Const
+  InsecureHttpLead =
+    'This address uses HTTP, so the connection is not encrypted. Your API key, prompts, source code and the replies ' +
+    'can be read or altered by anyone on the network path. Only continue if you trust the network between this PC and the server.';
+
+Function ConfirmGenericHttp(Item: TAssistantConnection): Boolean;
+Var
+  Base, Who, Prompt: String;
+Begin
+  Result := True;
+  If (Not Assigned(Item)) Or (Item.Backend <> 'openai-compatible') Then
+    Exit;
+  Base := Trim(Item.ApiBase);
+  If (Base = '') Or UrlIsHttps(Base) Or HttpUrlIsLoopback(Base) Then
+    Exit;
+  If UrlIsHttp(Base) And (Base = Trim(Item.InsecureHttpAcceptedFor)) Then
+    Exit;
+  If Not UrlIsHttp(Base) Then
+    Begin
+      MessageDlg('API base URL must be HTTP or HTTPS (for example http://127.0.0.1:11434/v1).', mtError, [mbOK], 0);
+      Exit(False);
+    End;
+  Who := Trim(Item.Name);
+  If Who = '' Then
+    Who := 'Generic Endpoint';
+  Prompt := InsecureHttpLead + LineEnding + LineEnding + Who + LineEnding + Base + LineEnding + LineEnding +
+    'Use this address anyway?';
+  If MessageDlg(Prompt, mtWarning, [mbYes, mbNo], 0, mbNo) <> mrYes Then
+    Exit(False);
+  Item.InsecureHttpAcceptedFor := Base;
+End;
+
+Function ConfirmAllGenericHttp(Store: TAssistantConnections): Boolean;
+Var
+  Index: Integer;
+Begin
+  Result := True;
+  If Not Assigned(Store) Then
+    Exit;
+  For Index := 0 To Store.Count - 1 Do
+    If Not ConfirmGenericHttp(Store[Index]) Then
+      Exit(False);
+End;
+
 Procedure TAssistantSettingsForm.FormCloseQuery(Sender: TObject; Var CanClose: Boolean);
 Var
   Note: String;
@@ -2447,6 +2501,11 @@ Begin
     Begin
       CanClose := False;
       MessageDlg('The current ChatGPT connection needs a runtime and model.', mtInformation, [mbOK], 0);
+      Exit;
+    End;
+  If Not ConfirmAllGenericHttp(Connections) Then
+    Begin
+      CanClose := False;
       Exit;
     End;
   { A Codex or compatible edit must not be blocked by the Grok panel left over from another row. }

@@ -61,6 +61,8 @@ the model the same view of the project that you have:
   - **OpenRouter**, with a model catalogue and the credit balance, over the chat completions API. Tick *May Draw
     Images* and choose one of its image models to let it save a still image into the project.
   - **Generic Endpoint**, any `/v1/chat/completions` compatible server, including a local model server.
+    HTTP is allowed for `localhost`, `127.0.0.1` and `[::1]`. Any other HTTP address asks before it is saved, because
+    the API key and prompts are not encrypted.
 - **Modes that match how you work.** Chat, Inspect, Document, Plan and Build. Each mode gives the model a different set
   of tools. Inspect can read but not change anything. Build can edit, compile and run.
 - **Plans you can read.** In Plan mode the assistant writes a Markdown plan into `Documents/`, with numbered sections,

@@ -41,9 +41,9 @@ Type
     FPost: TCompatibleHttpPost;
   Protected
     Function DoGet(Const Url, ExtraHeaders: String; Out ResponseBody: String; Out StatusCode: Integer;
-      Out ErrorText: String): Boolean;
+      Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
     Function DoPost(Const Url, JsonBody, ExtraHeaders: String; Out ResponseBody: String;
-      Out StatusCode: Integer; Out ErrorText: String): Boolean;
+      Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean = False): Boolean;
     /// GET {ApiBase}{Path} with the chat bearer header. True when a status comes back. Does not log the key.
     Function FetchGet(Connection: TAssistantConnection; Const Path: String; Out Body: String; Out StatusCode: Integer;
       Out ErrorText: String): Boolean;
@@ -418,8 +418,14 @@ Begin
     End;
 End;
 
+Function ConnectionAllowsHttp(Connection: TAssistantConnection): Boolean;
+Begin
+  Result := Assigned(Connection) And
+    GenericEndpointHttpAllowed(Connection.Backend, Connection.ApiBase, Connection.InsecureHttpAcceptedFor);
+End;
+
 Function TAssistantCompatibleClient.DoGet(Const Url, ExtraHeaders: String; Out ResponseBody: String;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean): Boolean;
 Begin
   ResponseBody := '';
   StatusCode := 0;
@@ -427,11 +433,11 @@ Begin
   If Assigned(FGet) Then
     Result := FGet(Url, ExtraHeaders, ResponseBody, StatusCode, ErrorText)
   Else
-    Result := HttpsGet(Url, ResponseBody, StatusCode, ErrorText, ExtraHeaders);
+    Result := HttpsGet(Url, ResponseBody, StatusCode, ErrorText, ExtraHeaders, AllowHttp);
 End;
 
 Function TAssistantCompatibleClient.DoPost(Const Url, JsonBody, ExtraHeaders: String; Out ResponseBody: String;
-  Out StatusCode: Integer; Out ErrorText: String): Boolean;
+  Out StatusCode: Integer; Out ErrorText: String; AllowHttp: Boolean): Boolean;
 Begin
   ResponseBody := '';
   StatusCode := 0;
@@ -439,7 +445,7 @@ Begin
   If Assigned(FPost) Then
     Result := FPost(Url, JsonBody, ExtraHeaders, ResponseBody, StatusCode, ErrorText)
   Else
-    Result := HttpsPostJson(Url, JsonBody, ExtraHeaders, ResponseBody, StatusCode, ErrorText);
+    Result := HttpsPostJson(Url, JsonBody, ExtraHeaders, ResponseBody, StatusCode, ErrorText, 0, AllowHttp);
 End;
 
 Function TAssistantCompatibleClient.FetchGet(Connection: TAssistantConnection; Const Path: String; Out Body: String;
@@ -458,10 +464,10 @@ Begin
   Headers := RequestHeaders(Connection.Preset, Connection.Backend, Key);
   Key := '';
   Url := JoinApiUrl(Connection.ApiBase, Path);
-  If Not DoGet(Url, Headers, Body, StatusCode, ErrorText) Then
+  If Not DoGet(Url, Headers, Body, StatusCode, ErrorText, ConnectionAllowsHttp(Connection)) Then
     Begin
       If ErrorText = '' Then
-        ErrorText := 'HTTPS request failed.';
+        ErrorText := 'The request failed.';
       Exit;
     End;
   Result := True;
@@ -525,10 +531,10 @@ Begin
   End;
   ResponseBody := '';
   StatusCode := 0;
-  If Not DoPost(Url, Body, Headers, ResponseBody, StatusCode, ErrorText) Then
+  If Not DoPost(Url, Body, Headers, ResponseBody, StatusCode, ErrorText, ConnectionAllowsHttp(Connection)) Then
     Begin
       If ErrorText = '' Then
-        ErrorText := 'HTTPS request failed.';
+        ErrorText := 'The request failed.';
       Exit;
     End;
   If StatusCode <> 200 Then

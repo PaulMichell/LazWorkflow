@@ -12,8 +12,8 @@ Uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Classes, SysUtils, fpjson, Interfaces, AssistantConnections, AssistantCompatibleClient, AssistantOpenRouter,
-  AssistantAccountUsage;
+  Classes, SysUtils, fpjson, Interfaces, AssistantConnections, AssistantCompatibleClient, AssistantHttps,
+  AssistantOpenRouter, AssistantAccountUsage;
 
 Const
   FixtureKey = 'fixture-secret-key';
@@ -133,6 +133,25 @@ Var
   Catalogue: TOpenRouterModelArray;
   Purchased, Used, Remaining: Double;
 Begin
+  Check('loopback http is allowed without acceptance',
+    GenericEndpointHttpAllowed('openai-compatible', 'http://127.0.0.1:11434/v1', ''));
+  Check('localhost name is loopback', GenericEndpointHttpAllowed('openai-compatible', 'HTTP://LocalHost/v1', ''));
+  Check('ipv6 loopback is allowed', GenericEndpointHttpAllowed('openai-compatible', 'http://[::1]:11434/v1', ''));
+  Check('localhost prefix is not loopback',
+    Not GenericEndpointHttpAllowed('openai-compatible', 'http://localhost.example.com/v1', ''));
+  Check('userinfo does not make a remote host loopback', Not HttpUrlIsLoopback('http://localhost@192.168.1.9/v1'));
+  Check('userinfo on loopback is still loopback', HttpUrlIsLoopback('http://user:pass@127.0.0.1:11434/v1'));
+  Check('remote http needs the exact address',
+    Not GenericEndpointHttpAllowed('openai-compatible', 'http://192.168.1.9:11434/v1', ''));
+  Check('remote http matches the accepted address',
+    GenericEndpointHttpAllowed('openai-compatible', 'http://192.168.1.9:11434/v1', 'http://192.168.1.9:11434/v1'));
+  Check('a changed remote address is not accepted',
+    Not GenericEndpointHttpAllowed('openai-compatible', 'http://192.168.1.10:11434/v1', 'http://192.168.1.9:11434/v1'));
+  Check('https does not use the http allowance',
+    Not GenericEndpointHttpAllowed('openai-compatible', 'https://example.test/v1', 'https://example.test/v1'));
+  Check('openrouter cannot opt into http',
+    Not GenericEndpointHttpAllowed('openrouter', 'http://127.0.0.1:11434/v1', 'http://127.0.0.1:11434/v1'));
+  Check('https remains https', UrlIsHttps('https://api.x.ai/v1') And Not UrlIsHttp('https://api.x.ai/v1'));
   NextStatus := 200;
   NextBody := ModelListBody;
   LastUrl := '';

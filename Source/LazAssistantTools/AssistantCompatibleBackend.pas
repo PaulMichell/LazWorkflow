@@ -39,12 +39,21 @@ Begin
     Item.KeyValue := Config.Get('key_value', Item.KeyValue);
   If Config.Find('wire_api') <> Nil Then
     Item.WireApi := Config.Get('wire_api', Item.WireApi);
+  If Config.Find('insecure_http_accepted_for') <> Nil Then
+    Item.InsecureHttpAcceptedFor := Config.Get('insecure_http_accepted_for', '');
 End;
 
 Procedure CollectCompatibleConfig(Item: TAssistantConnection; Config: TJSONObject);
+Var
+  Index: Integer;
 Begin
   If Not Assigned(Item) Or Not Assigned(Config) Then
     Exit;
+  Index := Config.IndexOfName('insecure_http_accepted_for');
+  If Index >= 0 Then
+    Config.Delete(Index);
+  If Item.InsecureHttpAcceptedFor <> '' Then
+    Config.Add('insecure_http_accepted_for', Item.InsecureHttpAcceptedFor);
 End;
 
 Function CompatibleCapabilitySet: TAssistantCapabilitySet;

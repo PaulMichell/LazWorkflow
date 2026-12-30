@@ -38,7 +38,7 @@ Type
     Function GetAutomaticName: Boolean;
   Public
     Id, Backend, Model, ReasoningEffort, ApprovalMode: String;
-    Runtime, SearchMode, AnswerVerbosity, Preset, ApiBase: String;
+    Runtime, SearchMode, AnswerVerbosity, Preset, ApiBase, InsecureHttpAcceptedFor: String;
     KeySource, KeyEnv, KeyValue, WireApi: String;
     CachedModelsJson: String;
     SearchCitations: Boolean;
@@ -247,6 +247,8 @@ Begin
     PutText(Item.BackendConfig, 'preset', Source.Get('preset', ''));
   If Source.Find('api_base') <> Nil Then
     PutText(Item.BackendConfig, 'api_base', Source.Get('api_base', ''));
+  If Source.Find('insecure_http_accepted_for') <> Nil Then
+    PutText(Item.BackendConfig, 'insecure_http_accepted_for', Source.Get('insecure_http_accepted_for', ''));
   If Source.Find('key_source') <> Nil Then
     PutText(Item.BackendConfig, 'key_source', Source.Get('key_source', ''));
   If Source.Find('key_env') <> Nil Then
@@ -419,6 +421,7 @@ Begin
   MaxOutputTokens := 0;
   Preset := '';
   ApiBase := '';
+  InsecureHttpAcceptedFor := '';
   KeySource := 'env';
   KeyEnv := '';
   KeyValue := '';
