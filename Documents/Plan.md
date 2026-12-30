@@ -15,7 +15,7 @@ This plan needs no image files, and none were generated.
 - Writing each partial result through `SelText` adds an undo entry every time. The history holds 200 entries, so one long dictation would push out the user's own edits. The memo needs a provisional text span (2.1).
 - `SpellSession` does not self-register its engines. It uses a `Case` and one `{$IFDEF DARWIN}`. Speech engines do self-register, but the default engine is explicitly Vosk and never depends on the uses clause.
 - A design-time package compiles all of its units on every platform. Platform code is therefore guarded inside each engine unit, as in `SpellEngineMacOS.pas`. Forms contain no platform conditionals.
-- The host executable is the Lazarus IDE. "Next to the executable" is the wrong place for a model, and this project does not own the IDE's `Info.plist`.
+- The host executable is the Lazarus IDE. "Next to the executable" is the wrong place for a model, and the IDE's `Info.plist` belongs to the Lazarus sources. A build step keeps the microphone text in it (7.2).
 - SAPI and the shared capture unit cannot both own the microphone. Each engine declares whether it captures its own audio.
 
 ### Engine choice
@@ -76,6 +76,8 @@ The locations are those after section 6. Until 6.4, `SpeechConfig`, `SpeechSetti
 | `SpeechEngineSherpa` | `Source/SpeechInput` | sherpa-onnx as the engine itself, for other languages (9.4) |
 | `SpeechDownloads` | `Source/LazWorkflowSpeech` | Table of the libraries and models that can be installed (9.2) |
 | `SpeechInstaller` | `Source/LazWorkflowSpeech` | Downloads, checks and installs the chosen parts when the user asks (6.7, 9.2) |
+| `SpeechTransferMacOS` | `Source/LazWorkflowSpeech` | HTTPS through macOS for the installer (7.3) |
+| `MicrophoneUsage` | `Source/LazWorkflowSpeech` | Adds the microphone text to the Lazarus bundle when the IDE is built (7.2) |
 | `RegLazWorkflowSpeech` | `Source/LazWorkflowSpeech` | Designer registration for the optional package |
 
 All code follows `Documents/free-pascal-engineer.md`. Each item ends with a commit that compiles by itself.
@@ -448,9 +450,21 @@ Progress, 25 December 2026, on Windows 11 with the user's approval for the downl
 Done when the Win64 packages compile both ways, the speech tests pass, and the 5.2 checks succeed in the Windows IDE.
 
 ### 7.2 Add macOS microphone permission
-Status: blocked
+Status: in progress
 
-User action: after 6.9, on a Mac, confirm who will maintain the Lazarus application bundle's `Info.plist`, then set this to `not started`.
+Decided by the user on 29 December 2026: a build step maintains the Lazarus application bundle's `Info.plist`. It is not edited by hand.
+
+Written on 29 December 2026 on an Intel Mac:
+
+- `RegLazWorkflowSpeech` registers a handler that Lazarus calls before it builds itself. `MicrophoneUsage` then adds the key to `lazarus.app` and changes nothing else. An "execute before" command in the package was not used: it would run on every platform, and not when the package is up to date.
+- The handler is in the running IDE, so the first build after installing the package does not have it. A second build adds the key.
+- `lazarus.app` and its program have no signature here, so nothing has to be signed again. A signed bundle is refused and left as it was.
+- `SpeechPermission` reads the key and the permission. `SpeechCapture` asks it at every start, and the *Dictate* buttons give its reason.
+- `SpeechPermissionTest` covers the reasons and the build step. The step was also run on a copy of the real `Info.plist`, which `plutil` then accepted. The state of a program without a bundle was undecided, and it was not asked.
+
+Still to do in the IDE, by the user: missing key, undecided, allowed and denied, and whether macOS asks again after a rebuild. If no sound arrives while macOS is asking, the first dictation can end with the message about no sound for 3 seconds. Check that too.
+
+- Write the build step. It adds `NSMicrophoneUsageDescription` when it is missing, keeps every other key, and changes nothing when run again. Check whether the bundle must be signed again afterwards.
 
 - Microphone access needs `NSMicrophoneUsageDescription` in the bundle of the running program, which is Lazarus. macOS can terminate a program that asks without it. Vosk does not need the speech recognition key.
 - Complete `SpeechPermission.pas`: before PortAudio opens a device, read the key from the main bundle. If it is missing, report dictation as unavailable and do not open the microphone.
@@ -463,7 +477,24 @@ Done when missing key, undecided, allowed and denied each behave as described wi
 ### 7.3 Run Vosk on macOS
 Status: blocked
 
-User action: set this to `not started` on the Mac after 7.2 is complete.
+Blocked by the checks in the IDE that 7.2 still needs. User action: when those are done, dictate in the macOS IDE as in 5.2.
+
+Found on 29 December 2026 on an Intel Mac:
+
+| Part | Source | Details |
+|------|--------|---------|
+| Vosk 0.3.44 | PyPI package `vosk` | Newest for macOS. The file is misnamed `libvosk.dyld`, so it is installed as `libvosk.dylib`. Intel (macOS 10.9) and Apple silicon (11.0) in one file. |
+| PortAudio 19.7.0 | PyPI package `sounddevice` 0.5.6 | `libportaudio.dylib`, for the same processors and versions. |
+
+- Both need only libraries of macOS. The Apple silicon parts have an ad hoc signature.
+- `SpeechDownloads` has both for Intel and Apple silicon. Real downloads were installed in a scratch folder, and Vosk recognised the test recording on Intel. Apple silicon has not been tried.
+- Files from the installer have no quarantine mark, so macOS did not block them. The README says what to do with files from a browser.
+- The installer uses macOS networking (`SpeechTransferMacOS`), not OpenSSL.
+- sherpa-onnx 2.0.4 is installed from the PyPI package `sherpa-onnx-core`, with one file for Intel (macOS 10.15) and one for Apple silicon (11.0). It finds the ONNX Runtime beside it, and both need only libraries of macOS. The Apple silicon files have valid signatures.
+- On Intel, the library, Moonshine base and Parakeet Ultra were installed from their real addresses. `SpeechEngineSherpaTest` and `SpeechCorrectionTest` recognised the fixture with both models: Moonshine in 0.1 seconds and Parakeet Ultra in 0.2. Parakeet v2 was not tried on macOS.
+- whisper.cpp 1.9.6 is installed from the Apple framework in its release `b5907`, one file for both processors, and needs macOS 13.3. Only the library is taken out, as `libwhisper.1.dylib`. It calls itself `1.9.6-dev`; its `whisper.h` has the same records, so that name is accepted on macOS.
+- macOS chooses the Metal language by the SDK version in the main program. Free Pascal writes 10.8 on Intel, so whisper.cpp cannot compile its Metal code and no model loaded. The corrector uses the processor on Intel, and elsewhere tries again without the graphics card when a model does not load.
+- On Intel, the library and all three models were installed from their real addresses, and `SpeechCorrectionTest` recognised the fixture: base in 0.4 seconds, small in 1.1, large turbo in 3.7. Apple silicon was not tried.
 
 - Check that the published Vosk library contains the processor type of the IDE, Apple silicon or Intel. An Apple silicon IDE cannot load an Intel-only library. If no suitable build exists, record that and consider building it or using 8.3.
 - Find a PortAudio library for the same processor type and record its source.
@@ -572,3 +603,28 @@ Requested by the user on 27 December 2026, because both Vosk models are for US E
 - Let the Speech page choose, install and test it.
 
 Done when the speech tests and `--package-check` pass with the real library and all three models. Speech in another language is tried in 9.3, because there is no recording of one to test with.
+
+### 9.5 Install the other recognisers and models on Windows
+Status: complete
+
+Requested by the user on 28 December 2026. Before this, Windows could install only Vosk, its small model and PortAudio.
+
+- Add the Win64 builds of the same versions to `SpeechDownloads`: sherpa-onnx 2.0.4 from the authors' package on PyPI, and whisper.cpp 1.9.6 from its release `b5907`. Both publishers give SHA-256 values, and they match.
+- Keep one row for each model file, without a platform, because the files are the same everywhere. A platform without a library is still refused.
+- `whisper.dll` does not export the ggml functions, and Windows does not search the libraries that it needs. Find them in `ggml.dll` and `ggml-base.dll` beside it.
+- whisper.cpp for Windows needs the Microsoft Visual C++ runtime with OpenMP. The installer cannot add it, so a failed load suggests it, and the README names it.
+
+Results on Windows 11, committed in `ba5f9ebf`: every file was installed from its real address. `SpeechInstallerTest`, `SpeechCorrectionTest`, `SpeechEngineSherpaTest` and `SpeechEngineVoskTest` passed with the real libraries, all six models of the second pass and the larger Vosk model. Moonshine and Whisper base English also loaded from a folder with accented and Russian letters. For the 3.5 second fixture, recognition took:
+
+| Model | Load | Recognise |
+|---|---|---|
+| Moonshine base | 0.7 s | 0.09 s |
+| Parakeet Ultra | 1.1 s | 0.13 s |
+| Parakeet v2 | 1.2 s | 0.16 s |
+| Whisper base English | 0.08 s | 0.11 s |
+| Whisper small English | 0.16 s | 0.34 s |
+| Whisper large turbo | 0.39 s | 1.8 s |
+
+Not tested: the Install button and dictation in the Windows IDE, a computer without the Visual C++ runtime, and the changed code on Linux.
+
+Done when every Windows download has been installed once from its real address, and the speech tests pass with the real files.

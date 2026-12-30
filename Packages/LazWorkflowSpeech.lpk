@@ -48,6 +48,14 @@
         <Filename Value="../Source/LazWorkflowSpeech/SpeechDownloads.pas"/>
         <UnitName Value="SpeechDownloads"/>
       </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/MicrophoneUsage.pas"/>
+        <UnitName Value="MicrophoneUsage"/>
+      </Item>
+      <Item>
+        <Filename Value="../Source/LazWorkflowSpeech/SpeechTransferMacOS.pas"/>
+        <UnitName Value="SpeechTransferMacOS"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>

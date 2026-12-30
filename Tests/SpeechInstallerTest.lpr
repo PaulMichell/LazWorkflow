@@ -6,7 +6,7 @@ Program SpeechInstallerTest;
   the smallest models from their publishers into a scratch folder, which needs a network and about 350 MB of disk. With
   LAZ_TEST_SPEECH_DOWNLOAD=all it installs every file, which needs about 3 GB. Any other value installs the files whose title holds it,
   such as whisper. The option --download does the same as 1, and a folder after it is used instead and kept, so that
-  SpeechEngineVoskTest and SpeechCaptureTest can use the files. }
+  SpeechEngineVoskTest and SpeechCaptureTest can use the files. An argument after the folder takes the place of the variable. }
 
 {$IFDEF FPC}
   {$MODE OBJFPC}
@@ -279,7 +279,7 @@ Begin
   Try
     Add('');
     Lines.Sort;
-    Result := Lines.Text;
+    Result := StringReplace(Lines.Text, PathDelim, '/', [rfReplaceAll]);
   Finally
     Lines.Free;
   End;
@@ -374,7 +374,8 @@ Begin
     End;
 End;
 
-Procedure TestTable;
+{ Everything that can be chosen on the Speech page can be installed on this system. }
+Procedure CheckPlatform(Const TargetSystem: String; Const TargetProcessor: String = 'x86_64');
 Var
   Found: TSpeechDownloadArray;
   Row: TSpeechDownload;
@@ -383,7 +384,8 @@ Var
   Corrector: TSpeechCorrectorKind;
   LibraryCount: Integer;
 Begin
-  Check('Linux x86-64 has downloads', FindSpeechDownloads('Linux', 'x86_64', Found, Reason) And (Length(Found) > 0) And (Reason = ''));
+  Check(TargetSystem + ' ' + TargetProcessor + ' has downloads', FindSpeechDownloads(TargetSystem, TargetProcessor, Found, Reason) And
+    (Length(Found) > 0) And (Reason = ''));
   For Corrector In TSpeechCorrectorKind Do
     Begin
       LibraryCount := 0;
@@ -400,14 +402,55 @@ Begin
   For Row In Found Do
     Sound := Sound And (Pos('https://', Row.WebAddress) = 1) And (Length(Row.SHA256) = 64) And (Row.SHA256 = LowerCase(Row.SHA256)) And
       (Row.Size > 0) And (Row.Licence <> '') And (Row.Title <> '') And (InstalledSpeechName(Row) <> '') And
-      ((Row.Kind = sptLibrary) Or (Row.Choice <> ''));
+      ((Row.Kind <> sptModel) Or (Row.Choice <> ''));
   Check('every row is complete', Sound);
+End;
+
+{ The files have the names that SpeechLibrary looks for on macOS. }
+Procedure CheckMac(Const TargetProcessor: String);
+Var
+  Found: TSpeechDownloadArray;
+  Row: TSpeechDownload;
+  Reason, Names: String;
+Begin
+  CheckPlatform('Darwin', TargetProcessor);
+  FindSpeechDownloads('Darwin', TargetProcessor, Found, Reason);
+  Names := '|';
+  For Row In Found Do
+    If Row.Kind <> sptModel Then
+      Names := Names + InstalledSpeechName(Row) + ':' + Row.KeepNames + '|';
+  Check('Vosk and PortAudio, by the names that are looked for', (Pos('|libvosk.dylib:|', Names) > 0) And
+    (Pos('|libportaudio.dylib:|', Names) > 0));
+  Check('sherpa-onnx, with the ONNX Runtime beside it',
+    Pos('|sherpa-onnx:libsherpa-onnx-c-api.dylib libonnxruntime.dylib|', Names) > 0);
+  Check('whisper.cpp', Pos('|whisper.cpp:libwhisper.1.dylib|', Names) > 0);
+End;
+
+Procedure TestTable;
+Var
+  Found: TSpeechDownloadArray;
+  Row: TSpeechDownload;
+  Reason: String;
+  CompanionCount, CaptureCount: Integer;
+Begin
+  CheckPlatform('Linux');
+  CheckPlatform('Win64');
+  CompanionCount := 0;
+  CaptureCount := 0;
+  { Found holds the rows of Windows again. }
+  FindSpeechDownloads('Win64', 'x86_64', Found, Reason);
+  For Row In Found Do
+    Begin
+      Inc(CompanionCount, Length(Row.Companions));
+      If Row.Kind = sptCapture Then
+        Inc(CaptureCount);
+    End;
+  Check('64-bit Windows also has PortAudio and the runtime files of Vosk', (CaptureCount = 1) And (CompanionCount = 3));
+  CheckMac('x86_64');
+  CheckMac('aarch64');
   Check('an unsupported platform is refused', (Not FindSpeechDownloads('Plan9', 'mips', Found, Reason)) And (Found = Nil));
   Check('and is named in the reason', (Pos('not available', Reason) > 0) And (Pos('Plan9', Reason) > 0) And (Pos('mips', Reason) > 0));
   Check('another processor is refused', Not FindSpeechDownloads('Linux', 'aarch64', Found, Reason));
-  Check('64-bit Windows has Vosk with its runtime files, PortAudio and a model', FindSpeechDownloads('Win64', 'x86_64', Found, Reason) And
-    (Length(Found) = 3) And (Found[0].Kind = sptLibrary) And (Length(Found[0].Companions) = 3) And (Found[1].Kind = sptCapture) And
-    (Found[2].Kind = sptModel));
 End;
 
 Procedure TestRedirects;
@@ -520,8 +563,7 @@ End;
 
 Procedure TestFailures;
 Const
-  UnsafeNames: Array[0..5] Of String = ('../escaped.txt', '/escaped.txt', 'vosk-test/../../escaped.txt', '..\escaped.txt', 'C:escaped.txt',
-    LinkName);
+  UnsafeNames: Array[0..4] Of String = ('../escaped.txt', '/escaped.txt', 'vosk-test/../../escaped.txt', '..\escaped.txt', 'C:escaped.txt');
 Var
   SavedArchive: TBytes;
   UnsafeName: String;
@@ -695,6 +737,36 @@ Begin
   Check('a model can be one file', (Got.Outcome = sioInstalled) And (Snapshot(SpeechFolder) = 'ggml-test.bin=' + FirstFileText + LineEnding));
 End;
 
+{ The archive of whisper.cpp for macOS has links beside the one file that is kept, and that file needs another name. }
+Procedure TestLinksAndNewName;
+Var
+  SavedArchive: TBytes;
+  Rows: TSpeechDownloadArray;
+  Got: TRunResult;
+Begin
+  SavedArchive := LibraryArchive;
+  LibraryArchive := MakeArchive(['vosk-test/libvosk.so', 'library', LinkName, '/etc/passwd']);
+  Rows := BothRows;
+  SetLength(Rows, 1);
+  Rows[0].Companions := Nil;
+  Rows[0].InstallName := 'named';
+  Rows[0].KeepNames := 'libnew.so';
+  ResetFolder;
+  Got := RunRows(Rows);
+  Check('one file is installed under a new name, and a link beside it is left out', (Got.Outcome = sioInstalled) And
+    (Snapshot(SpeechFolder) = 'named/' + LineEnding + 'named/libnew.so=library' + LineEnding));
+  If Got.Reason <> '' Then
+    WriteLn('     reason: ', Got.Reason);
+  Check('it is then not missing', MissingSpeechDownloads(SpeechFolder, Rows) = Nil);
+
+  Rows[0].KeepPath := LinkName;
+  CheckFailure('a link in place of the file', ffNone, '', Rows, 'unsafe entry');
+  Rows[0].KeepPath := 'vosk-test/';
+  Rows[0].KeepNames := '';
+  CheckFailure('a link in a folder that is kept', ffNone, '', Rows, 'unsafe entry');
+  LibraryArchive := SavedArchive;
+End;
+
 { What closing Settings does: cancel, then free without waiting for an event. }
 Procedure TestFreeWhileRunning;
 Var
@@ -732,7 +804,9 @@ Var
   IsWanted: Boolean;
 Begin
   ResetFolder;
-  Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
+  Wanted := LowerCase(ParamStr(3));
+  If Wanted = '' Then
+    Wanted := LowerCase(GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD'));
   If Wanted = '' Then
     Wanted := '1';
   If ParamStr(2) <> '' Then
@@ -800,6 +874,7 @@ Begin
     TestFailures;
     TestPacked;
     TestPlainFiles;
+    TestLinksAndNewName;
     TestFreeWhileRunning;
     If (GetEnvironmentVariable('LAZ_TEST_SPEECH_DOWNLOAD') <> '') Or (ParamStr(1) = '--download') Then
       TestRealDownload;

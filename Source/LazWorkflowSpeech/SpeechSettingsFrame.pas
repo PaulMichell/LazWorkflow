@@ -284,7 +284,7 @@ Begin
       Result := True;
 End;
 
-{ Windows has the library of Vosk only. }
+{ A platform need not have every library. }
 Function HasLibraryPart(Const Parts: TSpeechDownloadArray; Corrector: TSpeechCorrectorKind): Boolean;
 Var
   Part: TSpeechDownload;

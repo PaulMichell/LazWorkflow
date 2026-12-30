@@ -10,7 +10,7 @@ Unit SpeechCapture;
 Interface
 
 Uses
-  SysUtils, ctypes, SpeechEngine, SpeechLibrary;
+  SysUtils, ctypes, SpeechEngine, SpeechLibrary, SpeechPermission;
 
 Type
   { These records match portaudio.h, version 19. }
@@ -95,6 +95,7 @@ Type
     Function FindLibrary: TSpeechLibrary; Virtual;
     /// Fills in Functions. Called until it succeeds.
     Function BindFunctions(Out Reason: String): Boolean; Virtual;
+    Function Permission: TMicrophonePermission; Virtual;
     Function CurrentTime: QWord; Virtual;
   Public
     Constructor Create(Const NewOptions: TSpeechEngineOptions); Virtual;
@@ -160,6 +161,11 @@ End;
 Function TSpeechCapture.GetIsOpen: Boolean;
 Begin
   Result := Assigned(Stream);
+End;
+
+Function TSpeechCapture.Permission: TMicrophonePermission;
+Begin
+  Result := MicrophonePermission;
 End;
 
 Function TSpeechCapture.CurrentTime: QWord;
@@ -333,6 +339,8 @@ Begin
     If Not FunctionsBound Then
       FunctionsBound := BindFunctions(Reason);
     If FunctionsBound Then
+      Reason := MicrophoneRefusal(Permission);
+    If FunctionsBound And (Reason = '') Then
       Result := OpenDevice
     Else
       Result := Fail(Reason);

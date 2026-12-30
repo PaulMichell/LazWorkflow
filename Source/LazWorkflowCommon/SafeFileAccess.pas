@@ -86,11 +86,12 @@ Const
   ImageReadSymlinkError = 'Refusing to read a symbolic link.';
   ImageWriteError = 'Could not store the image.';
   ImageWriteSymlinkError = 'Refusing to store an image through a symbolic link.';
-  NewTextUnsupportedError = 'New project file creation is currently supported on Linux only.';
+  NewTextUnsupportedError = 'New project file creation is currently supported on Linux and macOS only.';
 
 
 {$IFDEF UNIX}
-Function OpenAt(Dir: LongInt; Name: PChar; Flags: LongInt; Mode: Cardinal): LongInt; Cdecl; External 'c' Name 'openat';
+{ The mode is a variable argument in C, and Apple silicon passes those in another place. }
+Function OpenAt(Dir: LongInt; Name: PChar; Flags: LongInt): LongInt; Cdecl; VarArgs; External 'c' Name 'openat';
 Function MkdirAt(Dir: LongInt; Name: PChar; Mode: Cardinal): LongInt; Cdecl; External 'c' Name 'mkdirat';
 Function LinkAt(OldDir: LongInt; OldName: PChar; NewDir: LongInt; NewName: PChar; Flags: LongInt): LongInt; Cdecl; External 'c' Name 'linkat';
 Function UnlinkAt(Dir: LongInt; Name: PChar; Flags: LongInt): LongInt; Cdecl; External 'c' Name 'unlinkat';
@@ -113,7 +114,11 @@ Begin
   {$IF DECLARED(O_NOFOLLOW)}
   Result := O_NOFOLLOW;
   {$ELSE}
-  Result := 0;
+    {$IFDEF DARWIN}
+    Result := $100;
+    {$ELSE}
+    Result := 0;
+    {$ENDIF}
   {$ENDIF}
 End;
 

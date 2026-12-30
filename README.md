@@ -143,11 +143,13 @@ Nothing else needs the two speech packages. Without them there are no Dictate bu
 
 1. Install `SpeechInput.lpk` and `LazWorkflowSpeech.lpk`, and rebuild the IDE.
 2. Install PortAudio, which records from the microphone. On Debian and Ubuntu, run `sudo apt install libportaudio2`. On other
-   systems, use the package manager. On 64-bit Windows, skip this step, because the next one does it.
+   Linux systems, use the package manager. On 64-bit Windows and on macOS, skip this step, because the next one does it.
 3. Open the Speech page of the assistant settings, choose an engine, a model and, if you want one, a second pass. The usual engine
    is [Vosk](https://alphacephei.com/vosk/). Then choose *Install…*. It shows what it will download and asks first. Then it
    installs the parts you chose and tests them. You do not need to restart the IDE. The button works on Linux and Windows with a
-   64-bit Intel or AMD processor. On Windows it installs only Vosk, its small model and PortAudio.
+   64-bit Intel or AMD processor, and on macOS. On macOS, whisper.cpp needs version 13.3 or later.
+4. On macOS, choose *Tools → Build Lazarus* once more after the speech packages are installed, and start Lazarus again. See
+   [The microphone on macOS](#the-microphone-on-macos).
 
 There are two Vosk models: a small one (41 MB) and a larger, more accurate one (131 MB). Both are for US English.
 
@@ -173,11 +175,24 @@ recogniser on the Speech page:
 | | Base English | 60 MB | MIT | English |
 | | Large turbo | 574 MB | MIT | 99 |
 
-Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. It needs the GNU OpenMP library,
-which most systems have; on Debian and Ubuntu it is `libgomp1`.
+Large turbo needs a fast computer. For whisper.cpp you can also list names and terms to expect. On Linux it needs the GNU OpenMP
+library, which most systems have; on Debian and Ubuntu it is `libgomp1`. On Windows it needs the
+[Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) for x64, which many programs install. The
+other recognisers do not need it. On a Mac with an Intel processor, whisper.cpp does not use the graphics card.
 
 Only the tested library versions are accepted: sherpa-onnx 2.0.4 and whisper.cpp 1.9.6. The Speech page has fields for a library
 or a model that you keep somewhere else.
+
+#### The microphone on macOS
+
+macOS lets a program use the microphone only if the program's `Info.plist` says what for. The file in `lazarus.app` does not, so
+`LazWorkflowSpeech` adds the text (`NSMicrophoneUsageDescription`) each time you choose *Tools → Build Lazarus*. It changes nothing
+else in the file. The IDE that you are running must already have the package for this, which is why a new installation needs a second
+build. If an update of the Lazarus sources takes the text out again, the next build puts it back. Until the text is there, the
+*Dictate* buttons are disabled and give the reason.
+
+macOS asks for your permission when you first dictate. If you refused, allow Lazarus in *System Settings → Privacy & Security →
+Microphone* and start it again. Start Lazarus from `lazarus.app`: when it is started from a terminal, macOS asks about the terminal.
 
 #### Installing Vosk by hand
 
@@ -185,7 +200,9 @@ Instead of step 3:
 
 1. Make a folder named `speech` inside your Lazarus configuration folder (`~/.lazarus/speech` on Linux).
 2. Download the Vosk library and put `libvosk.so` directly in the `speech` folder, not in a subfolder. On Windows, put
-   `libvosk.dll` there with the other DLLs from the same download, and a 64-bit PortAudio DLL.
+   `libvosk.dll` there with the other DLLs from the same download, and a 64-bit PortAudio DLL. On macOS, put `libvosk.dylib` and
+   `libportaudio.dylib` there. A file that a browser downloaded may be blocked by macOS until you allow it in *System Settings →
+   Privacy & Security*; files from the *Install…* button are not marked in that way.
 3. Download one Vosk model and unpack it into its own subfolder of `speech`.
 4. Choose *Test* on the Speech page to check that the engine loads. You can also choose other places for the library and the
    model there.
@@ -194,7 +211,8 @@ The *Dictate* buttons are disabled while the chosen engine, its model or PortAud
 button to see the reason. The check is repeated when you use the Speech page.
 
 Speech is recognised on your computer. Sound is never saved or sent anywhere. Dictation has been
-tried in the IDE on Linux only so far. On Windows, the installer and the speech engine have been tested outside the IDE.
+tried in the IDE on Linux only so far. On Windows and on an Intel Mac, the installer and the speech engines have been tested
+outside the IDE. Apple silicon has not been tried.
 
 If you installed `SpeechInput` before `LazWorkflowSpeech` existed, delete the `Lib` folder in this repository before you
 rebuild. It can hold old compiled copies of units that have moved.

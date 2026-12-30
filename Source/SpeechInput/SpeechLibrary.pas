@@ -37,6 +37,10 @@ Function LoadSpeechLibraryFrom(Kind: TSpeechLibraryKind; Const FileNames: TStrin
 /// False and Nil when the library has no such function.
 Function BindSpeechFunction(Const Loaded: TSpeechLibrary; Const FunctionName: String; Out Address: Pointer): Boolean;
 
+/// The same for a function of another library, which Loaded needs and which lies beside it. Only Windows uses CompanionName, a file name
+/// without a folder. Other systems search the libraries that Loaded needs by themselves.
+Function BindCompanionFunction(Const Loaded: TSpeechLibrary; Const CompanionName, FunctionName: String; Out Address: Pointer): Boolean;
+
 /// The path of an existing file or folder in the bytes that a C library opens it by. False when Windows has no such bytes for it.
 Function NativePathBytes(Const Path: String; Out PathBytes: RawByteString): Boolean;
 
@@ -198,6 +202,9 @@ Begin
   If Handle <> NilHandle Then
     Exit;
   ErrorText := SysErrorMessage(ErrorCode) + ' (Windows error ' + IntToStr(ErrorCode) + ')';
+  { With a folder the file itself is there, so this is about another one that it needs. Windows does not say which. }
+  If ErrorCode = ERROR_MOD_NOT_FOUND Then
+    ErrorText := ErrorText + '. Another file that it needs is missing. Installing the Microsoft Visual C++ Redistributable may help.';
   { Windows gives this for a damaged file too. With a folder, the header has already shown that the processor is right. }
   If (ErrorCode = ERROR_BAD_EXE_FORMAT) And Not HasFolder(FileName) Then
     Result := slsOtherProcessor
@@ -346,5 +353,35 @@ Begin
     Address := GetProcedureAddress(Loaded.Handle, FunctionName);
   Result := Assigned(Address);
 End;
+
+{$IFDEF WINDOWS}
+Function BindCompanionFunction(Const Loaded: TSpeechLibrary; Const CompanionName, FunctionName: String; Out Address: Pointer): Boolean;
+Const
+  LongestPath = 32767;
+Var
+  CompanionPath: UnicodeString;
+  Companion: HMODULE;
+Begin
+  Result := BindSpeechFunction(Loaded, FunctionName, Address);
+  If Result Or (Loaded.State <> slsLoaded) Then
+    Exit;
+  CompanionPath := '';
+  SetLength(CompanionPath, LongestPath);
+  SetLength(CompanionPath, GetModuleFileNameW(Loaded.Handle, PWideChar(CompanionPath), LongestPath));
+  CompanionPath := ExtractFilePath(CompanionPath) + UnicodeString(CompanionName);
+  { With its folder, so that a library of the same name from another folder is not taken. }
+  Companion := GetModuleHandleW(PWideChar(CompanionPath));
+  If Companion <> 0 Then
+    Address := GetProcedureAddress(Companion, FunctionName);
+  Result := Assigned(Address);
+End;
+{$ELSE}
+{$PUSH}{$HINTS OFF}
+Function BindCompanionFunction(Const Loaded: TSpeechLibrary; Const CompanionName, FunctionName: String; Out Address: Pointer): Boolean;
+Begin
+  Result := BindSpeechFunction(Loaded, FunctionName, Address);
+End;
+{$POP}
+{$ENDIF}
 
 End.

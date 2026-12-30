@@ -78,7 +78,7 @@ Type
 
 /// Where a redirect leads, with a relative address completed. False when that is not an HTTPS address.
 Function ResolveSpeechRedirect(Const SourceAddress, Location: String; Out Resolved: String): Boolean;
-/// Fetches over HTTPS. Only Windows checks the certificate, so the caller must check what was received.
+/// Fetches over HTTPS. Only Windows and macOS check the certificate, so the caller must check what was received.
 Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
 
 Var
@@ -88,10 +88,12 @@ Var
 
 Implementation
 
-{ Windows has HTTPS of its own, so that a user there need not install OpenSSL. }
+{ Windows and macOS have HTTPS of their own, so that a user there need not install OpenSSL. }
 Uses
-  {$IFDEF WINDOWS}
+  {$IF DEFINED(WINDOWS)}
   WinInet,
+  {$ELSEIF DEFINED(DARWIN)}
+  SpeechTransferMacOS,
   {$ELSE}
   fphttpclient, opensslsockets, openssl,
   {$ENDIF}
@@ -270,6 +272,33 @@ Begin
   Finally
     InternetCloseHandle(Session);
   End;
+End;
+{$ELSEIF DEFINED(DARWIN)}
+Procedure DownloadSpeechFile(Const WebAddress: String; Target: TStream);
+Const
+  MaximumRedirects = 10;
+Var
+  Address, NextAddress, Location: String;
+  Redirects, Status: Integer;
+Begin
+  If Not IsHttpsAddress(WebAddress) Then
+    Raise ESpeechInstall.Create('Only HTTPS addresses can be downloaded.');
+  Address := WebAddress;
+  { Redirects are followed here, so that each one is checked. }
+  For Redirects := 0 To MaximumRedirects Do
+    Begin
+      Status := FetchMacAddress(Address, Target, ReadTimeoutMs, Location);
+      Case Status Of
+        200: Exit;
+        301, 302, 303, 307, 308:
+          If Not ResolveSpeechRedirect(Address, Location, NextAddress) Then
+            Raise ESpeechInstall.Create(RedirectRefused);
+      Else
+        Raise Exception.Create('the server answered with status ' + IntToStr(Status) + '.');
+      End;
+      Address := NextAddress;
+    End;
+  Raise Exception.Create('the server redirected it too many times.');
 End;
 {$ELSE}
 Type
@@ -613,6 +642,9 @@ Begin
   OutputFolder := TemporaryFolder + IntToStr(Index);
   Unpacked := OutputFolder + PathDelim + ExcludeTrailingPathDelimiter(SetDirSeparators(Downloads[Index].KeepPath));
   Staged := StagedPath(InstalledSpeechName(Downloads[Index]));
+  { One file of an archive, under a new name in a folder of its own. }
+  If (Downloads[Index].KeepNames <> '') And Not Downloads[Index].KeepPath.EndsWith('/') Then
+    Staged := Staged + PathDelim + Downloads[Index].KeepNames;
   If Not ForceDirectories(OutputFolder) Then
     Raise ESpeechInstall.Create('The folder could not be written: ' + Folder);
   Case Downloads[Index].Packing Of
@@ -756,12 +788,19 @@ Begin
     For EntryIndex := 0 To Archive.Entries.Count - 1 Do
       Begin
         Entry := Archive.Entries.FullEntries[EntryIndex];
-        If Entry.IsLink Or Not IsSafeEntryName(Entry.ArchiveFileName) Then
+        If Not IsSafeEntryName(Entry.ArchiveFileName) Then
           RefuseUnsafeEntry;
         If Entry.IsDirectory Or Entry.ArchiveFileName.EndsWith('/') Then
           Continue;
         If KeepsEntry(Downloads[Index], Entry.ArchiveFileName) Then
           Names.Add(Entry.ArchiveFileName);
+      End;
+    { Only the files in Names are written, so another link does no harm. The list ignores case, as the unpacker may. }
+    For EntryIndex := 0 To Archive.Entries.Count - 1 Do
+      Begin
+        Entry := Archive.Entries.FullEntries[EntryIndex];
+        If Entry.IsLink And (Names.IndexOf(Entry.ArchiveFileName) >= 0) Then
+          RefuseUnsafeEntry;
       End;
     { No names would mean every file. }
     If Names.Count = 0 Then
